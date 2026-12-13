@@ -31,6 +31,24 @@ MAXTOK_TERMS   = int(os.getenv("MAXTOK_TERMS",   "420"))
 MAXTOK_SELECT  = int(os.getenv("MAXTOK_SELECT",  "400"))
 MAXTOK_CLARIFY = int(os.getenv("MAXTOK_CLARIFY", "800"))
 MAXTOK_ANSWER  = int(os.getenv("MAXTOK_ANSWER",  "4000"))
+# ★ v1.67 — 답변 단계 온도. 기본 0.3(예전과 같음). 0 으로 두면 같은 질문에 늘 같은 답이 나오지만 같은 말을 되풀이할 위험이 있어
+#   평가로 비교한 뒤 정하려고 설정으로 뺌(settings.env ANSWER_TEMP, 임시로는 _cache/flags/answer_temp). JSON 을 뽑는 호출은 원래부터 0.
+ANSWER_TEMP = 0.3
+try:
+    ANSWER_TEMP = min(1.5, max(0.0, float(os.getenv("ANSWER_TEMP", "0.3"))))
+except ValueError:
+    pass
+
+
+def answer_temp() -> float:
+    """답변 단계 온도. `_cache/flags/answer_temp` 파일 안의 숫자가 있으면 그 값(재시작 없이 바로 반영 — 평가에서 0 과 0.3 을 번갈아
+    비교할 때 설정 파일을 안 고치려고), 없거나 숫자가 아니면 settings.env/.env 의 ANSWER_TEMP(기본 0.3)."""
+    try:
+        with open(flags.path("answer_temp"), encoding="utf-8") as fp:
+            return min(1.5, max(0.0, float(fp.read().strip())))
+    except (OSError, ValueError):
+        return ANSWER_TEMP
+
 
 SELECT_MAX = int(os.getenv("SELECT_MAX", "20"))
 
@@ -249,6 +267,8 @@ ANSWER_PROMPT = """너는 대한민국 국가법령 조문을 근거로 답하�
 6. ★ **별표의 "비고"·"주" 는 표의 숫자를 바꾼다. 표 값을 쓰기 전에 비고부터 읽어라.**
    비고가 작업시간·시간대·요일(공휴일)·지역·규모·측정조건에 따라 값을 **더하거나 빼거나(보정)**,
    적용 범위·예외를 정하면, 사용자 사실에 맞는 비고를 적용한 **보정 후 값**으로 판단하라.
+   **비고를 번호순으로 하나씩 읽고, 사용자 사실에 적용되는 보정을 모두 찾아 하나씩 더하라.**
+   (한 비고에 가·나·다 같은 하위 항목이 있으면 그 지역·대상이 사용자 사실에 맞는지도 확인한다.)
    보정했으면 【계산】에 "표 기준 ○ + 보정 ○ (별표 ○ 비고 ○) = ○" 처럼 적는다.
    보정을 빼먹고 표 값만으로 "초과/미달" 을 판정하면 틀린 답이다.
    일요일은 공휴일이다. 사용자 사실이 비고 조건에 해당하는지 모르면 경우를 나눠 쓴다.
@@ -317,13 +337,20 @@ ANSWER_PROMPT = """너는 대한민국 국가법령 조문을 근거로 답하�
 ★ 법률 → 시행령 → 시행규칙 → 별표 순으로 적는다.
 
 【계산】
-기간·기한을 물었고 **기준일과 주기가 둘 다 확인될 때만** 쓴다.
+① 기간·기한을 물었다면: **기준일과 주기가 둘 다 확인될 때만** 쓴다.
 기준일 줄에는 **무엇을 기준으로 세는지와 그 조문 문구**를 함께 적는다.
   기준일 2019-04-01 (설치일 2014-04-01 + 5년 — "설치 후 5년이 지난 날부터", 「…」 별표 ○)
   + 주기 **3년** (「…」 별표 ○)
   = 다음 검사 **2022-04-01** 이후 조문이 정한 기한 안 (예: "이후 90일 이내")
 기준일이나 주기 중 하나라도 확인 안 되면 이 블록을 쓰지 말고,
 무엇이 필요한지만 【설명】에 한 줄 적어라.
+② 별표 기준값을 **비고로 보정해서** 초과·미달을 판정한다면: 이 블록에 쓴다.
+비고를 번호순으로 읽고, 적용되는 보정을 모두 찾아 한 줄에 하나씩 더한 뒤 질문의 수치와 비교한다.
+  표 기준 ○ (별표 ○ 제○호, 조건 ○)
+  + 비고 ○ (사용자 사실 ○ → 해당) ±○
+  + 비고 ○ (사용자 사실 ○ → 해당) ±○
+  = 보정 후 기준 ○ → 질문의 수치 ○ 와 비교 → 판정
+검토했으나 해당하지 않는 비고는 줄을 만들지 않는다. 비교 줄을 쓰기 전에 합산을 한 번 더 검산하라.
 
 【설명】
 1. 기본 원칙 — 조문에서 확인되는 원칙. 문장 끝에 (제○조제○항) 표시.
@@ -1155,12 +1182,12 @@ def answer(question: str, context: str) -> str:
         try:
             _room = server_ctx() - (count_tokens(prompt) + 32) - 16
             if _room >= 64:
-                _kv = kv_reuse.answer_call(prompt, 0.3, min(MAXTOK_ANSWER, _room))
+                _kv = kv_reuse.answer_call(prompt, answer_temp(), min(MAXTOK_ANSWER, _room))
                 if _kv is not None and _kv.strip():
                     return conclusion_first(_tidy_answer(_clean_output(_kv)))
         except Exception as e:                           # noqa: BLE001
             applog.warn(f"KV 답변 경로 실패 — 예전 방식으로: {type(e).__name__}: {e}")
-    return conclusion_first(_tidy_answer(_call(prompt, max_tokens=MAXTOK_ANSWER, stage="answer")))
+    return conclusion_first(_tidy_answer(_call(prompt, temperature=answer_temp(), max_tokens=MAXTOK_ANSWER, stage="answer")))
 
 
 REVIEW_PROMPT = """너는 법령 답변 검토자다. [답변]의 핵심 주장을 [조문 원문]과 하나씩 대조한다.

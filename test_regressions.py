@@ -880,6 +880,190 @@ class V166ByeolpyoCache(unittest.TestCase):
         self.assertEqual(calls.count(("law", "B", "나법")), 2)
 
 
+class V167CalcPrompt(unittest.TestCase):
+    """v1.67 — 별표 기준값을 비고로 보정해 판정하는 질문: 답변 프롬프트가 '비고를 번호순으로 읽고 적용되는 보정을 모두 찾아
+    하나씩 더하라' 를 시키고, 【계산】 블록이 기간 계산뿐 아니라 보정 계산에도 쓰이게 정의돼 있어야 함
+    (11-17·11-20 소음: 비고 7(공휴일 -5dB)을 빼고 70dB 로 판정. 브라우저 시험에서 같은 지시 한 문장으로 0/3 → 3/3)."""
+
+    def test_prompt_asks_note_by_note_correction(self):
+        p = ai_client.answer_prompt("질문", "조문")
+        self.assertIn("비고를 번호순으로 하나씩 읽고", p)
+        self.assertIn("적용되는 보정을 모두 찾아", p)
+
+    def test_calc_block_allows_correction_math(self):
+        p = ai_client.answer_prompt("질문", "조문")
+        i = p.index("【계산】\n① 기간·기한을 물었다면")
+        blk = p[i:i + 900]
+        self.assertIn("② 별표 기준값을 **비고로 보정해서**", blk)
+
+    def test_server_checks_ignore_correction_lines(self):
+        txt = ("【결론】\n측정값 68dB 은 기준 65dB 를 초과합니다.\n\n【계산】\n표 기준 65 (별표 8)\n"
+               "+ 비고 4 (장비 5시간 → 해당) +5\n+ 비고 7 (일요일=공휴일 → 해당) -5\n"
+               "= 보정 후 기준 65 → 측정값 68 와 비교 → 판정 초과\n")
+        self.assertEqual(main.verify_calc(txt, "일요일 68dB 5시간"), [])
+        self.assertEqual(main._verdict_conflict(txt), "")
+
+
+class V167AnswerTemp(unittest.TestCase):
+    """v1.67 — 답변 단계 온도: 기본 0.3(예전과 같음). `_cache/flags/answer_temp` 파일의 숫자가 있으면 그 값이 이김
+    (재시작 없이 번갈아 비교), 없거나 잘못된 값이면 설정(ANSWER_TEMP, 기본 0.3)."""
+
+    def _with_flag(self, text):
+        import tempfile
+        import flags
+        d = tempfile.mkdtemp()
+        orig = flags.FLAG_DIR
+        flags.FLAG_DIR = d
+        if text is not None:
+            with open(os.path.join(d, "answer_temp"), "w", encoding="utf-8") as fp:
+                fp.write(text)
+        return flags, orig
+
+    def test_default_and_flag_file(self):
+        self.assertEqual(ai_client.ANSWER_TEMP, 0.3)
+        for text, want in ((None, 0.3), ("0", 0.0), (" 0.5\n", 0.5), ("9", 1.5), ("abc", 0.3), ("", 0.3)):
+            flags, orig = self._with_flag(text)
+            try:
+                self.assertEqual(ai_client.answer_temp(), want, repr(text))
+            finally:
+                flags.FLAG_DIR = orig
+
+    def test_flag_wins_over_setting(self):
+        flags, orig = self._with_flag("0")
+        o_t = ai_client.ANSWER_TEMP
+        ai_client.ANSWER_TEMP = 0.7
+        try:
+            self.assertEqual(ai_client.answer_temp(), 0.0)
+            flags.FLAG_DIR = orig
+            self.assertEqual(ai_client.answer_temp(), 0.7)
+        finally:
+            flags.FLAG_DIR = orig
+            ai_client.ANSWER_TEMP = o_t
+
+    def test_answer_passes_temperature(self):
+        seen = {}
+        orig_call, orig_en = ai_client._call, ai_client.kv_reuse.enabled
+
+        def fake_call(prompt, temperature=0.3, **kw):
+            seen["t"] = temperature
+            return "【결론】\n예.\n"
+        ai_client._call = fake_call
+        ai_client.kv_reuse.enabled = lambda: False
+        flags, orig = self._with_flag("0")
+        try:
+            ai_client.answer("질문", "조문")
+            self.assertEqual(seen["t"], 0.0)
+            flags.FLAG_DIR = orig
+            ai_client.answer("질문", "조문")
+            self.assertEqual(seen["t"], 0.3)
+        finally:
+            flags.FLAG_DIR = orig
+            ai_client._call, ai_client.kv_reuse.enabled = orig_call, orig_en
+
+
+class V168Settings(unittest.TestCase):
+    """v1.68 — 비밀(.env)과 설정(settings.env)을 나눠 읽음: 우선순위, 이름만 알림, 두 파일의 내용이 코드와 맞는지."""
+
+    HERE = os.path.dirname(os.path.abspath(__file__))
+
+    def _dir(self, env_text=None, set_text=None):
+        import tempfile
+        d = tempfile.mkdtemp()
+        for name, text in ((".env", env_text), ("settings.env", set_text)):
+            if text is not None:
+                with open(os.path.join(d, name), "w", encoding="utf-8") as fp:
+                    fp.write(text)
+        return d
+
+    def _run(self, d, preset=None):
+        import settings
+        keep = dict(os.environ)
+        for k, v in (preset or {}).items():
+            os.environ[k] = v
+        try:
+            info = settings.load(d)
+            got = dict(os.environ)
+        finally:
+            os.environ.clear()
+            os.environ.update(keep)
+        return info, got
+
+    def test_precedence_env_over_dotenv_over_settings(self):
+        d = self._dir("ZZ_A=env\nZZ_B=env\n", "ZZ_B=set\nZZ_C=set\nZZ_D=set\n")
+        info, got = self._run(d, {"ZZ_D": "real"})
+        self.assertEqual((got["ZZ_A"], got["ZZ_B"], got["ZZ_C"], got["ZZ_D"]), ("env", "env", "set", "real"))
+        self.assertEqual(info["shadow"], ["ZZ_B"])
+
+    def test_report_has_names_only(self):
+        import settings
+        d = self._dir("ZZ_X=비밀값123\nZZ_Y=same\nZZ_OLD=옛값456\nLAW_OC=인증키789\n",
+                      "ZZ_X=다른값\nZZ_Y=same\n")
+        info, _ = self._run(d)
+        self.assertEqual((info["shadow"], info["same"], info["env_only"]), (["ZZ_X"], ["ZZ_Y"], ["ZZ_OLD"]))
+        text = "\n".join(settings.report(info))
+        for secret in ("비밀값123", "다른값", "옛값456", "인증키789"):
+            self.assertNotIn(secret, text)
+        self.assertIn("ZZ_X", text)
+        self.assertNotIn("LAW_OC", text)             # 비밀 이름은 .env 에 있는 게 정상이라 알리지 않음
+
+    def test_secret_name_in_settings_is_reported(self):
+        import settings
+        info, _ = self._run(self._dir(None, "LAW_OC=abc\nZZ_OK=1\n"))
+        self.assertEqual(info["misplaced"], ["LAW_OC"])
+        self.assertIn("LAW_OC", "\n".join(settings.report(info)))
+
+    def test_missing_files_are_fine(self):
+        info, _ = self._run(self._dir())
+        self.assertEqual(info, {"shadow": [], "same": [], "env_only": [], "misplaced": []})
+
+    def _code_defaults(self):
+        import glob
+        pat = re.compile(r'os\.(?:getenv|environ\.get)\(\s*["\']([A-Z0-9_]+)["\']\s*(?:,\s*["\']([^"\']*)["\'])?')
+        skip = {"check_code_notes.py", "check_secrets.py", "eval_run.py", "evalkit.py", "watch_and_test.py"}
+        names, dflt = set(), {}
+        for f in glob.glob(os.path.join(self.HERE, "*.py")):
+            base = os.path.basename(f)
+            if base.startswith("test_") or base in skip:
+                continue
+            with open(f, encoding="utf-8") as fp:
+                for m in pat.finditer(fp.read()):
+                    names.add(m.group(1))
+                    if m.group(2) is not None:
+                        dflt.setdefault(m.group(1), m.group(2))
+        return names, dflt
+
+    def test_settings_file_matches_code(self):
+        from dotenv import dotenv_values
+        import settings
+        sp = os.path.join(self.HERE, "settings.env")
+        self.assertTrue(os.path.isfile(sp), "settings.env 가 없음")
+        vals = dotenv_values(sp)
+        with open(sp, encoding="utf-8") as fp:
+            text = fp.read()
+        for k in settings.SECRET_NAMES:
+            self.assertNotIn(k, vals, f"settings.env 에 비밀 이름 {k}")
+            self.assertNotRegex(text, rf"(?m)^#?\s*{k}\s*=", f"settings.env 에 비밀 이름 {k}(주석 포함)")
+        names, dflt = self._code_defaults()
+        for k in sorted(names - set(settings.SECRET_NAMES)):
+            self.assertRegex(text, rf"(?m)^#?{k}=", f"코드가 읽는 {k} 가 settings.env 에 없음(주석으로라도 적을 것)")
+        # 값은 사용자가 바꾸는 곳이라 코드 기본값과 같은지는 보지 않음(v1.68: CLARIFY_ROUNDS 3 → 6).
+        # 대신 코드가 모르는 이름(오타·없어진 설정)이 활성 값으로 남지 않았는지만 봄.
+        for k in vals:
+            self.assertIn(k, names, f"settings.env 의 {k} 를 코드가 읽지 않음(오타이거나 없어진 설정)")
+
+    def test_env_example_has_only_secrets(self):
+        import settings
+        with open(os.path.join(self.HERE, ".env.example"), encoding="utf-8") as fp:
+            keys = set(re.findall(r"(?m)^#?([A-Z][A-Z0-9_]+)=", fp.read()))
+        self.assertTrue(keys, ".env.example 가 비어 있음")
+        self.assertTrue(keys <= set(settings.SECRET_NAMES), f"비밀이 아닌 이름: {sorted(keys - set(settings.SECRET_NAMES))}")
+
+    def test_check_secrets_lets_settings_file_through(self):
+        import check_secrets
+        self.assertIsNone(check_secrets.FORBIDDEN.search("settings.env"))
+        self.assertIsNotNone(check_secrets.FORBIDDEN.search(".env"))
+
+
 if __name__ == "__main__":
     res = unittest.main(exit=False, verbosity=1, warnings="ignore").result
     sys.exit(0 if res.wasSuccessful() else 1)

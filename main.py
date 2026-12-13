@@ -59,9 +59,9 @@ logging.getLogger("uvicorn.access").addFilter(_QuietAccess())
 for _n in ("httpx", "httpcore"):
     logging.getLogger(_n).setLevel(logging.WARNING)
 
-from dotenv import load_dotenv
+import settings  # noqa: E402  (v1.68 — .env(비밀) → settings.env(설정) 순으로 읽음)
 
-load_dotenv()
+_SETTINGS_INFO = settings.load()
 
 from fastapi import FastAPI, Form, Request  # noqa: E402
 from fastapi.responses import (  # noqa: E402
@@ -76,6 +76,8 @@ from pydantic import BaseModel  # noqa: E402
 
 import ai_client  # noqa: E402
 import applog  # noqa: E402
+for _ln in settings.report(_SETTINGS_INFO):
+    applog.warn(_ln)
 import law_client  # noqa: E402
 import pdf_maker  # noqa: E402
 import intent as intent_mod  # noqa: E402
@@ -693,7 +695,7 @@ SELECT_ARTICLES = os.getenv("SELECT_ARTICLES", "1") not in ("0", "false", "False
 # 조회 후 지자체기관명으로 한 번 더 걸러냅니다.
 LOCAL_GOV = os.getenv("LOCAL_GOV", "성남시").strip()
 
-VERSION = "1.66"
+VERSION = "1.68"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 

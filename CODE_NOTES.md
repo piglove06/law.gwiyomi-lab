@@ -134,6 +134,21 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 ### ai_client.py :: HTTP
 - 로컬 LLM 서버를 부르는 공용 httpx 클라이언트(v1.57). `httpx.post()` 는 부를 때마다 클라이언트를 새로 만들어 느림. keep-alive 는 0 — 서버가 끊은 묵은 연결을 다시 쓰다 실패하지 않게. kv_reuse 도 `_post` 로 같은 것을 씀. ai_client·kv_reuse 에 `httpx.get(`·`httpx.post(` 를 직접 쓰지 말 것(테스트가 막음).
 
+### ai_client.py :: ANSWER_TEMP
+- 답변 단계 온도의 설정 값(settings.env 의 `ANSWER_TEMP`, .env 로도 가능). 기본 0.3(예전과 같음), 0~1.5로 자름, 숫자가 아니면 0.3. 0 은 같은 답이 반복되기 쉬워 평가로 비교한 뒤 정하려고 스위치만 둠. JSON 호출(검색어·선별·검토 등)은 원래 0.
+
+### ai_client.py :: answer_temp
+- 답변 호출 때마다 온도를 정함: `_cache/flags/answer_temp` 파일 안의 숫자가 있으면 그 값(재시작 없이 반영 — 평가에서 0 과 0.3 을 번갈아 볼 때 설정 파일을 안 고치려고), 없거나 숫자가 아니면 ANSWER_TEMP. KV 답변 경로·일반 경로 모두 이 값을 씀.
+
+### settings.py :: SECRET_NAMES
+- 비밀 이름 4개(LAW_OC·APP_PASSWORD·SECRET_KEY·CLOUDFLARE_TUNNEL_TOKEN). `.env` 에만 둔다. settings.env·.env.example 에 다른 이름이 있으면 테스트가 실패(비밀 이름이 settings.env 에 있어도 실패).
+
+### settings.py :: load
+- `.env` → `settings.env` 순으로 읽음(이미 있는 환경변수는 안 덮음 → 환경변수 > .env > settings.env > 코드 기본값). 돌려주는 건 이름 목록뿐: shadow(값이 달라 .env 가 가리는 것)·same(값이 같은 중복)·env_only(.env 에만 있는 비밀 아닌 항목)·misplaced(settings.env 에 든 비밀 이름). 값은 담지 않음.
+
+### settings.py :: report
+- load() 결과를 서버 시작 로그 줄로(이름만, 값 없음). main.py 가 시작할 때 `applog.warn` 으로 찍음.
+
 ### ai_client.py :: LOCAL_TIMEOUT
 - 요청 하나 300초. 로컬은 느려 넉넉히.
 

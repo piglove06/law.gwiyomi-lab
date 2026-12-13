@@ -1461,7 +1461,7 @@ $("clearhist").onclick = () => {
 // ★ v1.64 — 화면 판 번호. 서버가 지금 디스크의 index.html 에서 이 값을 읽어 돌려주므로(api_version 의 ui),
 //   다르면 브라우저가 예전 화면을 들고 있는 것입니다. 예전에는 서버 버전(VERSION)과 비교해 v1.50 부터
 //   늘 "파이썬 파일도 교체하세요" 가 빨갛게 떴습니다. index.html 을 바꾸면 이 값을 올리세요.
-const UI_VERSION = "1.66";
+const UI_VERSION = "1.67";
 fetch("/api/version").then(r => r.json()).then(d => {
   if(d.ui && d.ui !== UI_VERSION){
     $("vbadge").innerHTML =

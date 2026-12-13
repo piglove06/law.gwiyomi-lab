@@ -13,7 +13,7 @@
 | 모델 | Qwen3.6-35B-A3B (Q4_K_M, MoE — 12GB VRAM 에서 약 55 토큰/초) |
 | 컨텍스트 | 16,384 토큰 (`start.bat` 의 `-c`). 코드가 서버에서 읽어 조문 분량을 자동 조절 |
 
-설정은 `.env` 의 `LOCAL_*` 항목입니다. 자세한 옵션은 `.env.example` 참고.
+설정은 `settings.env` 의 `LOCAL_*` 항목입니다(비밀이 아닌 값 — 주석에 설명이 있습니다). 키·비밀번호·토큰만 `.env` 에 둡니다(`.env.example` 참고).
 
 ## 실행 방법
 
@@ -28,7 +28,7 @@ pip install -r requirements.txt
 
 # 3. 환경변수 파일 만들기
 copy .env.example .env        # Windows
-# .env 를 열어서 LAW_OC(법제처 인증키) 등을 채우세요
+# .env 를 열어서 LAW_OC(법제처 인증키) 등 비밀을 채우세요. 나머지 설정은 settings.env 에 있고 그대로 써도 됩니다
 
 # 4. 전부 실행 (LLM + 웹 서버 + 터널 + 감시 프로그램)
 start.bat
@@ -57,10 +57,10 @@ start.bat
 
 - 서버 창과 `_runs/lawfinder_YYYYMMDD.log` 에 같은 내용이 남습니다 (`_runs/` 는 git 에 안 올라감).
 - 질문 하나가 `▶ START #번호` ~ `■ END #번호` 로 묶이고, 되묻기 왕복도 같은 번호로 이어집니다.
-- `.env` 의 `LLM_DEBUG=1` 이면 LLM 프롬프트·응답 원문을 `_runs/llm_debug_YYYYMMDD.log` 에 남깁니다.
+- `settings.env` 의 `LLM_DEBUG=1` 이면 LLM 프롬프트·응답 원문을 `_runs/llm_debug_YYYYMMDD.log` 에 남깁니다.
 
 ## 주의
 
-- `.env` 는 절대 git 에 올리지 마세요. `.gitignore` 에 이미 등록되어 있습니다.
+- `.env` 는 절대 git 에 올리지 마세요. `.gitignore` 에 이미 등록되어 있습니다. `settings.env` 는 비밀이 없는 설정이라 올라가며, 비밀 이름이 들어가면 테스트와 `check_secrets.py` 가 막습니다.
 - 답변은 반드시 오른쪽 조문 원문과 대조하세요. AI 는 틀립니다.
 - 시행일 배지가 "미확인" 으로 뜨면 그 법령은 신뢰하지 마세요.

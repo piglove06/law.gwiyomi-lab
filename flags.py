@@ -7,6 +7,8 @@ FLAG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_cache", "f
 KNOWN = (
     "answer_cache", "clarify_why", "law_cache",
     "kv_off", "kv_prefix_off", "kv_chain_on", "llm_restart_once",
+    "answer_temp",        # 파일 안에 숫자(0~1.5) — 답변 단계 온도(켜고 끄는 스위치가 아니라 값). 없으면 0.3
+
 )
 
 
