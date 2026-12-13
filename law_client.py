@@ -328,6 +328,36 @@ def ai_search(query: str, display: int = 20, kind: str = "0") -> list[dict]:
     return rows
 
 
+def ai_search_byl(query: str, display: int = 8) -> list[tuple]:
+    """
+    지능형 검색의 **법령 별표·서식** 범위(search=1)로 질문과 관련 있는 별표를 찾습니다.
+    반환: [(법령명, "별표", "8"), (법령명, "별표", "4의2"), …] — 관련도 순, 중복 없음.
+    · 같은 별표가 개정판마다 따로 나오고 **시행 예정판**까지 섞여 오므로, 시행일이 오늘 이후인 것은 버립니다.
+    · 서식·별지는 기준을 정하지 않으므로 '별표' 만 돌려줍니다.
+    """
+    today = time.strftime("%Y%m%d")
+    out, seen = [], set()
+    for r in ai_search(query, display=display, kind="1"):
+        if (r.get("별표서식구분명") or "").strip() != "별표":
+            continue
+        ef = re.sub(r"\D", "", r.get("시행일자") or "")[:8]
+        if ef and ef > today:
+            continue
+        law = (r.get("법령명") or "").strip()
+        try:
+            no = str(int(r.get("별표서식번호") or "0"))
+            gaji = int(r.get("별표서식가지번호") or "0")
+        except ValueError:
+            continue
+        if not law or no == "0":
+            continue
+        key = (law, "별표", no + (f"의{gaji}" if gaji else ""))
+        if key not in seen:
+            seen.add(key)
+            out.append(key)
+    return out
+
+
 def row_id(target: str, row: dict) -> str:
     """목록 레코드에서 본문 조회용 ID를 꺼냅니다."""
     return pick(row, *ID_KEYS.get(target, ["ID"]))

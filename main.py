@@ -84,6 +84,7 @@ import intent as intent_mod  # noqa: E402
 import law_cache  # noqa: E402
 import answer_cache  # noqa: E402
 import ctx_guard  # noqa: E402
+import flags  # noqa: E402
 
 CLARIFY_ROUNDS = int(os.getenv("CLARIFY_ROUNDS", "3"))
 
@@ -615,7 +616,10 @@ ANSWER_RESERVE = int(os.getenv("ANSWER_RESERVE", "3000"))
 SELECT_CTX_CAP = int(os.getenv("SELECT_CTX_CAP", "16384"))
 CTX_BUDGET_MAX = int(os.getenv("CTX_BUDGET_MAX", "20000"))
 QUESTION_REPEAT_TOKENS = int(os.getenv("QUESTION_REPEAT_TOKENS", "6000"))
+TAIL_RESERVE = int(os.getenv("TAIL_RESERVE", "2500"))
 AI_HIT_PROTECT = int(os.getenv("AI_HIT_PROTECT", "6"))
+BYL_AI_HINT = int(os.getenv("BYL_AI_HINT", "0"))
+THRESHOLD_CHECK = os.getenv("THRESHOLD_CHECK", "1") != "0"
 CONCL_FIX = os.getenv("CONCL_FIX", "1") != "0"
 ANSWER_FIRST = os.getenv("ANSWER_FIRST", "1") != "0"
 MIN_CTX_BUDGET = int(os.getenv("MIN_CTX_BUDGET", "2500"))
@@ -695,7 +699,7 @@ SELECT_ARTICLES = os.getenv("SELECT_ARTICLES", "1") not in ("0", "false", "False
 # 조회 후 지자체기관명으로 한 번 더 걸러냅니다.
 LOCAL_GOV = os.getenv("LOCAL_GOV", "성남시").strip()
 
-VERSION = "1.68"
+VERSION = "1.69"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -1122,6 +1126,86 @@ def _add_period(y: int, m: int, d: int, n: int, unit: str) -> tuple:
     return y, m, d
 
 
+_THR_NUM = r"(\d+(?:\.\d+)?)"
+_THR_DELTA_RE = re.compile(r"([+＋\-−–])\s*(\d+(?:\.\d+)?)\s*(?:dB\s*\(A\)|㏈\s*\(A\)|dB|㏈|데시벨|%|㎎|mg|ppm|㎡|m)?\s*\)?\s*$")
+
+
+def _thr_num(s: str) -> str:
+    v = float(s)
+    return str(int(v)) if v == int(v) else f"{v:g}"
+
+
+def verify_threshold(answer_text: str, user_text: str):
+    """
+    【계산】의 '기준값 보정 → 비교' 줄을 코드로 다시 계산합니다(LLM 대신 숫자를 셈).
+        표 기준 65 (…)
+        + 비고 4 (…) +5
+        + 비고 7 (…) −5
+        = 보정 후 기준 65 → 질문의 수치 68 와 비교 → 초과
+    ① 기준 + 보정들의 합이 '보정 후 기준' 과 같은지 ② 질문 수치와 보정 후 기준의 대소가 판정(초과/초과 아님)과 맞는지
+    ③ 비교한 수치가 질문·확인 조건에 실제로 있는지 를 봅니다. 어떤 비고가 적용되는지(법 판단)는 보지 않습니다.
+    형식이 다르거나 하나라도 못 읽으면 None(오탐 방지). 문제가 있으면 {"quote", "fix", "warn", "rewrite"}.
+    """
+    mb = _CALC_BLOCK_RE.search(answer_text or "")
+    if not mb:
+        return None
+    lines = [ln.strip() for ln in mb.group(1).splitlines() if ln.strip()]
+    base = None
+    deltas = []
+    res = None
+    for ln in lines:
+        body = ln.lstrip("-·•* ").strip()
+        if body.startswith("="):
+            res = body
+            break
+        if base is None and "비고" not in body and re.search(r"기준", body):
+            m = re.search(r"기준\D{0,12}?" + _THR_NUM, body)
+            if m:
+                base = float(m.group(1))
+            continue
+        if base is not None and (body[:1] in "+＋" or "비고" in body):
+            m = _THR_DELTA_RE.search(body)
+            if not m:
+                return None
+            sign = -1.0 if m.group(1) in "-−–" else 1.0
+            deltas.append(sign * float(m.group(2)))
+    if base is None or res is None or not deltas:
+        return None
+    mc = re.search(r"기준\D{0,8}?" + _THR_NUM, res)
+    mm = re.search(r"(?:수치|측정값|측정치|측정)\D{0,6}?" + _THR_NUM, res)
+    if not mc or not mm:
+        return None
+    stated, meas = float(mc.group(1)), float(mm.group(1))
+    total = base + sum(deltas)
+    verdict = res.rsplit("→", 1)[-1] if "→" in res else res[mm.end():]
+    if "초과" in verdict:
+        said = not _word_neg(verdict, "초과")
+    elif re.search(r"이하|미달|미만|적합|넘지\s*않", verdict):
+        said = False
+    else:
+        said = None
+    calc = " ".join(["표 기준 " + _thr_num(base)] + [("+ " if d >= 0 else "− ") + _thr_num(abs(d)) for d in deltas]) \
+        + f" = {_thr_num(total)}"
+    want = meas > total
+    want_word = "초과" if want else "초과 아님(기준 이하)"
+    probs = []
+    if abs(total - stated) > 1e-6:
+        probs.append(f"보정 합계가 틀림: {calc} 인데 답변은 {_thr_num(stated)} 로 적음")
+    if said is not None and said != want:
+        probs.append(f"비교 판정이 틀림: 질문 수치 {_thr_num(meas)} 와 보정 후 기준 {_thr_num(total)} 을 비교하면 {want_word}")
+    uq = {float(x) for x in re.findall(r"(?<![\d.])(\d+(?:\.\d+)?)(?![\d.])", user_text or "")}
+    warn_src = "" if meas in uq else f" (비교한 수치 {_thr_num(meas)} 이 질문·확인된 조건에 없음 — 질문의 측정값을 다시 확인)"
+    if not probs and not warn_src:
+        return None
+    msg = ("; ".join(probs) + warn_src).strip()
+    return {"quote": res[:80],
+            "fix": f"【계산】 코드 검산: {calc}. 질문 수치 {_thr_num(meas)} → {want_word}. "
+                   "적은 보정 줄은 그대로 두고 합계·비교·판정만 이 숫자로 고쳐 【계산】과 【결론】을 다시 쓴다"
+                   + warn_src,
+            "warn": "답변의 숫자 비교가 맞지 않습니다(코드 검산): " + msg,
+            "rewrite": bool(probs)}
+
+
 def verify_calc(answer_text: str, user_text: str) -> list[str]:
     """
     답변의 【계산】 블록을 검산합니다. 문제가 있으면 경고 문구를 돌려줍니다.
@@ -1325,7 +1409,8 @@ def verify_citations(answer_text: str, laws: list[dict]) -> list[dict]:
 
 
 _SEARCH_CACHE: dict = {}
-_CACHE_TTL = 600.0
+_CACHE_TTL = float(os.getenv("SEARCH_CACHE_TTL", "1800"))
+_CACHE_MAX = int(os.getenv("SEARCH_CACHE_MAX", "200"))
 
 
 def _cache_get(key):
@@ -1342,6 +1427,9 @@ def _cache_put(key, value):
     now = time.time()
     for k in [k for k, v in list(_SEARCH_CACHE.items()) if now - v[0] > _CACHE_TTL]:
         _SEARCH_CACHE.pop(k, None)
+    if len(_SEARCH_CACHE) >= _CACHE_MAX:
+        for k in sorted(_SEARCH_CACHE, key=lambda k: _SEARCH_CACHE[k][0])[:len(_SEARCH_CACHE) - _CACHE_MAX + 1]:
+            _SEARCH_CACHE.pop(k, None)
     _SEARCH_CACHE[key] = (now, value)
 
 
@@ -3528,6 +3616,24 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             wanted.add((owner, kind, no))
             cite_rank.setdefault((owner, kind, no), i_use)
             _cite_src.setdefault((owner, kind, no), []).append(id(a))
+    _n_byl = BYL_AI_HINT or (2 if flags.has("byl_ai_hint") else 0)
+    if _n_byl > 0:
+        try:
+            _bk = ("bylai", req.question)
+            _byl_hits = _cache_get(_bk)
+            if _byl_hits is None:
+                _byl_hits = law_client.ai_search_byl(req.question)
+                _cache_put(_bk, _byl_hits)
+            _byl_add = []
+            for k3 in [h for h in _byl_hits if h[0] in _known][:_n_byl]:
+                if k3 not in wanted:
+                    wanted.add(k3)
+                    cite_rank.setdefault(k3, 0.7)
+                    _byl_add.append(f"{k3[0]} {k3[1]} {k3[2]}")
+            if _byl_add:
+                steps.append({"name": "지능형 검색 별표 힌트", "detail": ", ".join(_byl_add)})
+        except Exception as e:                            # noqa: BLE001
+            applog.warn(f"지능형 검색 별표 힌트 실패 — 건너뜁니다: {type(e).__name__}: {e}")
     _neg_early = [re.sub(r"\s+", "", n) for n in _negated_targets(req.question)]
     if _neg_early:
         demoted = []
@@ -3708,6 +3814,89 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         return a.get("구분") in ("별표", "별지", "서식") or \
             str(a.get("조문제목", "")).startswith(("[별표", "[별지", "[서식"))
 
+    def _assemble(sel):
+        """법령별로 묶어 컨텍스트 텍스트를 만듭니다 (법령 순서는 use 에 처음 나온 순서)."""
+        by_law = {}
+        for f, a, txt in sel:
+            by_law.setdefault(id(f), (f, []))[1].append(txt)
+        return "\n\n".join(
+            f"=== 여기부터는 「{f['name']}」 조문입니다 "
+            f"(시행 {f.get('enforced', '?')}) ===\n" + "\n\n".join(txts)
+            for f, txts in by_law.values()), len(by_law)
+
+    def _fit_ctx(budget, ctx_n):
+        """조문 묶음을 예산에 맞춰 만듭니다. (context, n_laws, n_tok, keep, dropped, cut_keys)"""
+        keep = list(units)
+        _cut_keys = None
+        context, n_laws = _assemble(keep)
+        n_tok = ai_client.count_tokens(context)
+        dropped = []
+        if n_tok > budget:
+            shrunk = 0
+            for j, u in enumerate(keep):
+                if _is_bp(u) and len(u[2]) > BP_SHRINK_CHARS:
+                    keep[j] = (u[0], u[1], _fit_keep_notes(u[2], BP_SHRINK_CHARS, bp_kw or None))
+                    shrunk += 1
+            if shrunk:
+                before_tok = n_tok
+                context, n_laws = _assemble(keep)
+                n_tok = ai_client.count_tokens(context)
+                steps.append({"name": "별표 축약",
+                              "detail": f"예산 {budget:,}토큰 초과 — 별표 {shrunk}개를 1,800자로 줄임(비고 유지) "
+                                        f"{before_tok:,} → {n_tok:,}토큰"})
+        if n_tok > budget:
+            pos = {id(u[1]): i for i, u in enumerate(keep)}
+            order = sorted(keep, key=lambda u: (-prio.get(id(u[1]), float(len(keep))), -pos[id(u[1])]))
+            for _ in range(5):
+                ratio = n_tok / max(1, len(context))
+                need = (n_tok - budget) * 1.1
+                while need > 0 and order and len(keep) > 3:
+                    u = order.pop(0)
+                    keep.remove(u)
+                    dropped.append(u)
+                    need -= len(u[2]) * ratio
+                context, n_laws = _assemble(keep)
+                n_tok = ai_client.count_tokens(context)
+                if n_tok <= budget or len(keep) <= 3 or not order:
+                    break
+            if dropped and n_tok <= budget and ctx_guard.enabled("refill"):
+                try:
+                    keep, dropped, context, n_laws, n_tok, _back = ctx_guard.refill(
+                        keep, dropped, prio, pos, _assemble, ai_client.count_tokens, budget - 400)
+                    if _back:
+                        steps.append({"name": "조문 되돌려 넣기",
+                                      "detail": f"남는 예산으로 {len(_back)}개 다시 넣음: "
+                                                + ", ".join(f"「{f['name']}」 {label_of(a)}" for f, a, _ in _back[:5])
+                                                + f" → {n_tok:,}토큰"})
+                except Exception as e:                        # noqa: BLE001
+                    applog.warn(f"조문 되돌려 넣기 실패 — 건너뜁니다: {e}")
+            if n_tok > budget:
+                cut = max(0, int(len(context) * max(budget, 0) / n_tok * 0.95))
+                context = context[:cut] + "\n…(분량 제한으로 이하 생략)"
+                n_tok = ai_client.count_tokens(context)
+                _cut_keys = [_ctx_key(f, a) for f, a, t in keep if str(t)[:80] in context]
+            if dropped:
+                names = [f"「{f['name']}」 {label_of(a)}" for f, a, _ in dropped]
+                context += ("\n\n(※ 분량 제한으로 다음 조문은 넣지 못했습니다: " + ", ".join(names[:15])
+                            + (" 외" if len(names) > 15 else "")
+                            + ". 이 조문의 내용이 필요하면 추측하지 말고 원문 확인이 필요하다고 답하십시오.)")
+                steps.append({"name": "조문 분량 조절",
+                              "detail": f"예산 {budget:,}토큰 초과 — {len(dropped)}개 제외: "
+                                        + ", ".join(names[:5]) + (" 외" if len(names) > 5 else "")})
+        steps.append({
+            "name": "조문 수집",
+            "detail": f"{n_laws}개 법령 / 조문 {len(keep)}개 / {n_tok:,}토큰 "
+                      f"(예산 {budget:,}, 컨텍스트 {ctx_n:,})",
+        })
+        return context, n_laws, n_tok, keep, dropped, _cut_keys
+
+    _shared = None
+    if ai_client.ctx_first():
+        _ctx_n0 = ai_client.server_ctx()
+        _budget0 = min(CTX_BUDGET_MAX, _ctx_n0 - ai_client.answer_overhead_fixed()
+                       - TAIL_RESERVE - min(ai_client.MAXTOK_ANSWER, ANSWER_RESERVE) - 96)
+        _shared = (_budget0, _ctx_n0) + _fit_ctx(_budget0, _ctx_n0)
+
     if not req.skip_clarify and req.round == 0 and not it.needs_facts:
         steps.append({"name": "되묻기 생략",
                       "detail": f"질문 유형 '{it.label}' — 사례 사실 없이 답할 수 있음"})
@@ -3717,22 +3906,26 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         max_r += 1
     _pending = {}
     if not req.skip_clarify and req.round < max_r and it.needs_facts:
-        prim = [u for u in units if not _is_bp(u)]
-        bps = [u for u in units if _is_bp(u)]
-        order = prim[:8] + bps[:4] + prim[8:] + bps[4:]
-        parts, used = [], 0
-        for f, a, txt in order:
-            piece = _fit_keep_notes(txt, CLARIFY_BP_CHARS if _is_bp((f, a, txt)) else CLARIFY_ART_CHARS,
-                                    bp_kw if _is_bp((f, a, txt)) else None)
-            if used + len(piece) > CLARIFY_CTX_TOKENS * 2 and parts:
-                break
-            parts.append(piece)
-            used += len(piece)
-        clar_ctx = "\n\n".join(parts)
-        n_cl = ai_client.count_tokens(clar_ctx)
-        if n_cl > CLARIFY_CTX_TOKENS:
-            clar_ctx = clar_ctx[:int(len(clar_ctx) * CLARIFY_CTX_TOKENS / n_cl * 0.95)] \
-                + "\n…(분량 제한으로 이하 생략)"
+        if _shared is not None:
+            parts = list(_shared[5])
+            clar_ctx = _shared[2]
+        else:
+            prim = [u for u in units if not _is_bp(u)]
+            bps = [u for u in units if _is_bp(u)]
+            order = prim[:8] + bps[:4] + prim[8:] + bps[4:]
+            parts, used = [], 0
+            for f, a, txt in order:
+                piece = _fit_keep_notes(txt, CLARIFY_BP_CHARS if _is_bp((f, a, txt)) else CLARIFY_ART_CHARS,
+                                        bp_kw if _is_bp((f, a, txt)) else None)
+                if used + len(piece) > CLARIFY_CTX_TOKENS * 2 and parts:
+                    break
+                parts.append(piece)
+                used += len(piece)
+            clar_ctx = "\n\n".join(parts)
+            n_cl = ai_client.count_tokens(clar_ctx)
+            if n_cl > CLARIFY_CTX_TOKENS:
+                clar_ctx = clar_ctx[:int(len(clar_ctx) * CLARIFY_CTX_TOKENS / n_cl * 0.95)] \
+                    + "\n…(분량 제한으로 이하 생략)"
         try:
             asks = ai_client.clarify(req.question, answered, clar_ctx)
         except ai_client.AiError as e:
@@ -3780,16 +3973,6 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                 "steps": steps,
                 "intent": it.as_dict(),
             }
-
-    def _assemble(sel):
-        """법령별로 묶어 컨텍스트 텍스트를 만듭니다 (법령 순서는 use 에 처음 나온 순서)."""
-        by_law = {}
-        for f, a, txt in sel:
-            by_law.setdefault(id(f), (f, []))[1].append(txt)
-        return "\n\n".join(
-            f"=== 여기부터는 「{f['name']}」 조문입니다 "
-            f"(시행 {f.get('enforced', '?')}) ===\n" + "\n\n".join(txts)
-            for f, txts in by_law.values()), len(by_law)
 
     _hint = {
         intent_mod.DEFINITION: "\n(질문 유형: 용어 정의 — 정의 조문을 먼저 인용하고 쉽게 풀어 설명한다)",
@@ -3855,11 +4038,21 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             applog.warn(f"참고 해석례(답변 전) 실패 — 건너뜁니다: {e}")
             _pre_cases = None
     q_for_answer = req.question + (f"\n(확인된 조건: {answered})" if answered else "") + _hint
-    ctx_n = ai_client.server_ctx()
-    overhead = ai_client.count_tokens(
-        ai_client.answer_prompt(q_for_answer, ""))
-    budget = min(CTX_BUDGET_MAX, ctx_n - overhead - min(ai_client.MAXTOK_ANSWER, ANSWER_RESERVE) - 96)
-    if budget < MIN_CTX_BUDGET and _hint:
+    if _shared is not None:
+        budget, ctx_n, context, n_laws, n_tok, keep, dropped, _cut_keys = _shared
+        _tail_n = ai_client.count_tokens(q_for_answer)
+        if _tail_n > TAIL_RESERVE and _hint:
+            _ht = ai_client.count_tokens(_hint) or 1
+            _keep_r = max(0.0, (_ht - (_tail_n - TAIL_RESERVE) * 1.1) / _ht)
+            _hint = _hint[:int(len(_hint) * _keep_r)] + ("\n…(참고 블록 분량 제한으로 생략)" if _keep_r < 1 else "")
+            q_for_answer = req.question + (f"\n(확인된 조건: {answered})" if answered else "") + _hint
+            steps.append({"name": "참고 블록 축소", "detail": f"꼬리 여유 {TAIL_RESERVE:,}토큰 — 덧붙임 {_ht:,}토큰 중 {int(_keep_r * 100)}% 남김"})
+    else:
+        ctx_n = ai_client.server_ctx()
+        overhead = ai_client.count_tokens(
+            ai_client.answer_prompt(q_for_answer, ""))
+        budget = min(CTX_BUDGET_MAX, ctx_n - overhead - min(ai_client.MAXTOK_ANSWER, ANSWER_RESERVE) - 96)
+    if _shared is None and budget < MIN_CTX_BUDGET and _hint:
         _ht = ai_client.count_tokens(_hint) or 1
         _keep_r = max(0.0, (_ht - (MIN_CTX_BUDGET - budget) * 1.1) / _ht)
         _hint = _hint[:int(len(_hint) * _keep_r)] + ("\n…(참고 블록 분량 제한으로 생략)" if _keep_r < 1 else "")
@@ -3868,71 +4061,11 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         budget = min(CTX_BUDGET_MAX, ctx_n - overhead - min(ai_client.MAXTOK_ANSWER, ANSWER_RESERVE) - 96)
         steps.append({"name": "참고 블록 축소", "detail": f"조문 예산 확보 — 덧붙임 {_ht:,}토큰 중 {int(_keep_r * 100)}% 남김"})
 
-    keep = list(units)
-    _cut_keys = None
-    context, n_laws = _assemble(keep)
-    n_tok = ai_client.count_tokens(context)
-    dropped = []
-    if n_tok > budget:
-        shrunk = 0
-        for j, u in enumerate(keep):
-            if _is_bp(u) and len(u[2]) > BP_SHRINK_CHARS:
-                keep[j] = (u[0], u[1], _fit_keep_notes(u[2], BP_SHRINK_CHARS, bp_kw or None))
-                shrunk += 1
-        if shrunk:
-            before_tok = n_tok
-            context, n_laws = _assemble(keep)
-            n_tok = ai_client.count_tokens(context)
-            steps.append({"name": "별표 축약",
-                          "detail": f"예산 {budget:,}토큰 초과 — 별표 {shrunk}개를 1,800자로 줄임(비고 유지) "
-                                    f"{before_tok:,} → {n_tok:,}토큰"})
-    if n_tok > budget:
-        pos = {id(u[1]): i for i, u in enumerate(keep)}
-        order = sorted(keep, key=lambda u: (-prio.get(id(u[1]), float(len(keep))), -pos[id(u[1])]))
-        for _ in range(5):
-            ratio = n_tok / max(1, len(context))
-            need = (n_tok - budget) * 1.1
-            while need > 0 and order and len(keep) > 3:
-                u = order.pop(0)
-                keep.remove(u)
-                dropped.append(u)
-                need -= len(u[2]) * ratio
-            context, n_laws = _assemble(keep)
-            n_tok = ai_client.count_tokens(context)
-            if n_tok <= budget or len(keep) <= 3 or not order:
-                break
-        if dropped and n_tok <= budget and ctx_guard.enabled("refill"):
-            try:
-                keep, dropped, context, n_laws, n_tok, _back = ctx_guard.refill(
-                    keep, dropped, prio, pos, _assemble, ai_client.count_tokens, budget - 400)
-                if _back:
-                    steps.append({"name": "조문 되돌려 넣기",
-                                  "detail": f"남는 예산으로 {len(_back)}개 다시 넣음: "
-                                            + ", ".join(f"「{f['name']}」 {label_of(a)}" for f, a, _ in _back[:5])
-                                            + f" → {n_tok:,}토큰"})
-            except Exception as e:                        # noqa: BLE001
-                applog.warn(f"조문 되돌려 넣기 실패 — 건너뜁니다: {e}")
-        if n_tok > budget:
-            cut = max(0, int(len(context) * max(budget, 0) / n_tok * 0.95))
-            context = context[:cut] + "\n…(분량 제한으로 이하 생략)"
-            n_tok = ai_client.count_tokens(context)
-            _cut_keys = [_ctx_key(f, a) for f, a, t in keep if str(t)[:80] in context]
-        if dropped:
-            names = [f"「{f['name']}」 {label_of(a)}" for f, a, _ in dropped]
-            context += ("\n\n(※ 분량 제한으로 다음 조문은 넣지 못했습니다: " + ", ".join(names[:15])
-                        + (" 외" if len(names) > 15 else "")
-                        + ". 이 조문의 내용이 필요하면 추측하지 말고 원문 확인이 필요하다고 답하십시오.)")
-            steps.append({"name": "조문 분량 조절",
-                          "detail": f"예산 {budget:,}토큰 초과 — {len(dropped)}개 제외: "
-                                    + ", ".join(names[:5]) + (" 외" if len(names) > 5 else "")})
-    steps.append({
-        "name": "조문 수집",
-        "detail": f"{n_laws}개 법령 / 조문 {len(keep)}개 / {n_tok:,}토큰 "
-                  f"(예산 {budget:,}, 컨텍스트 {ctx_n:,})",
-    })
+    if _shared is None:
+        context, n_laws, n_tok, keep, dropped, _cut_keys = _fit_ctx(budget, ctx_n)
     if not context.strip():
         return {"steps": steps, "answer": "조문 본문을 가져오지 못했습니다.", "laws": found}
-    if n_tok >= QUESTION_REPEAT_TOKENS:
+    if _shared is None and n_tok >= QUESTION_REPEAT_TOKENS:
         context += "\n\n(조문 원문 끝. 위 조문으로 답할 질문을 다시 적는다: " + re.sub(r"\s+", " ", req.question.strip())[:400] + ")"
 
     _cases_fut = None
@@ -3970,6 +4103,14 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             if _sc and not any(p.get("kind") == "결론모순" for p in probs):
                 probs = list(probs) + [{"kind": "결론모순", "quote": text[_sc.start():_sc.start() + 80].strip(),
                                         "fix": _SELF_CORR_FIX}]
+            try:
+                _thr = verify_threshold(text, f"{req.question}\n{answered}") if THRESHOLD_CHECK else None
+            except Exception as e:                        # noqa: BLE001
+                applog.warn(f"숫자 비교 검산 실패 — 건너뜁니다: {type(e).__name__}: {e}")
+                _thr = None
+            if _thr and _thr["rewrite"]:
+                probs = list(probs) + [{"kind": "숫자비교", "quote": _thr["quote"], "fix": _thr["fix"]}]
+                steps.append({"name": "숫자 비교 검산", "detail": _thr["warn"][:160] + " → 다시 쓰기"})
             _vc = _verdict_conflict(text)
             if _vc and not any(p.get("kind") == "결론모순" for p in probs):
                 probs = list(probs) + [{"kind": "결론모순", "quote": _vc[:80],
@@ -4066,6 +4207,15 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
     if calc_warn:
         warnings.extend(calc_warn)
         steps.append({"name": "계산 검산", "detail": f"{len(calc_warn)}건 이상 발견"})
+    if THRESHOLD_CHECK:
+        try:
+            _thr2 = verify_threshold(text, f"{req.question}\n{answered}")
+        except Exception as e:                            # noqa: BLE001
+            applog.warn(f"숫자 비교 검산 실패 — 건너뜁니다: {type(e).__name__}: {e}")
+            _thr2 = None
+        if _thr2:
+            warnings.append(_thr2["warn"])
+            steps.append({"name": "숫자 비교 검산(최종)", "detail": _thr2["warn"][:160]})
 
     hit = sorted({(c["law"], c["jo"], c["gaji"]) for c in cites if c["ok"]})
 

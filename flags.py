@@ -8,6 +8,8 @@ KNOWN = (
     "answer_cache", "clarify_why", "law_cache",
     "kv_off", "kv_prefix_off", "kv_chain_on", "llm_restart_once",
     "answer_temp",        # 파일 안에 숫자(0~1.5) — 답변 단계 온도(켜고 끄는 스위치가 아니라 값). 없으면 0.3
+    "prompt_legacy",      # 있으면 예전 프롬프트 순서([지시][질문][조문])로 되돌림
+    "byl_ai_hint",        # 있으면 지능형 검색 별표 힌트 켬(상위 2개)
 
 )
 

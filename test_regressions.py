@@ -1064,6 +1064,152 @@ class V168Settings(unittest.TestCase):
         self.assertIsNotNone(check_secrets.FORBIDDEN.search(".env"))
 
 
+class V169CtxFirst(unittest.TestCase):
+    """v1.69 — 프롬프트 순서 [머리말 + 조문][단계 지시][질문]: 되묻기·답변·검토가 앞부분을 글자 그대로 같이 씀(다음 단계 KV 재사용 대비).
+    prompt_legacy 플래그 파일이면 예전 순서. 법제처 지능형 검색 별표 힌트·검색 캐시 상한."""
+
+    def _flagdir(self, *names):
+        import tempfile
+        import flags
+        d = tempfile.mkdtemp()
+        for n in names:
+            open(os.path.join(d, n), "w").close()
+        orig = flags.FLAG_DIR
+        flags.FLAG_DIR = d
+        return flags, orig
+
+    def test_shared_prefix_and_question_last(self):
+        flags, orig = self._flagdir()
+        try:
+            ctx = "[토양환경보전법] 제12조\n본문"
+            blk = ai_client.ctx_block(ctx)
+            a = ai_client.answer_prompt("질문QQ", ctx)
+            r = ai_client.review_prompt("질문QQ", "답AA", ctx)
+            c = ai_client.clarify_prompt("RULES", "질문QQ", "(없음)", ctx)
+            for p in (a, r, c):
+                self.assertTrue(p.startswith(blk))
+                self.assertEqual(p.count(ctx), 1, "조문이 한 번만 들어가야 함")
+                self.assertNotRegex(p, r"\{(question|context|answer|catalog|answered|output_rules)\}")
+            self.assertGreater(a.index("질문QQ"), a.index("【조문 원문 끝】"))
+            self.assertTrue(a.rstrip().endswith("질문QQ"))
+            self.assertGreater(r.index("답AA"), r.index("질문QQ"))
+            self.assertIn("RULES", c)
+            # 다시 쓰기(검토 의견)는 질문 뒤에 붙으므로 앞부분이 같다
+            self.assertTrue(ai_client.answer_prompt("질문QQ\n[검토 의견] x", ctx).startswith(a.rstrip()))
+        finally:
+            flags.FLAG_DIR = orig
+
+    def test_legacy_flag_restores_old_order(self):
+        flags, orig = self._flagdir("prompt_legacy")
+        try:
+            a = ai_client.answer_prompt("질문QQ", "조문CC")
+            self.assertFalse(a.startswith(ai_client.CTX_HEAD))
+            self.assertLess(a.index("질문QQ"), a.index("조문CC"))
+            self.assertEqual(a, ai_client.ANSWER_PROMPT.format(
+                question="질문QQ", context="조문CC",
+                **(ai_client._ORDER_LAST if ai_client.ANSWER_CONCL_LAST else ai_client._ORDER_FIRST)))
+        finally:
+            flags.FLAG_DIR = orig
+
+    def test_overhead_fixed_does_not_depend_on_question(self):
+        flags, orig = self._flagdir()
+        o_ct = ai_client.count_tokens
+        ai_client.count_tokens = lambda t: len(t)
+        ai_client._OVERHEAD_FIXED.clear()
+        try:
+            n = ai_client.answer_overhead_fixed()
+            self.assertEqual(n, len(ai_client.answer_prompt("", "")))
+            self.assertEqual(ai_client.answer_overhead_fixed(), n)
+        finally:
+            ai_client.count_tokens = o_ct
+            ai_client._OVERHEAD_FIXED.clear()
+            flags.FLAG_DIR = orig
+
+    def test_main_uses_shared_ctx(self):
+        with open(os.path.join(HERE, "main.py"), encoding="utf-8") as fp:
+            src = fp.read()
+        self.assertIn("def _fit_ctx(budget, ctx_n):", src)
+        self.assertIn("clar_ctx = _shared[2]", src)
+        self.assertIn("ai_client.answer_overhead_fixed()", src)
+        self.assertLess(src.index("def _fit_ctx(budget, ctx_n):"), src.index("asks = ai_client.clarify("))
+
+    def test_ai_search_byl_filters(self):
+        import time as _t
+        today = _t.strftime("%Y%m%d")
+        rows = [
+            {"법령명": "소음ㆍ진동관리법 시행규칙", "별표서식구분명": "별표", "별표서식번호": "0008", "별표서식가지번호": "00", "시행일자": "20251001121000"},
+            {"법령명": "소음ㆍ진동관리법 시행규칙", "별표서식구분명": "별표", "별표서식번호": "0008", "별표서식가지번호": "00", "시행일자": "29991231000000"},
+            {"법령명": "소음ㆍ진동관리법 시행규칙", "별표서식구분명": "별표", "별표서식번호": "0008", "별표서식가지번호": "00", "시행일자": today + "000000"},
+            {"법령명": "토양환경보전법 시행규칙", "별표서식구분명": "서식", "별표서식번호": "0001", "별표서식가지번호": "00", "시행일자": "20250101"},
+            {"법령명": "토양환경보전법 시행규칙", "별표서식구분명": "별표", "별표서식번호": "0004", "별표서식가지번호": "02", "시행일자": "20250101"},
+        ]
+        orig = law_client.ai_search
+        law_client.ai_search = lambda q, display=20, kind="0": rows if kind == "1" else []
+        try:
+            got = law_client.ai_search_byl("질문")
+        finally:
+            law_client.ai_search = orig
+        self.assertEqual(got, [("소음ㆍ진동관리법 시행규칙", "별표", "8"), ("토양환경보전법 시행규칙", "별표", "4의2")])
+
+    def test_search_cache_cap(self):
+        import main
+        o_max, o_c = main._CACHE_MAX, dict(main._SEARCH_CACHE)
+        main._SEARCH_CACHE.clear()
+        main._CACHE_MAX = 3
+        try:
+            for i in range(6):
+                main._cache_put(("k", i), i)
+            self.assertLessEqual(len(main._SEARCH_CACHE), 3)
+            self.assertEqual(main._cache_get(("k", 5)), 5)
+            self.assertIsNone(main._cache_get(("k", 0)))
+        finally:
+            main._CACHE_MAX = o_max
+            main._SEARCH_CACHE.clear()
+            main._SEARCH_CACHE.update(o_c)
+
+    def test_prune_slots_keeps_recent(self):
+        import tempfile
+        import time as _t
+        import kv_reuse
+        d = tempfile.mkdtemp()
+        o_dir, o_keep = kv_reuse.SLOT_DIR, kv_reuse.SLOT_KEEP
+        kv_reuse.SLOT_DIR, kv_reuse.SLOT_KEEP = d, 3
+        try:
+            for i in range(6):
+                p = os.path.join(d, f"pfx_answer_{i}.bin")
+                open(p, "w").close()
+                os.utime(p, (_t.time() + i, _t.time() + i))
+            open(os.path.join(d, "README.txt"), "w").close()
+            kv_reuse._prune_slots(keep_name="pfx_answer_5.bin")
+            self.assertEqual(sorted(os.listdir(d)), ["README.txt", "pfx_answer_3.bin", "pfx_answer_4.bin", "pfx_answer_5.bin"])
+        finally:
+            kv_reuse.SLOT_DIR, kv_reuse.SLOT_KEEP = o_dir, o_keep
+
+    def test_verify_threshold(self):
+        import main
+        q = "일요일 주거지역 공사장에서 5시간 공사, 소음 68dB 측정. 초과인가요?"
+        ok = ("【결론】 초과입니다.\n【계산】\n표 기준 65 (별표 8, 주거지역 공사장 주간)\n"
+              "+ 비고 4 (5시간 → 3시간 초과 6시간 이하) +5\n+ 비고 7 (일요일·주거지역) −5\n"
+              "= 보정 후 기준 65 → 질문의 수치 68 와 비교 → 초과\n【근거】 x")
+        self.assertIsNone(main.verify_threshold(ok, q))
+        r = main.verify_threshold(ok.replace("보정 후 기준 65", "보정 후 기준 70"), q)
+        self.assertTrue(r and r["rewrite"] and "= 65" in r["fix"])
+        r = main.verify_threshold(ok.replace("→ 초과\n", "→ 초과 아님\n"), q)
+        self.assertTrue(r and r["rewrite"] and "→ 초과." in r["fix"])
+        r = main.verify_threshold(ok.replace("수치 68", "수치 66"), q)
+        self.assertTrue(r and not r["rewrite"] and "66" in r["warn"])
+        # 적용할 비고를 빠뜨렸어도 산수가 맞으면 코드는 판단하지 않음(법 판단은 모델 몫)
+        miss = ok.replace("+ 비고 7 (일요일·주거지역) −5\n", "").replace("보정 후 기준 65", "보정 후 기준 70") \
+            .replace("→ 초과\n", "→ 초과하지 않음\n")
+        self.assertIsNone(main.verify_threshold(miss, q))
+        # 같으면 초과 아님
+        eq = ok.replace("수치 68", "수치 65").replace("→ 초과\n", "→ 초과 아님\n")
+        self.assertIsNone(main.verify_threshold(eq, q + " 65"))
+        # 형식이 다른 계산(날짜)·못 읽는 보정 줄은 건너뜀
+        self.assertIsNone(main.verify_threshold("【계산】\n설치일 2010-03-15 + 10년\n= 2020-03-15", q))
+        self.assertIsNone(main.verify_threshold(ok.replace("−5\n", "만큼 뺌\n"), q))
+
+
 if __name__ == "__main__":
     res = unittest.main(exit=False, verbosity=1, warnings="ignore").result
     sys.exit(0 if res.wasSuccessful() else 1)

@@ -52,6 +52,32 @@ def answer_temp() -> float:
 
 SELECT_MAX = int(os.getenv("SELECT_MAX", "20"))
 
+PROMPT_LAYOUT = os.getenv("PROMPT_LAYOUT", "ctx_first").strip().lower()
+
+CTX_HEAD = ("아래 【조문 원문】은 서버가 법제처에서 가져온 현행 조문이다. 근거는 이 원문 안에서만 찾는다.\n"
+            "원문 뒤에 이번에 할 일(지시)과 사용자 질문이 이어진다. "
+            "지시에 나오는 [조문 원문]·【조문 원문】·[관련 조문]은 모두 이 원문을 가리킨다.\n\n"
+            "【조문 원문】\n")
+CTX_TAIL = "\n\n【조문 원문 끝】\n\n"
+
+
+def ctx_first() -> bool:
+    if flags.has("prompt_legacy"):
+        return False
+    return PROMPT_LAYOUT != "legacy"
+
+
+def ctx_block(context: str) -> str:
+    """캐시로 고정할 앞부분: 공통 머리말 + 조문 원문. 같은 질문 동안 글자가 바뀌면 안 됩니다."""
+    return CTX_HEAD + str(context or "") + CTX_TAIL
+
+
+def _instr_only(tpl: str, marker: str) -> str:
+    """예전 템플릿에서 조문 자리(marker 부터 끝까지)를 떼어 낸 지시·질문 부분."""
+    i = tpl.index(marker)
+    return tpl[:i].rstrip() + "\n"
+
+
 LOCAL_BASE_URL = os.getenv("LOCAL_BASE_URL", "http://localhost:8080/v1").rstrip("/")
 # ★ v1.57 — 주소의 'localhost' 는 127.0.0.1 로 바꿔 부릅니다. Windows 는 localhost 를 IPv6(::1)부터 시도하는데
 #   llama-server 는 127.0.0.1 에만 떠 있어, 연결할 때마다 약 2초를 기다린 뒤에야 IPv4 로 넘어갑니다
@@ -1267,7 +1293,7 @@ def review_answer(question: str, answer_text: str, context: str) -> list:
                 applog.warn(f"LLM review(이어 쓰기): JSON 파싱 실패 — 예전 방식으로. 앞부분: {_raw[:120]}")
     if obj is None:
         try:
-            obj, _ = call_json(REVIEW_PROMPT.format(question=question, answer=answer_text, context=context),
+            obj, _ = call_json(review_prompt(question, answer_text, context),
                                REVIEW_SCHEMA, temperature=0, max_tokens=MAXTOK_REVIEW, stage="review")
         except AiError:
             return []
@@ -1327,8 +1353,36 @@ _ORDER_LAST = dict(
 
 def answer_prompt(question: str, context: str) -> str:
     """답변 지시문을 채웁니다(결론을 마지막에 쓰게 하는지에 따라 형식 부분이 다름)."""
-    return ANSWER_PROMPT.format(question=question, context=context,
-                                **(_ORDER_LAST if ANSWER_CONCL_LAST else _ORDER_FIRST))
+    order = _ORDER_LAST if ANSWER_CONCL_LAST else _ORDER_FIRST
+    if ctx_first():
+        return ctx_block(context) + _instr_only(ANSWER_PROMPT, "【조문 원문】\n{context}").format(
+            question=question, **order)
+    return ANSWER_PROMPT.format(question=question, context=context, **order)
+
+
+_OVERHEAD_FIXED: dict = {}
+
+
+def answer_overhead_fixed() -> int:
+    """질문·조문을 뺀 답변 프롬프트 토큰 수(머리말 + 지시)."""
+    key = (ctx_first(), ANSWER_CONCL_LAST)
+    if key not in _OVERHEAD_FIXED:
+        _OVERHEAD_FIXED[key] = count_tokens(answer_prompt("", ""))
+    return _OVERHEAD_FIXED[key]
+
+
+def review_prompt(question: str, answer_text: str, context: str) -> str:
+    if ctx_first():
+        return ctx_block(context) + _instr_only(REVIEW_PROMPT, "[조문 원문]\n{context}").format(
+            question=question, answer=answer_text)
+    return REVIEW_PROMPT.format(question=question, answer=answer_text, context=context)
+
+
+def clarify_prompt(output_rules: str, question: str, answered: str, catalog: str) -> str:
+    if ctx_first():
+        return ctx_block(catalog) + _instr_only(CLARIFY_PROMPT, "[관련 조문]\n{catalog}").format(
+            output_rules=output_rules, question=question, answered=answered)
+    return CLARIFY_PROMPT.format(output_rules=output_rules, question=question, answered=answered, catalog=catalog)
 
 
 _CONCL_ANY_RE = re.compile(r"(?m)^[ \t]*\**\s*【결론】[\s\S]*?(?=\n[ \t]*\**\s*【|\Z)")
@@ -2150,7 +2204,7 @@ def clarify(question: str, answered: str = "", catalog: str = "") -> list[dict]:
     fill = dict(question=question, answered=answered or "(없음)",
                 catalog=catalog or "(아직 수집된 조문이 없습니다. 일반적인 표현으로만 물으세요.)")
 
-    obj, _ = call_json(CLARIFY_PROMPT.format(output_rules=_CLARIFY_RULES_JSON, **fill),
+    obj, _ = call_json(clarify_prompt(_CLARIFY_RULES_JSON, **fill),
                        CLARIFY_SCHEMA, temperature=0.2,
                        max_tokens=MAXTOK_CLARIFY, stage="clarify")
     if isinstance(obj, dict):
@@ -2179,7 +2233,7 @@ def clarify(question: str, answered: str = "", catalog: str = "") -> list[dict]:
             _dbg(f"[clarify] JSON {len(items)}개 → 최종 {len(out)}개")
         return out[:6]
 
-    raw = _call(CLARIFY_PROMPT.format(output_rules=_CLARIFY_RULES_TEXT, **fill),
+    raw = _call(clarify_prompt(_CLARIFY_RULES_TEXT, **fill),
                 max_tokens=MAXTOK_CLARIFY, stage="clarify").strip()
 
     head = raw.strip().splitlines()[0].strip() if raw.strip() else ""

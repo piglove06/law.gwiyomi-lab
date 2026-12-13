@@ -44,6 +44,8 @@ LOCK = threading.RLock()                 # ai_client._call_local 도 이 잠금�
 PREFIX_STAGES = ("answer", "clarify")
 MIN_PREFIX_CHARS = 1500
 CHAIN_TTL = 900.0
+SLOT_DIR = os.path.join(HERE, "_cache", "slots")      # llm_start.bat 의 --slot-save-path _cache\slots 와 같은 곳
+SLOT_KEEP = int(os.getenv("KV_SLOT_KEEP", "6"))
 
 _STATE = {"tpl": None, "tpl_fail_t": 0.0, "eog": None, "slots_ok": None, "slots_fail_t": 0.0}
 _PFX: dict = {}
@@ -199,6 +201,7 @@ def _prefix_parts(stage: str, full: str):
                 raise RuntimeError(f"slots save HTTP {r.status_code}: {r.text[:120]}")
             st["file"] = name
             _STATE["slots_ok"] = True
+            _prune_slots(keep_name=name)
         else:
             r = _post(f"{_root()}/slots/0?action=restore", json={"filename": name}, timeout=60)
             if r.status_code >= 400:
@@ -210,6 +213,24 @@ def _prefix_parts(stage: str, full: str):
         applog.warn(f"KV 앞부분 저장·복원 건너뜀(1시간 뒤 다시 — llama-server 를 --slot-save-path 로 띄웠는지 확인): "
                     f"{type(e).__name__}: {e}")
         return [full], False
+
+
+def _prune_slots(keep_name: str = "") -> None:
+    """저장한 앞부분 상태 파일(pfx_*.bin, 하나에 약 100~260MB)을 최근 SLOT_KEEP 개만 남기고 지웁니다."""
+    try:
+        files = [os.path.join(SLOT_DIR, f) for f in os.listdir(SLOT_DIR)
+                 if f.startswith("pfx_") and f.endswith(".bin") and f != keep_name]
+    except OSError:
+        return
+    files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    for p in files[max(0, SLOT_KEEP - 1):]:
+        try:
+            os.remove(p)
+            for st in _PFX.values():
+                if st.get("file") == os.path.basename(p):
+                    st["file"] = ""
+        except OSError:
+            pass
 
 
 def prefix_call(prompt: str, temperature: float, max_tokens: int, stage: str, schema=None):
