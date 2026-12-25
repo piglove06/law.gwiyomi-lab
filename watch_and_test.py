@@ -58,6 +58,7 @@ RUNFILE = os.path.join(OUTDIR, "RUN")
 COMMITFILE = os.path.join(OUTDIR, "COMMIT")
 KST = timezone(timedelta(hours=9))
 STATEFILE = os.path.join(OUTDIR, "_watch_state.json")
+EVAL_LIMIT = 3 * 3600      # 평가 한 번의 최대 시간(초). 19문항이 보통 45분, PC 를 다른 일에 쓰면 1시간을 넘김(12-25)
 
 #   로그인해서 받은 쿠키를 붙여야 합니다. main.py 의 로그인 쿠키는 secure=True 라
 #   urllib 의 자동 쿠키 처리(http.cookiejar)가 로컬 http 접속에는 다시 안 붙여줍니다
@@ -306,9 +307,9 @@ def run_eval(base: str, extra: list | None = None) -> tuple[int, str, str]:
     try:
         p = subprocess.run(cmd, cwd=HERE, capture_output=True,
                            text=True, encoding="utf-8", errors="replace",
-                           timeout=3600)
+                           timeout=EVAL_LIMIT)
     except subprocess.TimeoutExpired:
-        log("테스트가 1시간을 넘겨 중단했습니다.")
+        log(f"테스트가 {EVAL_LIMIT / 3600:.0f}시간을 넘겨 중단했습니다. 끝난 문항은 _eval\\partial_*.json 에 있습니다.")
         return 3, "", ""
     for line in (p.stdout or "").splitlines():
         print("    " + line, flush=True)

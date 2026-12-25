@@ -223,6 +223,13 @@ def _conclusion_block(answer: str) -> str:
     return (m.group(1) if m else (answer or "")[:400]).strip()
 
 
+def _has(pat: str, text: str, flat: str) -> bool:
+    """채점 문구 하나가 글에 있는지. "re:" 로 시작하면 정규식(원문 그대로), 아니면 띄어쓰기를 무시한 부분 문자열."""
+    if pat.startswith("re:"):
+        return re.search(pat[3:], text) is not None
+    return re.sub(r"\s+", "", pat) in flat
+
+
 def grade(case: dict, data: dict) -> dict:
     """
     기대값과 대조합니다. 항목별로 통과/실패와 이유를 남깁니다.
@@ -252,6 +259,7 @@ def grade(case: dict, data: dict) -> dict:
                           — 검색·선별 단계 Recall. 답변이 틀렸을 때 원인이 검색인지 판단인지 가름
       expect_conclusion : [[대안…], …] — 【결론】 블록에 묶음마다 대안 하나 (2026-10-29 결론 중심 채점)
       forbid_conclusion : 【결론】 블록에 있으면 안 되는 말
+                          (expect_conclusion·forbid_conclusion 의 문구는 "re:" 로 시작하면 정규식)
       no_conclusion_in_clarify : true 면 되묻기가 결론(의무·기한)을 사용자에게 물으면 실패
                           (2026-09-29 — "다음 정기 누출검사를 언제까지 받아야 합니까?" 사고)
     """
@@ -294,11 +302,12 @@ def grade(case: dict, data: dict) -> dict:
         ec_ok = True
         for group in case["expect_conclusion"]:
             alts = group if isinstance(group, list) else [group]
-            ok = any(re.sub(r"\s+", "", a) in flat_c for a in alts)
+            ok = any(_has(a, concl, flat_c) for a in alts)
             ec_ok = ec_ok and ok
             ck(f"결론 포함(택1): {' | '.join(alts)}", ok, "" if ok else concl[:160])
     for bad in case.get("forbid_conclusion", []):
-        ck(f"결론에 없어야: {bad}", bad not in concl, concl[:160] if bad in concl else "")
+        hit = _has(bad, concl, flat_c)
+        ck(f"결론에 없어야: {bad}", not hit, concl[:160] if hit else "")
     for bad in case.get("forbid_text", []):
         if bad not in answer:
             ck(f"본문 없어야: {bad}", True)
@@ -664,12 +673,25 @@ def main():
 
     results = []
     t_all = time.time()
+    os.makedirs(OUTDIR, exist_ok=True)
+    part = os.path.join(OUTDIR, f"partial_{datetime.now():%Y%m%d_%H%M%S}.json")
+
+    def _keep():
+        """문항마다 지금까지의 결과를 저장(중간에 끊겨도 남음). 보고서를 다 쓰면 지웁니다."""
+        try:
+            slim = [{**r, "data": {**r["data"], "laws": _slim_laws(r["data"])}} for r in results]
+            with open(part + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(slim, f, ensure_ascii=False)
+            os.replace(part + ".tmp", part)
+        except (OSError, TypeError, ValueError) as e:
+            print(f"    (중간 저장 실패: {e})")
     if jobs == 1:
         for i, case in enumerate(cases, 1):
             print(f"[{i}/{len(cases)}] {case.get('name') or case['question'][:20]}")
             name, data, g = _one(case)
             _show(name, data, g)
             results.append({"name": name, "case": case, "data": data, "grade": g})
+            _keep()
     else:
         from concurrent.futures import ThreadPoolExecutor
         print(f"동시 실행 {jobs}개 (시나리오 {len(cases)}개) — 시나리오별 시간은 줄 선 시간 포함")
@@ -683,6 +705,10 @@ def main():
     print(f"전체 걸린 시간: {time.time() - t_all:.0f}초 (동시 실행 {jobs}개)")
 
     path = write_report(results, args.base)
+    try:
+        os.remove(part)
+    except OSError:
+        pass
     ok = sum(1 for r in results if r["grade"]["score"] == r["grade"]["total"])
     print(f"\n{ok}/{len(results)} 시나리오 통과")
     print(f"보고서: {path}")
