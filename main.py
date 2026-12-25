@@ -740,7 +740,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.71"
+VERSION = "1.72"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -2222,7 +2222,9 @@ def _history_block(question: str, use: list, prio: dict, keywords, steps: list, 
     return "\n\n[개정 이력 — 법제처 연혁 본문 비교]\n" + "\n".join(lines)
 
 
-_NEG_RE = re.compile(r"([가-힣A-Za-z0-9·ㆍ]{4,30}?)\s*(?:이|가)\s*아(?:니|닌|님)")
+_NEG_RE = re.compile(r"([가-힣A-Za-z0-9·ㆍ]{4,30}?)\s*(?:이|가|은|는)\s*아(?:니(?!까|나요)|닌(?!가|지)|님|닙니다)")
+_HANG_RE = re.compile(r"(?m)^\s*([①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮])")
+_HO_RE = re.compile(r"(?m)^\s*(\d{1,2})\.\s")
 
 
 _SCOPE_TRIM: dict = {}
@@ -2352,6 +2354,33 @@ def _negated_targets(text: str) -> list:
         if noun not in out:
             out.append(noun)
     return out[:3]
+
+
+def _neg_items(neg: list, units: list, limit: int = 4) -> list:
+    """질문자가 아니라고 밝힌 대상(neg)에만 적용되는 호를 조문에서 찾습니다. 반환: [(대상, "「법령」 제11조제1항제2호"), …].
+    호의 첫 문장('다만' 앞)이 그 대상을 요건으로 삼는 것만 — '○○을 제외한', '○○ 외의' 는 아님."""
+    out = []
+    for f, a, _ in units:
+        body = str(a.get("조문내용", "") or "")
+        if not str(a.get("조문번호", "")).isdigit() or not any(n in body for n in neg):
+            continue
+        gaji = a.get("조문가지번호", "")
+        jo = f"제{a['조문번호']}조" + (f"의{gaji}" if gaji else "")
+        hangs = [(m.start(), m.group(1)) for m in _HANG_RE.finditer(body)]
+        hos = list(_HO_RE.finditer(body))
+        for i, m in enumerate(hos):
+            ends = [hos[i + 1].start()] if i + 1 < len(hos) else []
+            ends += [p for p, _h in hangs if p > m.start()][:1] + [len(body)]
+            first = re.split(r"다만", body[m.end():min(ends)], maxsplit=1)[0]
+            hang = next((h for p, h in reversed(hangs) if p < m.start()), "")
+            for n in neg:
+                if re.search(r"(?<![가-힣])" + re.escape(n) + r"(?:\s*\([^)]*\))?\s*(?:에서|에|인|내)(?!\s*(?:속하지|해당하지|있지)\s*(?:아니|않))", first):
+                    out.append((n, f"「{f.get('name', '')}」 {jo}"
+                                + (f"제{_HANG_MARKS.index(hang) + 1}항" if hang else "") + f"제{m.group(1)}호"))
+                    break
+            if len(out) >= limit:
+                return out
+    return out
 
 
 def _title_core(title: str) -> str:
@@ -4078,7 +4107,12 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                   + " — 그 대상에만 적용되는 조문은 이 사안에 적용되지 않는다. 누구에게나 적용되는 일반 조문"
                     "(예: 신고·조사·명령의 일반 규정)이 직접 근거이므로 그 조문으로 답한다. "
                     "'직접적인 규정을 확인할 수 없다' 고 하지 않는다)")
-        steps.append({"name": "질문자가 아니라고 밝힌 대상", "detail": ", ".join(_neg) + " — 일반 조문으로 답하도록 지시"})
+        _nh = _neg_items(_neg, units)
+        for _n, _where in _nh:
+            _hint += (f"\n({_where}는 「{_n}」에만 적용되는 호다. 그 호는 '다만 …' 단서까지 통째로 이 사안과 무관하다. "
+                      "단서에 나오는 요건으로 이 사안을 가르지 않는다)")
+        steps.append({"name": "질문자가 아니라고 밝힌 대상", "detail": ", ".join(_neg) + " — 일반 조문으로 답하도록 지시"
+                      + (" · 적용 안 되는 호: " + ", ".join(w for _, w in _nh) if _nh else "")})
     _asp = next((f.get("_aspects") for f in found if f.get("_aspects")), None)
     if _asp:
         _hint += ("\n(이 질문은 여러 측면을 함께 묻는다: " + " / ".join(f"{i + 1}) {q}" for i, q in enumerate(_asp))

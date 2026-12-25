@@ -1398,6 +1398,32 @@ class V171ProvisoAndGrading(unittest.TestCase):
         self.assertIn("본문)에 해당할 때만 본다", ai_client.answer_prompt("Q", "C"))
 
 
+class V172NegatedItems(unittest.TestCase):
+    """질문자가 "○○은 아닙니다" 라고 밝힌 대상에만 적용되는 호를 단서까지 빼도록 안내."""
+    BODY = ("제11조(배출시설의 설치허가 및 신고 등)\n"
+            "① 법 제23조제1항에 따라 설치허가를 받아야 하는 배출시설은 다음 각 호와 같다.\n"
+            "1. 특정대기유해물질이 기후에너지환경부령으로 정하는 기준 이상으로 발생되는 배출시설\n"
+            "2. 「환경정책기본법」 제38조에 따라 지정ㆍ고시된 특별대책지역(이하 \"특별대책지역\"이라 한다)에 설치하는 배출시설. "
+            "다만, 별표 1의3에 따른 5종사업장에 설치하는 배출시설은 제외한다.\n"
+            "② 제1항 각 호 외의 배출시설을 설치하려는 자는 배출시설 설치신고를 하여야 한다.\n"
+            "③ 다음 각 호의 서류를 첨부한다.\n1. 특별대책지역을 제외한 지역의 명세서\n2. 설치명세서")
+
+    def _units(self, body=None):
+        return [({"name": "대기환경보전법 시행령"}, {"조문번호": "11", "조문가지번호": "", "조문내용": body or self.BODY}, "")]
+
+    def test_polite_negation_is_detected(self):
+        for q in ("특별대책지역은 아닙니다.", "특별대책지역이 아닙니다.", "특별대책지역이 아닌 곳입니다."):
+            self.assertEqual(main._negated_targets(q), ["특별대책지역"], q)
+        for q in ("신고대상시설이 아닌가요?", "신고대상시설은 아닙니까?", "신고대상시설이 아닌지 궁금합니다."):
+            self.assertEqual(main._negated_targets(q), [], q)
+
+    def test_only_the_item_for_that_target(self):
+        self.assertEqual(main._neg_items(["특별대책지역"], self._units()),
+                         [("특별대책지역", "「대기환경보전법 시행령」 제11조제1항제2호")])
+        self.assertEqual(main._neg_items(["상수원보호구역"], self._units()), [])
+        self.assertEqual(main._neg_items(["대책지역"], self._units()), [])     # 다른 낱말의 일부는 아님
+
+
 if __name__ == "__main__":
     res = unittest.main(exit=False, verbosity=1, warnings="ignore").result
     sys.exit(0 if res.wasSuccessful() else 1)
