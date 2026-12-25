@@ -799,7 +799,7 @@ class V165AnswerFirstHint(unittest.TestCase):
 
     def test_hint_wired_when_pending(self):
         src = open(os.path.join(HERE, "main.py"), encoding="utf-8").read()
-        self.assertRegex(src, r"if _pending:\s*\n(?:\s*#.*\n)*\s*_hint \+= ANSWER_FIRST_HINT")
+        self.assertRegex(src, r"if _pending or _carried:\s*\n(?:\s*#.*\n)*\s*_hint \+= ANSWER_FIRST_HINT")
 
 
 
@@ -1248,6 +1248,116 @@ class V169CtxFirst(unittest.TestCase):
         out = pdf_maker._split_hang("제3조(시행일) 이 규칙은 2017. 12. 26. 부터 시행한다. 1. 신고 대상")
         self.assertTrue(any("2017. 12. 26." in ln for ln in out), out)
         self.assertTrue(any(ln.startswith("1. 신고") for ln in out), out)
+
+
+class V170CaseLimit(unittest.TestCase):
+    """먼저 답하기는 경우의 수가 한도(기본 4) 이하일 때만, 넘으면 먼저 되묻기."""
+    A2 = {"question": "지하매설입니까?", "options": ["지하매설", "지상·옥내", "모름"]}
+    B2 = {"question": "석유류입니까?", "options": ["석유류", "유해화학물질", "모름"]}
+    C3 = {"question": "하루 사용 시간은?", "options": ["3시간 이하", "3~6시간", "6시간 초과", "모름"]}
+    V = {"question": "설치일이 언제입니까?", "options": ["아래 칸에 날짜 입력", "모름"]}
+
+    def ok(self, asks, carried=(), gave_up=False):
+        return main._answer_first_ok(asks, list(carried), gave_up)[0]
+
+    def test_limit_counts_combinations(self):
+        self.assertTrue(self.ok([self.A2]))
+        self.assertTrue(self.ok([self.A2, self.B2]))            # 2×2 = 4
+        self.assertFalse(self.ok([self.A2, self.C3]))           # 2×3 = 6
+        self.assertFalse(self.ok([]))
+
+    def test_value_question_still_asked_first(self):
+        self.assertFalse(self.ok([self.V]))
+        self.assertFalse(self.ok([self.A2, self.V]))
+
+    def test_unknown_left_from_earlier_round_multiplies(self):
+        sizes = {main._norm_q(self.A2["question"]): 2, main._norm_q(self.B2["question"]): 2}
+        left = main._open_unknowns("지하매설입니까?: 지하매설 / 석유류입니까?: 모름", sizes)
+        self.assertEqual(left, [2])
+        self.assertTrue(self.ok([self.C3]))
+        self.assertFalse(self.ok([self.C3], left))              # 남은 2 × 새 3 = 6
+        self.assertEqual(main._open_unknowns("어느 법의 규정을 찾으시나요?: 모름 (모두 찾아보기)", sizes), [])
+
+    def test_all_unknown_does_not_ask_again(self):
+        last = {"before": "앞 조건: 예", "waited": True}
+        self.assertTrue(main._all_unknown("앞 조건: 예 / 지하매설입니까?: 모름 / 하루 사용 시간은?: 모름", last))
+        self.assertFalse(main._all_unknown("앞 조건: 예 / 지하매설입니까?: 지하매설 / 하루 사용 시간은?: 모름", last))
+        self.assertFalse(main._all_unknown("앞 조건: 예 / 지하매설입니까?: 모름 / 추가 설명: 2010년 설치", last))
+        self.assertFalse(main._all_unknown("지하매설입니까?: 모름", {"before": "", "waited": False}))
+        self.assertTrue(self.ok([self.A2, self.C3], (), True))
+
+    def test_limit_from_flag_file(self):
+        import tempfile
+        import flags
+        d, orig = tempfile.mkdtemp(), flags.FLAG_DIR
+        flags.FLAG_DIR = d
+        try:
+            self.assertEqual(main._answer_first_max(), main.ANSWER_FIRST_MAX)
+            for text, want in (("6", 6), (" 0\n", 0), ("abc", main.ANSWER_FIRST_MAX)):
+                with open(os.path.join(d, "answer_first_max"), "w", encoding="utf-8") as fp:
+                    fp.write(text)
+                self.assertEqual(main._answer_first_max(), want)
+            with open(os.path.join(d, "answer_first_max"), "w", encoding="utf-8") as fp:
+                fp.write("6")
+            self.assertTrue(self.ok([self.A2, self.C3]))
+        finally:
+            flags.FLAG_DIR = orig
+
+    def test_skip_button_passes_unknowns(self):
+        html = open(os.path.join(HERE, "static", "index.html"), encoding="utf-8").read()
+        self.assertIn("ask(true, [prevAnswered, ...unk]", html)
+        self.assertIn("unk.some(Boolean) ? r : 0", html)
+
+    def test_error_text_hides_key(self):
+        import law_client
+        e = law_client.LawApiError("XML 파싱 실패 앞부분: <a>/DRF/lawService.do?OC=abc123&target=law</a>")
+        self.assertNotIn("abc123", str(e))
+        self.assertIn("target=law", str(e))
+
+    def _llm(self, results):
+        import httpx
+        calls = []
+
+        class Fake:
+            def post(self, url, **kw):
+                calls.append(url)
+                r = results[min(len(calls), len(results)) - 1]
+                if isinstance(r, Exception):
+                    raise r
+                return httpx.Response(200, json=r, request=httpx.Request("POST", url))
+        keep = (ai_client.HTTP, ai_client.time.sleep, ai_client.count_tokens, ai_client.server_ctx, ai_client._llm_health)
+        ai_client.HTTP, ai_client.time.sleep = Fake(), lambda s: None
+        ai_client.count_tokens, ai_client.server_ctx = (lambda t: 10), (lambda: 32768)
+        ai_client._llm_health = lambda ok, why="": None
+        try:
+            return ai_client._call_local("q", 0, "local", 100, "terms"), len(calls)
+        except ai_client.AiError:
+            return None, len(calls)
+        finally:
+            (ai_client.HTTP, ai_client.time.sleep, ai_client.count_tokens, ai_client.server_ctx, ai_client._llm_health) = keep
+
+    def test_dropped_connection_is_retried(self):
+        import httpx
+        good = {"choices": [{"message": {"content": "답"}, "finish_reason": "stop"}]}
+        drop, off = httpx.ReadError("WinError 10054"), httpx.ConnectError("refused")
+        self.assertEqual(self._llm([drop, good]), ("답", 2))
+        self.assertEqual(self._llm([drop, off, off, good]), ("답", 4))      # 서버가 다시 뜰 때까지 기다림
+        self.assertEqual(self._llm([drop, drop]), (None, 2))                # 계속 끊기면 두 번에서 멈춤
+        self.assertEqual(self._llm([off]), (None, 1))                       # 처음부터 꺼져 있으면 바로 알림
+        self.assertEqual(self._llm([drop, off]), (None, 14))                # 최대 1분
+
+    def test_cache_eviction_at_limit(self):
+        keep = dict(main._SEARCH_CACHE)
+        main._SEARCH_CACHE.clear()
+        try:
+            for i in range(main._CACHE_MAX + 5):
+                main._cache_put(("t", i), i)
+            self.assertEqual(len(main._SEARCH_CACHE), main._CACHE_MAX)
+            self.assertIsNone(main._cache_get(("t", 0)))
+            self.assertEqual(main._cache_get(("t", main._CACHE_MAX + 4)), main._CACHE_MAX + 4)
+        finally:
+            main._SEARCH_CACHE.clear()
+            main._SEARCH_CACHE.update(keep)
 
 
 if __name__ == "__main__":

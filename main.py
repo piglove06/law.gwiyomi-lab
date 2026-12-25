@@ -91,6 +91,7 @@ import flags  # noqa: E402
 CLARIFY_ROUNDS = int(os.getenv("CLARIFY_ROUNDS", "3"))
 CLARIFY_CTX_TOKENS = int(os.getenv("CLARIFY_CTX_TOKENS", "5000"))
 ANSWER_FIRST = os.getenv("ANSWER_FIRST", "1") != "0"
+ANSWER_FIRST_MAX = int(os.getenv("ANSWER_FIRST_MAX", "4"))
 # ── 검색·법령 고르기 ──
 SCOPE_CHECK = os.getenv("SCOPE_CHECK", "1") != "0"
 SCOPE_TRIM = os.getenv("SCOPE_TRIM", "1") != "0"
@@ -739,7 +740,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.69"
+VERSION = "1.70"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -1466,7 +1467,8 @@ def _cache_put(key, value):
     for k in [k for k, v in list(_SEARCH_CACHE.items()) if now - v[0] > _CACHE_TTL]:
         _SEARCH_CACHE.pop(k, None)
     if len(_SEARCH_CACHE) >= _CACHE_MAX:
-        for k in sorted(_SEARCH_CACHE, key=lambda k: _SEARCH_CACHE[k][0])[:len(_SEARCH_CACHE) - _CACHE_MAX + 1]:
+        rows = sorted(((v[0], i, k) for i, (k, v) in enumerate(list(_SEARCH_CACHE.items()))), key=lambda x: x[:2])
+        for _, _, k in rows[:len(rows) - _CACHE_MAX + 1]:
             _SEARCH_CACHE.pop(k, None)
     _SEARCH_CACHE[key] = (now, value)
 
@@ -1629,9 +1631,58 @@ def _needs_value(ask: dict) -> bool:
       보기가 2개 이상이면 "A 이면 …, B 이면 …" 으로 경우를 나눠 먼저 답할 수 있지만,
       설치일·측정값처럼 값이 있어야 계산되는 질문은 나눌 경우가 없어 먼저 물어야 합니다.
     """
-    real = [o for o in (str(x).strip() for x in (ask.get("options") or []))
-            if o and not _UNKNOWN_ANS.match(o) and "입력" not in o]
-    return len(real) < 2
+    return _n_options(ask) < 2
+
+
+def _n_options(ask: dict) -> int:
+    """되묻기 한 항목에서 실제로 고를 수 있는 보기 수('모름'·'… 입력' 제외)."""
+    return len([o for o in (str(x).strip() for x in (ask.get("options") or []))
+                if o and not _UNKNOWN_ANS.match(o) and "입력" not in o])
+
+
+def _answer_first_max() -> int:
+    """먼저 답할 수 있는 경우의 수 한도. `_cache/flags/answer_first_max` 파일의 숫자(재시작 불필요) > ANSWER_FIRST_MAX."""
+    try:
+        with open(flags.path("answer_first_max"), encoding="utf-8") as fp:
+            return max(0, int(fp.read().strip()))
+    except (OSError, ValueError):
+        return ANSWER_FIRST_MAX
+
+
+def _open_unknowns(answered: str, sizes: dict) -> list:
+    """앞 라운드에서 물었는데 '모름' 으로 남은 항목들의 보기 수. sizes: {정규화한 질문: 보기 수}."""
+    out, seen = [], set()
+    for seg in (answered or "").split(" / "):
+        m = re.match(r"(.+)[:：]\s*(.*)$", seg.strip())
+        q = _norm_q(m.group(1)) if m else ""
+        if q in sizes and q not in seen and _UNKNOWN_ANS.match(m.group(2)):
+            seen.add(q)
+            out.append(sizes[q])
+    return out
+
+
+def _n_cases(asks: list, carried: list) -> int:
+    """먼저 답할 때 나눠 써야 하는 경우의 수 = 이번 항목들의 보기 수 × 앞에서 '모름' 으로 남은 항목들의 보기 수."""
+    n = 1
+    for k in [_n_options(a) for a in asks] + list(carried):
+        n *= max(1, k)
+    return n
+
+
+def _answer_first_ok(asks: list, carried: list, gave_up: bool) -> tuple:
+    """되묻기 화면에서 멈추지 않고 먼저 답할지 정함. 반환: (먼저 답할지, 경우의 수, 한도)."""
+    cases, lim = _n_cases(asks, carried), _answer_first_max()
+    ok = bool(asks) and ANSWER_FIRST and (gave_up or (cases <= lim and not any(_needs_value(a) for a in asks)))
+    return ok, cases, lim
+
+
+def _all_unknown(answered: str, last: dict) -> bool:
+    """바로 앞 되묻기에 전부 '모름' 으로 답했는지(추가 설명도 없음). last: {"before": 그때까지의 조건, "waited": 화면에서 멈췄는지}."""
+    if not last.get("waited"):
+        return False
+    before = {s.strip() for s in last.get("before", "").split(" / ")}
+    new = [s.strip() for s in (answered or "").split(" / ") if s.strip() and s.strip() not in before]
+    return bool(new) and all(_UNKNOWN_ANS.match(re.split(r"[:：]", s)[-1].strip()) for s in new)
 
 
 def _drop_repeats(asks: list, answered: str) -> list:
@@ -3933,6 +3984,10 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
     if LAW_Q in (answered or ""):
         max_r += 1
     _pending = {}
+    ask_key = ("asks",) + sel_key
+    _last = (_cache_get(ask_key) if req.round > 0 else None) or {}
+    _sizes = dict(_last.get("sizes") or {})
+    _carried = [k for k in _open_unknowns(req.answered, _sizes) if k > 1]
     if not req.skip_clarify and req.round < max_r and it.needs_facts:
         if _shared is not None:
             parts = list(_shared[5])
@@ -3982,17 +4037,27 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         if not asks:
             steps.append({"name": "되묻기 판단",
                           "detail": f"더 물을 것 없음 (조문 {len(parts)}개 본문 기준)"})
-        if asks and ANSWER_FIRST and not any(_needs_value(a) for a in asks):
+        _gave_up = _all_unknown(req.answered, _last)
+        _first, _cases, _lim = _answer_first_ok(asks, _carried, _gave_up)
+        if asks:
+            _sizes.update({_norm_q(a["question"]): _n_options(a) for a in asks})
+            _cache_put(ask_key, {"sizes": _sizes, "waited": not _first,
+                                 "before": _strip_prev(answered, _make_prev_note(req))})
+        if _first:
             _pending = {"clarify_after": asks, "round": req.round + 1, "max_rounds": max_r,
                         "answered": _strip_prev(answered, _make_prev_note(req))}
             steps.append({"name": "먼저 답하고 묻기",
-                          "detail": f"{len(asks)}개 항목 — 보기별로 경우를 나눠 먼저 답하고, 답 아래에서 고르면 좁혀서 다시 답함 "
+                          "detail": f"{len(asks)}개 항목 · 경우 {_cases}가지(한도 {_lim}) — "
+                                    + ("앞 되묻기가 모두 '모름' 이라 더 멈추지 않고 " if _gave_up else "")
+                                    + "보기별로 경우를 나눠 먼저 답하고, 답 아래에서 고르면 좁혀서 다시 답함 "
                                     f"(조문 {len(parts)}개 본문 기준)"})
             answered = " / ".join(x for x in [answered] + [f"{a['question']}: 모름" for a in asks] if x)
         elif asks:
             steps.append({"name": "질문 확인",
-                          "detail": f"{req.round + 1}차 · {len(asks)}개 항목 "
-                                    f"(조문 {len(parts)}개 본문 기준)"})
+                          "detail": f"{req.round + 1}차 · {len(asks)}개 항목 · "
+                                    + ("값을 받아야 하는 질문 있음 " if any(_needs_value(a) for a in asks)
+                                       else f"경우 {_cases}가지(한도 {_lim}) ")
+                                    + f"(조문 {len(parts)}개 본문 기준)"})
             return {
                 "clarify": asks,
                 "round": req.round + 1,
@@ -4018,7 +4083,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
     if _asp:
         _hint += ("\n(이 질문은 여러 측면을 함께 묻는다: " + " / ".join(f"{i + 1}) {q}" for i, q in enumerate(_asp))
                   + " — 【결론】과 【설명】에서 측면마다 근거 조문을 들어 나눠 답한다. 조문이 없는 측면은 그렇다고 밝힌다)")
-    if _pending:
+    if _pending or _carried:
         # ★ v1.65 (A2) — 먼저 답하고 묻기: 확인 항목을 '모름' 으로 두고 답하므로 원칙 → 예외 순서를 못 박습니다.
         #   11-17 [R15] 폐기물처리업: 결론이 "…재활용하는 경우라면 허가가 필요하지 않습니다" 예외 한 줄뿐이라
         #   질문자는 '허가 불필요' 로 읽게 됨. 원칙(허가 필요)은 설명 1번에야 나왔음.

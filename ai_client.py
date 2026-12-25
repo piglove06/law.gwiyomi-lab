@@ -569,7 +569,7 @@ def restart_local_llm(reason: str = "") -> bool:
 
 def _call_local(prompt: str, temperature: float, model: str,
                 max_tokens: int = 0, stage: str = "llm",
-                schema: dict | None = None, _wait: int = 0) -> str:
+                schema: dict | None = None, _wait: int = 0, _retry: bool = False) -> str:
     """
     로컬 LLM 에 요청합니다.
 
@@ -657,6 +657,9 @@ def _call_local(prompt: str, temperature: float, model: str,
         msg = f"로컬 LLM 서버에 연결하지 못했습니다 ({url}). {who} 가 실행 중인지 확인하세요."
         applog.llm(stage, n_prompt, None, time.time() - t0, note=f"실패: {who} 연결 안 됨")
         _llm_health(False, "연결 안 됨")
+        if _retry and _wait < 12:        # 응답 도중 서버가 죽은 경우 — llm_loop.bat 이 20초 뒤 다시 띄우므로 최대 1분 기다림
+            time.sleep(5)
+            return _call_local(prompt, temperature, model, max_tokens, stage, schema, _wait + 1, True)
         raise AiError(msg) from e
     except httpx.TimeoutException as e:
         applog.llm(stage, n_prompt, None, time.time() - t0, note="실패: 시간 초과")
@@ -668,7 +671,7 @@ def _call_local(prompt: str, temperature: float, model: str,
         applog.warn(f"LLM {stage} HTTP {code}: {body}")
         if code == 503 and "loading" in body.lower() and _wait < 24:
             time.sleep(5)
-            return _call_local(prompt, temperature, model, max_tokens, stage, schema, _wait + 1)
+            return _call_local(prompt, temperature, model, max_tokens, stage, schema, _wait + 1, _retry)
         if code == 404:
             if LOCAL_SERVER == "llamacpp":
                 raise AiError(
@@ -695,7 +698,11 @@ def _call_local(prompt: str, temperature: float, model: str,
         raise AiError(f"로컬 LLM 오류 ({code}): {body}") from e
     except httpx.HTTPError as e:
         applog.llm(stage, n_prompt, None, time.time() - t0, note=f"실패: {type(e).__name__}")
-        raise AiError(f"로컬 LLM 호출 실패: {e}") from e
+        _llm_health(False, type(e).__name__)
+        if not _retry:
+            time.sleep(2)
+            return _call_local(prompt, temperature, model, max_tokens, stage, schema, _wait, True)
+        raise AiError(f"로컬 LLM 호출 실패: {type(e).__name__}: {e}") from e
 
     secs = time.time() - t0
     _llm_health(True)

@@ -1006,7 +1006,13 @@ function renderClarify(asks, round, maxRounds, prevAnswered, after){
     // skipClarify=false 로 보내야 다음 라운드를 더 물어볼 수 있습니다.
     ask(false, merged, r);
   };
-  if($("cq-skip")) $("cq-skip").onclick = () => { $("clarify").innerHTML = ""; ask(true, prevAnswered); };
+  // 건너뛰면 이번 항목을 '모름' 으로 넘겨 답변이 경우를 나눠 쓰게 하고, 라운드를 이어 이미 한 검색을 다시 쓰게 합니다.
+  if($("cq-skip")) $("cq-skip").onclick = () => {
+    $("clarify").innerHTML = "";
+    const unk = asks.map(a => { const o = a.options.find(x => /^모름|모르|확인 안|미확인/.test(x)); return o ? `${a.question}: ${o}` : ""; });
+    // '지난 결과 불러오기' 처럼 '모름' 이 없는 첫 질문은 아직 검색 전이라 처음(0차)부터 시작합니다.
+    ask(true, [prevAnswered, ...unk].filter(Boolean).join(" / "), unk.some(Boolean) ? r : 0);
+  };
 }
 
 // 오른쪽/근거 패널을 비웁니다. 오류 시 스피너가 계속 도는 것을 막습니다.

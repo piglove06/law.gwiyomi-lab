@@ -121,7 +121,10 @@ def _clamp_display(display) -> int:
 
 
 class LawApiError(Exception):
-    """법제처 호출 실패. FastAPI 쪽에서 잡아서 사용자에게 보여줍니다."""
+    """법제처 호출 실패. FastAPI 쪽에서 잡아서 사용자에게 보여줍니다. 문구 속 인증키(OC)는 여기서 가립니다."""
+
+    def __init__(self, msg=""):
+        super().__init__(_mask_oc(msg))
 
 
 def _require_oc() -> str:
