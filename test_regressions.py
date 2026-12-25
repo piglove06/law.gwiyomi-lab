@@ -1209,6 +1209,46 @@ class V169CtxFirst(unittest.TestCase):
         self.assertIsNone(main.verify_threshold("【계산】\n설치일 2010-03-15 + 10년\n= 2020-03-15", q))
         self.assertIsNone(main.verify_threshold(ok.replace("−5\n", "만큼 뺌\n"), q))
 
+    def test_bp_trim_front_unless_very_long(self):
+        import main
+        rows = [f"{i}. 시설{i:03d} 기준 {i * 10}" for i in range(400)]
+        rows[300] = "300. 세차장 폐수 기준 77"
+        notes = "비고\n1. 보정 +5"
+        long_t = "\n".join(rows) + "\n" + notes
+        lim = 1500
+        self.assertGreater(len(long_t), lim * main.BP_KW_RATIO)
+        out = main._fit_keep_notes(long_t, lim, ["세차장"])
+        self.assertIn("세차장 폐수 기준 77", out)
+        self.assertIn("보정 +5", out)
+        self.assertGreater(len(out), lim * 0.8, "남는 자리는 앞부분으로 채움")
+        short_t = "\n".join(rows[:150]) + "\n" + notes
+        self.assertLessEqual(len(short_t), lim * main.BP_KW_RATIO)
+        self.assertEqual(main._fit_keep_notes(short_t, lim, ["시설149"]), main._fit_keep_notes(short_t, lim, None))
+
+    def test_bp_front_picks_matching_notes(self):
+        import main
+        a = "\n".join(f"소음 {i} 기준 {i}" for i in range(60)) + "\n비고\n1. 소음 공휴일 -5"
+        b = "\n".join(f"진동 {i} 기준 {i}" for i in range(60)) + "\n비고\n1. 진동 야간 -10"
+        t = a + "\n" + b
+        lim = 1200
+        self.assertLessEqual(len(t), lim * main.BP_KW_RATIO)
+        self.assertIn("진동 야간 -10", main._fit_keep_notes(t, lim, ["진동", "야간"]))
+        self.assertIn("소음 공휴일 -5", main._fit_keep_notes(t, lim, ["소음", "공휴일"]))
+
+    def test_threshold_delta_with_trailing_note(self):
+        import main
+        q = "일요일 주거지역 공사장 5시간, 68dB"
+        txt = ("【계산】\n표 기준 65 (별표 8)\n+ 비고 4 (5시간) +5dB (별표 8 비고 제4호)\n"
+               "+ 비고 7 (일요일) −5 (비고 제7호)\n= 보정 후 기준 70 → 질문의 수치 68 와 비교 → 초과 아님\n【근거】x")
+        r = main.verify_threshold(txt, q)
+        self.assertTrue(r and r["rewrite"] and "= 65" in r["fix"])
+
+    def test_pdf_date_not_split(self):
+        import pdf_maker
+        out = pdf_maker._split_hang("제3조(시행일) 이 규칙은 2017. 12. 26. 부터 시행한다. 1. 신고 대상")
+        self.assertTrue(any("2017. 12. 26." in ln for ln in out), out)
+        self.assertTrue(any(ln.startswith("1. 신고") for ln in out), out)
+
 
 if __name__ == "__main__":
     res = unittest.main(exit=False, verbosity=1, warnings="ignore").result

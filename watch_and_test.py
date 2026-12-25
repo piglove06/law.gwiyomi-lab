@@ -71,6 +71,7 @@ from evalkit import env_value as _env_value, login  # noqa: E402
 
 WATCH = [
     "main.py", "ai_client.py", "law_client.py", "pdf_maker.py", "intent.py",
+    "kv_reuse.py", "ctx_guard.py", "law_cache.py", "answer_cache.py", "flags.py", "settings.py", "settings.env",
     "eval_cases.json", os.path.join("static", "index.html"),
 ]
 

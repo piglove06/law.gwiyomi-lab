@@ -86,19 +86,61 @@ import answer_cache  # noqa: E402
 import ctx_guard  # noqa: E402
 import flags  # noqa: E402
 
+# ══ 설정 (settings.env 에서 바꿈 — 우선순위: 환경변수 > .env > settings.env > 아래 기본값) ══
+# ── 되묻기 ──
 CLARIFY_ROUNDS = int(os.getenv("CLARIFY_ROUNDS", "3"))
-
 CLARIFY_CTX_TOKENS = int(os.getenv("CLARIFY_CTX_TOKENS", "5000"))
-
+ANSWER_FIRST = os.getenv("ANSWER_FIRST", "1") != "0"
+# ── 검색·법령 고르기 ──
+SCOPE_CHECK = os.getenv("SCOPE_CHECK", "1") != "0"
+SCOPE_TRIM = os.getenv("SCOPE_TRIM", "1") != "0"
+LAW_CANDIDATES = int(os.getenv("LAW_CANDIDATES", "3"))
+LAW_ASK_SHARE = float(os.getenv("LAW_ASK_SHARE", "0.5"))
+WEAK_AI_SHARE = float(os.getenv("WEAK_AI_SHARE", "0.4"))
+LAW_PICK = os.getenv("LAW_PICK", "1") != "0"
+TREE_MAX_LAWS = int(os.getenv("TREE_MAX_LAWS", "4"))
+FETCH_MAX_LAWS = int(os.getenv("FETCH_MAX_LAWS", "7"))
+FETCH_WORKERS = max(1, int(os.getenv("FETCH_WORKERS", "4")))
+# 법제처 조례 검색은 다른 지자체 결과까지 섞어 돌려주므로,
+# 조회 후 지자체기관명으로 한 번 더 걸러냅니다.
+LOCAL_GOV = os.getenv("LOCAL_GOV", "성남시").strip()
+HISTORY_COMPARE = os.getenv("HISTORY_COMPARE", "1") != "0"
+_CACHE_TTL = float(os.getenv("SEARCH_CACHE_TTL", "1800"))
+_CACHE_MAX = int(os.getenv("SEARCH_CACHE_MAX", "200"))
+# ── 조문 선별·묶음(컨텍스트) ──
+SELECT_ARTICLES = os.getenv("SELECT_ARTICLES", "1") not in ("0", "false", "False")
+SELECT_CTX_CAP = int(os.getenv("SELECT_CTX_CAP", "16384"))
+AI_HIT_PROTECT = int(os.getenv("AI_HIT_PROTECT", "6"))
+NAMED_FIRST = os.getenv("NAMED_FIRST", "1") != "0"
+BYL_AI_HINT = int(os.getenv("BYL_AI_HINT", "0"))
 BP_CTX_CHARS = int(os.getenv("BP_CTX_CHARS", "3500"))
+BP_KW_RATIO = float(os.getenv("BP_KW_RATIO", "3"))
 TABLE_RECORDS = os.getenv("TABLE_RECORDS", "1") != "0"
+CTX_BUDGET_MAX = int(os.getenv("CTX_BUDGET_MAX", "20000"))
+MIN_CTX_BUDGET = int(os.getenv("MIN_CTX_BUDGET", "2500"))
+ANSWER_RESERVE = int(os.getenv("ANSWER_RESERVE", "3000"))
+TAIL_RESERVE = int(os.getenv("TAIL_RESERVE", "2500"))
+QUESTION_REPEAT_TOKENS = int(os.getenv("QUESTION_REPEAT_TOKENS", "6000"))
+# ── 답변 확인 ──
+ANSWER_REVIEW = os.getenv("ANSWER_REVIEW", "1") != "0"
+CONCL_FIX = os.getenv("CONCL_FIX", "1") != "0"
+THRESHOLD_CHECK = os.getenv("THRESHOLD_CHECK", "1") != "0"
+# ── 참고 사례(해석례·판례) ──
+RELATED_CASES = os.getenv("RELATED_CASES", "1") != "0"
+CASE_LLM_POOL = int(os.getenv("CASE_LLM_POOL", "10"))
+CASE_IN_ANSWER = os.getenv("CASE_IN_ANSWER", "1") != "0"
+
+# 되묻기 '어느 법' 질문 문구. 여러 함수가 같이 쓰고, 다음 라운드에는 answered 안에서 이 글자로 그 응답을 찾음
+LAW_Q = "어느 법의 규정을 찾으시나요?"
+LAW_Q_DIRECT = "직접 입력 (아래 '추가로 알려줄 내용' 칸에 법령명)"
+LAW_Q_UNKNOWN = "모름 (모두 찾아보기)"
+
+
 BP_FETCH_CHARS = 12000
 BP_SHRINK_CHARS = 1800
 CLARIFY_BP_CHARS = 2500
 CLARIFY_ART_CHARS = 1500
 _BOX_CHARS = re.compile(r"[─━┌┐└┘├┤┬┴┼┏┓┗┛┣┫┳┻╋═║╔╗╚╝╠╣╦╩╬]+")
-
-
 _CELL_END = re.compile(r"[│├┼┤]")
 
 
@@ -358,17 +400,34 @@ def _bp_keywords(text: str) -> list:
 _NOTES_HEAD = re.compile(r"^[ \t┃│|]*비\s*고", re.M)
 
 
+def _best_notes_pos(t: str, keywords, default: int) -> int:
+    """표가 여러 개라 비고도 여러 개면, 질문 낱말이 가장 많이 걸린 표의 비고 시작 위치(글자). 하나뿐이면 default."""
+    lines = t.split("\n")
+    heads = [i for i, ln in enumerate(lines) if _NOTES_HEAD.match(ln)]
+    if len(heads) < 2:
+        return default
+    df = {k: sum(1 for ln in lines if k in ln) for k in keywords}
+    kws = [k for k in keywords if 0 < df[k] <= max(3, len(lines) * 0.25)]
+    sc = {i: sum(1 for k in kws if k in ln) for i, ln in enumerate(lines)}
+
+    def _score(k):
+        lo = heads[k - 1] + 25 if k else 0
+        return sum(v for i, v in sc.items() if lo <= i < heads[k] + 25)
+    best = max(range(len(heads)), key=lambda k: (_score(k), -k))
+    return sum(len(ln) + 1 for ln in lines[:heads[best]])
+
+
 def _fit_keep_notes(text: str, limit: int, keywords=None) -> str:
     """
     limit 자 안으로 줄이되, 표 뒤의 **비고**(보정·예외·적용 범위)는 남깁니다.
     비고는 표의 숫자를 바꾸는 규정이라 잘리면 답이 틀립니다 (예: 공사장 소음 +5dB).
-    ★ v1.34 — keywords 가 있으면 앞부분 대신 **질문 낱말이 든 줄 주변**을 골라 넣습니다.
-      (환경영향평가 대상사업처럼 수십 쪽짜리 별표는 앞부분만 넣으면 해당 사업 줄이 통째로 빠짐)
+    keywords 가 있고 별표가 한도의 BP_KW_RATIO 배보다 길 때만 **질문 낱말이 든 줄 주변**을 먼저 고르고,
+    남는 자리는 앞부분으로 채웁니다. 그보다 짧으면 앞부분 + 비고.
     """
     t = str(text or "")
     if len(t) <= limit:
         return t
-    if keywords:
+    if keywords and len(t) > limit * BP_KW_RATIO:
         lines = t.split("\n")
         df = {k: sum(1 for ln in lines if k in ln) for k in keywords}
         kws = [k for k in keywords if 0 < df[k] <= max(3, len(lines) * 0.25)]
@@ -398,6 +457,13 @@ def _fit_keep_notes(text: str, limit: int, keywords=None) -> str:
             ni = _heads[max(range(len(_heads)), key=lambda k: (_note_score(k), -k))] if _heads else None
             notes = "\n".join(lines[ni:ni + 25]) if ni is not None else ""
             budget = limit - min(len(notes), int(limit * 0.35)) - 40
+            for i in range(len(lines)):
+                if i in keep or (ni is not None and ni <= i < ni + 25):
+                    continue
+                if used0 + len(lines[i]) + 1 > budget:
+                    break
+                keep.add(i)
+                used0 += len(lines[i]) + 1
             out, used, prev = [], 0, -1
             for i in sorted(keep):
                 if ni is not None and ni <= i < ni + 25:
@@ -416,12 +482,15 @@ def _fit_keep_notes(text: str, limit: int, keywords=None) -> str:
             return body + "\n…(질문과 관련된 줄만 발췌)"
     mt = _NOTES_HEAD.search(t)
     i = mt.start() if mt else -1
+    if keywords and mt:
+        i = _best_notes_pos(t, keywords, i)
     if i > limit * 0.4:
         notes = t[i:i + int(limit * 0.5)]
         head = t[:max(200, limit - len(notes) - 30)]
         tail = "\n…(이하 생략)" if i + len(notes) < len(t) else ""
         return head + "\n…(표 일부 생략)…\n" + notes + tail
     return t[:limit] + "\n…(이하 생략)"
+
 
 _CONCL_BLOCK_RE = re.compile(r"【결론】[\s\S]*?(?=【|\Z)")
 
@@ -439,8 +508,9 @@ _SELF_CORR_RE = re.compile(r"(?m)(수정된|정정된|바로잡은|다시\s*정�
                            r"|잠깐[,，]?\s*다시|다시\s*(확인|계산)해\s*보겠"
                            r"|결론\s*(수정|정정|변경)|재검토\s*\**\s*[:：]|최종\s*결론\s*\**\s*[:：]|이전\s*답변의?\s*결론"
                            r"|오류\s*수정|재\s*판정|다시\s*확인합니다|제가[^.\n]{0,20}(잘못|다시)")
+_SELF_CORR_FIX = ("【결론】과 뒤쪽(【설명】 끝의 '수정된 결론' 등)의 판정이 다르다. 조문 원문으로 다시 따져 하나의 판정으로 정하고, "
+                  "고친 흔적 없이 【결론】부터 처음부터 다시 쓴다")
 _VERDICT_WORDS = re.compile(r"초과|해당|대상|위반|필요|가능")
-_NEG_WORDS = re.compile(r"않|아니|아닙|아님|아닌|미달|미초과|없")
 _NEG_IN_CLAUSE = re.compile(r"않|아니|아닙|아님|아닌|없")
 _CLAUSE_END = re.compile(r"[.\n,]|므로|으며|이며|하며|하여|되어|지만|으나|이고|하고|인데|이어서")
 _NEUTRAL_EOPS = re.compile(r"(관계|상관|예외|규정이|제한|빠짐)\s*없")
@@ -609,31 +679,6 @@ def _concl_conflict(text: str) -> str:
     return _verdict_conflict(text) or _concl_date_mismatch(text)
 
 
-_SELF_CORR_FIX = ("【결론】과 뒤쪽(【설명】 끝의 '수정된 결론' 등)의 판정이 다르다. 조문 원문으로 다시 따져 하나의 판정으로 정하고, "
-                  "고친 흔적 없이 【결론】부터 처음부터 다시 쓴다")
-
-ANSWER_RESERVE = int(os.getenv("ANSWER_RESERVE", "3000"))
-SELECT_CTX_CAP = int(os.getenv("SELECT_CTX_CAP", "16384"))
-CTX_BUDGET_MAX = int(os.getenv("CTX_BUDGET_MAX", "20000"))
-QUESTION_REPEAT_TOKENS = int(os.getenv("QUESTION_REPEAT_TOKENS", "6000"))
-TAIL_RESERVE = int(os.getenv("TAIL_RESERVE", "2500"))
-AI_HIT_PROTECT = int(os.getenv("AI_HIT_PROTECT", "6"))
-BYL_AI_HINT = int(os.getenv("BYL_AI_HINT", "0"))
-THRESHOLD_CHECK = os.getenv("THRESHOLD_CHECK", "1") != "0"
-CONCL_FIX = os.getenv("CONCL_FIX", "1") != "0"
-ANSWER_FIRST = os.getenv("ANSWER_FIRST", "1") != "0"
-MIN_CTX_BUDGET = int(os.getenv("MIN_CTX_BUDGET", "2500"))
-
-LAW_CANDIDATES = int(os.getenv("LAW_CANDIDATES", "3"))
-
-LAW_ASK_SHARE = float(os.getenv("LAW_ASK_SHARE", "0.5"))
-WEAK_AI_SHARE = float(os.getenv("WEAK_AI_SHARE", "0.4"))
-TREE_MAX_LAWS = int(os.getenv("TREE_MAX_LAWS", "4"))
-FETCH_MAX_LAWS = int(os.getenv("FETCH_MAX_LAWS", "7"))
-FETCH_WORKERS = max(1, int(os.getenv("FETCH_WORKERS", "4")))
-LAW_Q = "어느 법의 규정을 찾으시나요?"
-LAW_Q_DIRECT = "직접 입력 (아래 '추가로 알려줄 내용' 칸에 법령명)"
-LAW_Q_UNKNOWN = "모름 (모두 찾아보기)"
 _LAW_TAIL_RE = re.compile(r"(법|법률|시행령|시행규칙|규칙|령)$")
 
 
@@ -693,11 +738,6 @@ def _user_laws(req) -> list:
             uniq.append(x)
     return uniq[:3]
 
-SELECT_ARTICLES = os.getenv("SELECT_ARTICLES", "1") not in ("0", "false", "False")
-
-# 법제처 조례 검색은 다른 지자체 결과까지 섞어 돌려주므로,
-# 조회 후 지자체기관명으로 한 번 더 걸러냅니다.
-LOCAL_GOV = os.getenv("LOCAL_GOV", "성남시").strip()
 
 VERSION = "1.69"
 
@@ -1164,7 +1204,7 @@ def verify_threshold(answer_text: str, user_text: str):
                 base = float(m.group(1))
             continue
         if base is not None and (body[:1] in "+＋" or "비고" in body):
-            m = _THR_DELTA_RE.search(body)
+            m = _THR_DELTA_RE.search(re.sub(r"(\s*[(（][^()（）]*[)）])+\s*$", "", body))
             if not m:
                 return None
             sign = -1.0 if m.group(1) in "-−–" else 1.0
@@ -1409,8 +1449,6 @@ def verify_citations(answer_text: str, laws: list[dict]) -> list[dict]:
 
 
 _SEARCH_CACHE: dict = {}
-_CACHE_TTL = float(os.getenv("SEARCH_CACHE_TTL", "1800"))
-_CACHE_MAX = int(os.getenv("SEARCH_CACHE_MAX", "200"))
 
 
 def _cache_get(key):
@@ -1940,7 +1978,6 @@ def _ctx_key(f: dict, a: dict) -> str:
     return f"{f.get('name', '')} {str(a.get('조문제목', ''))[:40]}".strip()
 
 
-HISTORY_COMPARE = os.getenv("HISTORY_COMPARE", "1") != "0"
 _CHANGE_RE = re.compile(r"(바뀌|바꼈|바뀐|변경(?!\s*(신고|허가|등록|승인|사항|계약|하려|하면|할\s))|개정|달라졌|달라진|신구|전후|예전에는|이전에는|원래는|몇에서\s*몇|올랐|내렸|완화|강화)")
 _QDATE_RE = re.compile(r"(\d{4})\s*[년.\-/]\s*(\d{1,2})\s*[월.\-/]\s*(\d{1,2})")
 _HIST_CACHE: dict = {}
@@ -2134,20 +2171,11 @@ def _history_block(question: str, use: list, prio: dict, keywords, steps: list, 
     return "\n\n[개정 이력 — 법제처 연혁 본문 비교]\n" + "\n".join(lines)
 
 
-NAMED_FIRST = os.getenv("NAMED_FIRST", "1") != "0"
-
 _NEG_RE = re.compile(r"([가-힣A-Za-z0-9·ㆍ]{4,30}?)\s*(?:이|가)\s*아(?:니|닌|님)")
 
 
-RELATED_CASES = os.getenv("RELATED_CASES", "1") != "0"
-CASE_LLM_POOL = int(os.getenv("CASE_LLM_POOL", "10"))
-SCOPE_CHECK = os.getenv("SCOPE_CHECK", "1") != "0"
-SCOPE_TRIM = os.getenv("SCOPE_TRIM", "1") != "0"
 _SCOPE_TRIM: dict = {}
 _SCOPE_TRIM_TTL = 3600.0
-LAW_PICK = os.getenv("LAW_PICK", "1") != "0"
-CASE_IN_ANSWER = os.getenv("CASE_IN_ANSWER", "1") != "0"
-ANSWER_REVIEW = os.getenv("ANSWER_REVIEW", "1") != "0"
 _CASE_LABEL = {"expc": "법제처 법령해석", "prec": "판례"}
 _CASE_URL = {"expc": "https://www.law.go.kr/LSW/expcInfoP.do?expcSeq={id}",
              "prec": "https://www.law.go.kr/LSW/precInfoP.do?precSeq={id}"}

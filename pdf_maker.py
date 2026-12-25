@@ -142,7 +142,7 @@ def _split_hang(text: str) -> list[str]:
         return []
     t = re.sub(r"^제\d+조(의\d+)?\s*\([^)]*\)\s*", "", str(text))
     t = re.sub(r"\s*([①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮])\s*", r"\n\1 ", t)
-    t = re.sub(r"(^|[가-힣\s.>”\"』」\)])(\d{1,2})\.\s*(?=[가-힣“\"'(「『])",
+    t = re.sub(r"(^|[가-힣\s.>”\"』」\)])(?<!\d\.)(?<!\d\.\s)(\d{1,2})\.\s*(?=[가-힣“\"'(「『])",
                lambda m: ("" if m.group(1) == "\n" else m.group(1)) + f"\n{m.group(2)}. ", t)
     t = re.sub(r"(^|[\s.>”\"』」\)])([가나다라마바사아자차카타파하])\.\s*(?=[가-힣“\"'(「『])",
                lambda m: ("" if m.group(1) == "\n" else m.group(1)) + f"\n   {m.group(2)}. ", t)
