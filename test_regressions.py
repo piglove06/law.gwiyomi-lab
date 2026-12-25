@@ -1336,11 +1336,13 @@ class V170CaseLimit(unittest.TestCase):
         ai_client.HTTP, ai_client.time.sleep = Fake(), lambda s: None
         ai_client.count_tokens, ai_client.server_ctx = (lambda t: 10), (lambda: 32768)
         ai_client._llm_health = lambda ok, why="": None
+        emit, ai_client.applog.emit = ai_client.applog.emit, lambda *a, **k: None      # 운영 로그 파일에 가짜 실패를 남기지 않게
         try:
             return ai_client._call_local("q", 0, "local", 100, "terms"), len(calls)
         except ai_client.AiError:
             return None, len(calls)
         finally:
+            ai_client.applog.emit = emit
             (ai_client.HTTP, ai_client.time.sleep, ai_client.count_tokens, ai_client.server_ctx, ai_client._llm_health) = keep
 
     def test_dropped_connection_is_retried(self):
@@ -1422,6 +1424,30 @@ class V172NegatedItems(unittest.TestCase):
                          [("특별대책지역", "「대기환경보전법 시행령」 제11조제1항제2호")])
         self.assertEqual(main._neg_items(["상수원보호구역"], self._units()), [])
         self.assertEqual(main._neg_items(["대책지역"], self._units()), [])     # 다른 낱말의 일부는 아님
+
+
+class V173Grading(unittest.TestCase):
+    """평가 문항의 【결론】 검사와, 평가가 중간에 끊겨도 결과가 남는지."""
+
+    def test_every_case_checks_conclusion(self):
+        import json
+        with open(os.path.join(HERE, "eval_cases.json"), encoding="utf-8") as fp:
+            for c in json.load(fp):
+                self.assertTrue(c.get("expect_conclusion"), c["name"])
+                for pat in c.get("forbid_conclusion", []):
+                    if pat.startswith("re:"):
+                        re.compile(pat[3:])
+
+    def test_regex_and_spacing(self):
+        self.assertTrue(eval_run._has("200만원", "x", "200만원이하"))
+        self.assertTrue(eval_run._has("re:폐식용유[^.]{0,9}사업장폐기물이며", "폐식용유는 사업장폐기물이며", ""))
+        self.assertFalse(eval_run._has("re:^신고", "허가 신고", "허가신고"))
+
+    def test_partial_results_survive(self):
+        src = open(os.path.join(HERE, "eval_run.py"), encoding="utf-8").read()
+        self.assertLess(src.index("_keep()\n    else:"), src.index("path = write_report(results"))
+        import watch_and_test
+        self.assertGreaterEqual(watch_and_test.EVAL_LIMIT, 2 * 3600)
 
 
 if __name__ == "__main__":
