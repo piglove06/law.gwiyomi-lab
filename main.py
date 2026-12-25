@@ -740,7 +740,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.70"
+VERSION = "1.71"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 

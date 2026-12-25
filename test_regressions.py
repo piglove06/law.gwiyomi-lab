@@ -85,7 +85,14 @@ class ConclusionQuestion(unittest.TestCase):
     CASES = [("다음 정기 누출검사를 언제까지 받아야 합니까?", True),
              ("언제 설치했습니까?", False),
              ("보정 적용 여부는?", True),
-             ("소음 보정값을 적용해야 하나요?", True)]
+             ("소음 보정값을 적용해야 하나요?", True),
+             ("해당 시설이 누출검사대상시설로 인정받았습니까?", True),
+             ("해당 시설은 누출검사대상시설로 신고되었습니까?", True),
+             ("특정토양오염관리대상시설에 해당하나요?", True),
+             ("특정토양오염관리대상시설 설치신고를 했습니까?", False),
+             ("신고대상시설로 지정되었습니까?", False),
+             ("위험물안전관리법에 따른 정기검사 대상 시설입니까?", False),
+             ("마지막 누출검사를 언제 받았습니까?", False)]
 
     def test_ai_client(self):
         for q, want in self.CASES:
@@ -1358,6 +1365,37 @@ class V170CaseLimit(unittest.TestCase):
         finally:
             main._SEARCH_CACHE.clear()
             main._SEARCH_CACHE.update(keep)
+
+
+class V171ProvisoAndGrading(unittest.TestCase):
+    """12-25 평가에서 점수는 통과했지만 결론이 틀렸던 두 답(누출검사·대기 허가)을 채점이 잡는지."""
+
+    def _case(self, part):
+        import json
+        with open(os.path.join(HERE, "eval_cases.json"), encoding="utf-8") as fp:
+            return next(c for c in json.load(fp) if part in c["name"])
+
+    def _bad(self, part, concl):
+        g = eval_run.grade(self._case(part), {"answer": f"【결론】\n{concl}\n\n【근거】\nx"})
+        return [c["name"] for c in g["checks"] if not c["ok"] and "결론" in c["name"]]
+
+    def test_leak_test_conclusion(self):
+        self.assertTrue(self._bad("누출검사 다음", "누출검사대상시설이 아니므로 **누출검사를 받을 필요가 없습니다**."))
+        for ok in ("다음 누출검사는 **2028년 3월 15일** 이후 **90일 이내**에 받아야 합니다.",
+                   "다음 누출검사는 **2028년 6월 13일**까지 받아야 합니다."):
+            self.assertFalse(self._bad("누출검사 다음", ok), ok)
+
+    def test_air_permit_conclusion(self):
+        self.assertTrue(self._bad("대기 배출시설", "허가 대상: 기준 초과, 또는 5종사업장에 설치하는 경우입니다."))
+        self.assertFalse(self._bad("대기 배출시설", "특정대기유해물질이 기준 이상이면 허가, 아니면 신고 대상입니다."))
+
+    def test_leak_test_persona_answers_yes(self):
+        a = self._case("누출검사 다음")["answers"]
+        self.assertEqual(eval_run.pick_option("해당 시설이 누출검사대상시설로 인정받았습니까?", ["예", "아니오", "모름"], a, "모름"), "예")
+        self.assertEqual(eval_run.pick_option("누출이 발생했습니까?", ["예", "아니오", "모름"], a, "모름"), "아니오")
+
+    def test_prompt_has_proviso_rule(self):
+        self.assertIn("본문)에 해당할 때만 본다", ai_client.answer_prompt("Q", "C"))
 
 
 if __name__ == "__main__":
