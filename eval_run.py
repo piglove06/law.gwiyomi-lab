@@ -569,6 +569,28 @@ def _lab_keep(out: dict, path: str, r: dict, t0: float, i: int, n: int) -> None:
     os.replace(path + ".tmp", path)
 
 
+def _mem_now() -> dict:
+    """지금 그래픽 메모리 사용량·남은 램(GB). 못 재면 빈 값."""
+    out = {}
+    try:
+        import subprocess
+        got = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10)
+        out["vram_gb"] = round(int(got.stdout.split()[0]) / 1024, 2)
+    except Exception:                             # noqa: BLE001
+        pass
+    try:
+        import ctypes
+
+        class _M(ctypes.Structure):
+            _fields_ = [("n", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(k, ctypes.c_ulonglong) for k in ("total", "free", "tp", "fp", "tv", "fv", "fe")]
+        m = _M(n=ctypes.sizeof(_M))
+        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+        out["ram_free_gb"] = round(m.free / 2 ** 30, 2)
+    except Exception:                             # noqa: BLE001
+        pass
+    return out
+
+
 def run_lab(path: str) -> int:
     """
     프롬프트 비교 실험. path: {"items": [{"id", "prompt" 또는 "head"+"tail"(공용 조각 이름), "schema", "max_tokens", "temperature", "stop_at"}], "parts": {이름: 글}}
@@ -610,7 +632,8 @@ def run_lab(path: str) -> int:
             tm = d.get("timings") or {}
             r.update(text=d["choices"][0]["message"].get("content") or "", finish=d["choices"][0].get("finish_reason"),
                      n_in=(d.get("usage") or {}).get("prompt_tokens"), n_out=(d.get("usage") or {}).get("completion_tokens"),
-                     read=tm.get("prompt_n"), read_tps=tm.get("prompt_per_second"), gen_tps=tm.get("predicted_per_second"))
+                     read=tm.get("prompt_n"), read_tps=tm.get("prompt_per_second"), gen_tps=tm.get("predicted_per_second"),
+                     drafted=tm.get("draft_n"), accepted=tm.get("draft_n_accepted"), **_mem_now())
         except Exception as e:                    # noqa: BLE001
             r["error"] = f"{type(e).__name__}: {e}"
         _lab_keep(out, out_path, r, t0, i, len(items))
