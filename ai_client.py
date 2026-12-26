@@ -1743,6 +1743,39 @@ def _usable_edits(edits: list, known: str) -> list:
     return out
 
 
+def _figures(t: str) -> tuple:
+    """글 속 수치와 조문번호를 따로. 해석 날짜를 적은 "(참고: …)" 는 뺌."""
+    t = re.sub(r"\(참고[^)]*\)|[*_]+|^\s*\d{1,2}\.\s", "", str(t or ""))
+    art = r"제\s*\d+\s*(?:조|항|호|목|편|장)(?:의\s*\d+)?|(?:(?<=호)|(?<=호\s))[가-하]목(?:\s*\d+\))?|별표\s*\d+(?:의\s*\d+)?|비고\s*\d+"
+    ref = {re.sub(r"\s+", "", x) for x in re.findall(art, t)}
+    t = re.sub(r"(?<=\d),(?=\d{3})", "", re.sub(art, " ", t))
+    unit = r"\d+(?:[./]\d+)?(?:\s*(?:천만|백만|십만|만|억|천|백)?\s*(?:원|개월|영업일|근무일|일|년|주|시간|분의|배|%|명|톤|㎡|㎥|kg)?)(?:\s*(?:이상|초과|이하|미만|이내|이후))?"
+    return {re.sub(r"\s+", "", x) for x in re.findall(unit, t)} | set(re.findall(r"전액|절반|종료일|만료일", t)), ref
+
+
+def _drop_reversals(answer_text: str, edits: list) -> list:
+    """
+    【결론】의 판정(첫 문장)을 고치면서 수치도 조문번호도 바로잡지 않는 고침은 버림. 법 해석을 뒤집는 것이라 맞던 답이 틀리게 됨.
+    (저장된 답 349개: 결론이 바뀐 56건 중 수치가 바뀐 19건은 3건 좋아지고 나빠진 것 0, 수치가 그대로인 37건은 좋아진 것 0, 2건 나빠짐)
+    하나라도 버리면 같은 생각으로 본문을 고친 것도 함께 버립니다(결론과 본문이 어긋나지 않게).
+    """
+    key = lambda t: re.sub(r"[\s*_]+", "", str(t or ""))
+    body = (re.search(r"【결론】(.*?)(?=【|\Z)", answer_text, re.S) or [""] * 2)[1].strip()
+    concl, first = key(body), key(re.split(r"(?<=[다요음함]\.)\s|\n", re.sub(r"[*_]+", "", body), maxsplit=1)[0])      # 판정은 첫 문장
+
+    def fixes(e):
+        (n1, r1), (n2, r2) = _figures(e.get("find")), _figures(e.get("replace"))
+        return n1 != n2 or bool(r1 - r2 and r2 - r1)
+    hit = lambda e: len(key(e.get("find"))) >= 6 and (key(e.get("find")) in first or (first and first in key(e.get("find"))))
+    bad = [e for e in edits if hit(e) and not fixes(e)]
+    # 본문의 수치도 고쳤으면 그 수치 때문에 판정이 바뀐 것 → 결론만 옛 판정으로 남지 않게 모두 둠
+    if not bad or any(key(e.get("find")) not in concl and _figures(e.get("find"))[0] != _figures(e.get("replace"))[0] for e in edits):
+        return edits
+    for e in bad:
+        _dbg(f"[review] 결론을 뒤집는 고침이라 버림: {str(e.get('find'))[:60]} → {str(e.get('replace'))[:80]}")
+    return [e for e in edits if fixes(e)]
+
+
 def review_fix(question: str, answer_text: str, context: str) -> tuple:
     """
     검토하면서 틀린 문장을 바로 고칩니다. 반환 (지적 목록, 고친 답 또는 None). 지적은 실제로 고친 것만 담음 — 고칠 문장을 못 댄 의심은 버림.
@@ -1760,6 +1793,11 @@ def review_fix(question: str, answer_text: str, context: str) -> tuple:
     if not isinstance(obj, dict) or not isinstance(obj.get("edits"), list):
         return [], None
     use = _usable_edits(obj["edits"], f"{context}\n{question}\n{answer_text}")
+    ok = _drop_reversals(answer_text, use)
+    if len(ok) < len(use):                                # 버린 것은 처음부터 없던 고침으로 봄(남은 수치 고침은 그대로 반영)
+        gone = {str(e["find"]) for e in use if e not in ok}
+        obj["edits"] = [e for e in obj["edits"] if isinstance(e, dict) and re.sub(r"^\s*【[^】]{1,8}】\s*", "", str(e.get("find") or "")) not in gone]
+        use = ok
     REVIEW_STATS.update(ok=True, claims=len(obj.get("claims") or []), dropped=len(obj["edits"]) - len(use))
     text, done, miss = apply_edits(answer_text, use)
     key = lambda t: re.sub(r"[\s*_]+", "", str(t or ""))

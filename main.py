@@ -141,7 +141,7 @@ CONCL_FIX = os.getenv("CONCL_FIX", "1") != "0"
 THRESHOLD_CHECK = os.getenv("THRESHOLD_CHECK", "1") != "0"
 # ── 참고 사례(해석례·판례) ──
 RELATED_CASES = os.getenv("RELATED_CASES", "1") != "0"
-CASE_LLM_POOL = int(os.getenv("CASE_LLM_POOL", "10"))
+CASE_LLM_POOL = int(os.getenv("CASE_LLM_POOL", "13"))
 CASE_IN_ANSWER = os.getenv("CASE_IN_ANSWER", "1") != "0"
 
 # 되묻기 '어느 법' 질문 문구. 여러 함수가 같이 쓰고, 다음 라운드에는 answered 안에서 이 글자로 그 응답을 찾음
@@ -1167,6 +1167,75 @@ def _stale_case_note(c: dict, found: list) -> str:
     return ""
 
 
+def _undated_note(c: dict) -> str:
+    """날짜가 없는 부처 회신은 오래된 것이 많아 수치·기한이 지금과 다를 수 있음."""
+    return "" if re.search(r"\d{4}", str(c.get("date") or "")) else "   ※ 회신 날짜를 모른다. 회답의 수치·기한·요건은 지금 [조문 원문]과 같을 때만 따른다."
+
+
+def _moved_case_note(c: dict, found: list) -> str:
+    """
+    참고 해석례의 대상이 그 해석 뒤의 개정으로 다른 목으로 옮겨졌거나 정의 목록에서 빠졌으면 알려 주는 줄. 없으면 "".
+    (2015년 해석: 노래연습장은 청소년 보호법 제2조제5호가목 = 출입·고용 금지 → 2026. 4. 7. 개정으로 나목8) = 고용만 금지.
+     2016년 해석: PC방은 청소년유해업소 → 같은 개정으로 나목1)이 삭제됨)
+    """
+    day = re.sub(r"\D", "", str(c.get("date") or ""))
+    if len(day) != 8:
+        return ""
+    nz = lambda x: re.sub(r"[\s·ㆍ]+", "", str(x or ""))
+    after = lambda t: max([d for d in (f"{int(y):04d}{int(m):02d}{int(d):02d}" for y, m, d in re.findall(r"((?:19|20)\d\d)\s*\.\s*(\d{1,2})\s*\.\s*(\d{1,2})", " ".join(re.findall(r"<[^>]*>", t)))) if d > day] or [""])
+    head = re.split(r"\(\s*「|\(\s*구\s*「", str(c.get("title") or ""))[0]
+    head = re.sub(r"^[^-]{2,60}\s-\s", "", head)
+    text = f"{c.get('title', '')}\n{c.get('q', '')}\n{c.get('a', '')}"
+    subj = []                                             # 제목과 회답에 같이 나오는 긴 이름(업종·시설·사람)
+    for w in re.findall(r"[가-힣]{4,}", head):
+        w = re.sub(r"(?:에서는|에서|에게|으로|이나|에는|[은는이가을를의에도인과와])$", "", w)
+        w = re.sub(r"업소$|업자$", "업", w)
+        if len(w) >= 4 and w in nz(c.get("a")) and w not in subj:
+            subj.append(w)
+    names = [nz(x) for x in re.findall(r"「([^」\n]{2,60})」", text)]
+    for f in found or []:
+        if not subj or nz(f.get("name")) not in names:
+            continue
+        for a in f.get("articles") or []:
+            body = str(a.get("조문내용") or "")
+            if a.get("조문여부") == "전문" or not after(body):
+                continue
+            jo, gj = str(a.get("조문번호") or "").lstrip("0"), str(a.get("조문가지번호") or "").lstrip("0")
+            here = f"제{jo}조" + (f"의{gj}" if gj else "")
+            for ho in re.split(r"(?m)^(?=[ \t]{0,3}\d{1,2}(?:의\d+)?\.[ \t])", body)[1:]:
+                k = re.match(r"\s*(\d+(?:의\d+)?)\.", ho)[1]
+                ho = re.split(r"(?m)^\s*[①-⑳]", ho)[0]
+                new = after(ho)
+                if not new:
+                    continue
+                on = f"{int(new[:4])}. {int(new[4:6])}. {int(new[6:])}."
+                mok = {m[1]: m[0] for m in re.finditer(r"(?ms)^[ \t]*([가-하])\.\s.*?(?=^[ \t]*[가-하]\.\s|\Z)", ho)}
+                was = re.search(re.escape(here) + r"(?:제\d+항)?제" + re.escape(k) + r"호([가-하])목", nz(text))
+                src = re.findall(r"「([^」]+)」", nz(text)[:was.start()]) if was else []
+                if was and (src and src[-1] != nz(f.get("name")) or not after(mok.get(was[1], "")) or re.search(was[1] + r"목[^.]{0,40}(?:해당|포함)(?:하|되)지않", nz(c.get("a")))):
+                    was = None
+                if was and was[1] in mok:
+                    for w in subj:
+                        # 그 이름으로 끝나는 짧은 항목("8) … 노래연습장업")만. 문장 속에 스친 말("지방자치단체의 장은 …")은 아님
+                        it = {g: [x.strip() for x in t.splitlines() if len(x) <= 120 and re.search(w + r"업?(?:$|[ㆍ·,]|및|또는|중|<)", re.sub(r"\s+", "", x))] for g, t in mok.items()}
+                        now = [g for g in it if it[g]]
+                        if len(now) == 1 and w not in nz(mok[was[1]]) and f"호{now[0]}목" not in nz(text):
+                            ln = it[now[0]][0]
+                            top = mok[now[0]].strip().splitlines()[0][:60]
+                            return (f"   ★ 이 해석은 {here}제{k}호{was[1]}목을 전제로 했으나, 그 뒤 {on} 개정으로 지금은 「{f['name']}」 {here}제{k}호{now[0]}목({top})에 \"{ln[:60]}\" 로 있다. "
+                                    f"위 회답을 따르지 말고 {now[0]}목 기준으로 결론 낸다.")
+                term = re.match(r"\s*\d+(?:의\d+)?\.\s*[\"“]([^\"”]{3,30})[\"”](?:이)?란", ho)
+                gone = [d for d in re.findall(r"삭제\s*<([^>]*)>", ho) if after(f"<{d}>")]
+                if term and gone and nz(term[1]) in nz(head) and ("대통령령" not in ho or any(nz(g.get("name")) == nz(f.get("name")) + "시행령" and g.get("articles") for g in found)):
+                    fam = nz(" ".join(str(x.get("조문내용") or "") for g in found if nz(g.get("name")).startswith(nz(f.get("name"))) for x in g.get("articles") or []))
+                    out = [w for w in subj if w not in nz(term[1]) and re.search(r"(?:업|시설|기관|단체|장|소)$", w) and w not in fam
+                           and re.search(re.escape(nz(term[1])) + "인" + re.escape(w) + "|" + re.escape(w) + r"(?:소|자)?[은는이가도]?" + re.escape(nz(term[1])) + r"(?:에해당|에포함|이다|입니다)", nz(text))]
+                    if out:
+                        return (f"   ★ 이 해석 뒤인 {on}에 「{f['name']}」 {here}제{k}호(\"{term[1]}\"의 정의)에서 삭제된 항목이 있고, 지금 그 법에는 \"{out[0]}\" 이라는 말이 없다. "
+                                f"지금도 \"{term[1]}\"에 들어가는지 {here}제{k}호의 목록으로 먼저 확인하고, 목록에 없으면 위 회답은 적용되지 않는다고 결론 낸다.")
+    return ""
+
+
 def _named_cells(ls: list, i: int) -> str:
     """표의 행을 칸 이름과 같이("│4) …││40│50│" → "4) … | 1차 위반: 40 | 2차 위반: 50"). 칸을 잘못 읽는 답이 나와서(1차 40만원을 30만원). 머리를 모르면 원래 줄."""
     row = [x.strip() for x in ls[i].split("│")]
@@ -1696,7 +1765,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.86"
+VERSION = "1.87"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -3806,54 +3875,90 @@ def _case_search_cached(target: str, query: str) -> list:
     hit = _cache_get(key)
     if hit is not None:
         return hit
-    rows = law_client.case_search(target, query, display=50)
+    rows = law_client.case_search(target, query, display=100)
     if rows:
         _cache_put(key, rows)
     return rows
 
 
+_CASE_SKIP = _CASE_WIDE | {"기존", "다른", "같은", "사람", "매년", "구청", "시청", "군청", "이때", "작은", "전체", "하루", "최대", "그다음", "직접", "그대로", "지금", "이번", "먼저",
+                           "우리", "회사", "업체", "사정", "예정", "적용", "사용", "운영", "현장", "규모", "단계", "가능", "필요", "질문", "문의", "내용", "부분", "정도", "이후", "이전", "이미"}
+
+
+def _case_words(question: str) -> list:
+    """부처 해석 제목을 찾을 질문 낱말. 부처 해석은 제목이 일상말이라("임차 생활폐기물 …", "연차미사용수당 …") 법령 용어만으로는 못 찾습니다."""
+    out = []
+    for w in _bp_keywords(question):
+        if not re.fullmatch(r"[가-힣]{2,15}", w) or w in _CASE_SKIP or w in out or (len(w) <= 3 and re.search(r"[고게는은서려쳐면지며던야을를]$", w)) or re.search(r"(?:나요|누가|까요|세요|됐는|상)$", w):
+            continue
+        out.append(w)
+    return out[:7]
+
+
+def _title_rank(question: str, rows: list) -> list:
+    """제목이 질문과 얼마나 가까운지(BM25, 두 글자 조각). 드문 말이 겹칠수록 높고 긴 제목이 유리하지 않습니다. 높은 순 [(점수, 행)]."""
+    import math
+    from collections import Counter
+    nz = lambda t: re.sub(r"[^가-힣A-Za-z0-9]+", "", str(t or ""))
+    pair = lambda t: [t[i:i + 2] for i in range(len(t) - 1)]
+    skip = {g for w in ("여부", "관련", "대한", "질의", "경우", "해당", "하는", "있는", "되는", "가능", "민원인") for g in pair(w)}
+    # "민원인 - …(「○○법」 제3조 관련)" 에서 질의기관과 끝의 근거 조문은 뺌
+    docs = [Counter(pair(nz(re.sub(r"\(\s*「[^)]*\)?.*$", "", re.sub(r"^[^-]{2,40}\s-\s", "", r["title"]))))) for r in rows]
+    if not docs:
+        return []
+    n, avg = len(docs), max(1.0, sum(sum(d.values()) for d in docs) / len(docs))
+    df = Counter(g for d in docs for g in d)
+    q = {g for w in re.findall(r"[가-힣0-9]{2,}", str(question or "")) for g in pair(w)} - skip
+    out = []
+    for d, r in zip(docs, rows):
+        ln = sum(d.values()) or 1
+        s = sum(math.log(1 + (n - df[g] + .5) / (df[g] + .5)) * d[g] * 2.2 / (d[g] + 1.2 * (.4 + .6 * ln / avg)) for g in d if g in q)
+        out.append((round(s, 3), r))
+    return sorted(out, key=lambda x: (-x[0], -int(re.sub(r"\D", "", x[1].get("date") or "0")[:8] or 0)))
+
+
 def _case_candidates(question: str, terms_words: list, found: list) -> list:
     """
     ★ v1.38 — 참고 사례 **후보** 모으기(API 만, 다른 스레드에서). 관련성은 답변 뒤에 LLM 이 고릅니다(_case_finalize).
-    검색어 = 검색어 변환 단계의 법령 용어(LLM). v1.36~37 의 불용어 목록·점수 기준(2개 이상 겹침·3글자 전문어 등)을 대체.
+    검색어 = 검색어 변환 단계의 법령 용어(LLM) + 부처 해석은 질문 낱말까지. 후보 자리는 부처 해석 6 · 법제처 해석 5 · 판례 2 로 나눕니다
+    (한데 섞어 제목에 겹친 낱말 수로 줄 세우면 제목이 긴 법제처 해석·판례가 자리를 다 차지해, 딱 맞는 부처 해석이 19문항 중 3문항만 뽑혔음).
     """
     from concurrent.futures import ThreadPoolExecutor
     queries = []
     for w in list(terms_words or []) + re.findall(r"[가-힣]{3,}", str(question or "")):
-        w = re.sub(r"\s+", "", str(w))
+        w = str(w)
+        w = re.sub(r"\s+", "", re.split(r"[·ㆍ]", w)[0] if re.search(r"[·ㆍ]", w) else w)
         if 2 <= len(w) <= 15 and w not in _CASE_WIDE and w not in queries:
             queries.append(w)
     queries = queries[:4]
     if not queries:
         return []
-    targets = ["expc", "prec"]
-    cgm = ""
-    for f in found[:3]:
-        cgm = law_client.cgm_target(f.get("ministry", ""))
-        if cgm:
-            break
-    if not cgm and any("환경" in str(f.get("name", "")) or "오염" in str(f.get("name", "")) for f in found[:3]):
-        cgm = "meCgmExpc"
-    if cgm:
-        targets.insert(0, cgm)
-    jobs = [(t, q) for t in targets for q in queries]
-    with ThreadPoolExecutor(max_workers=6) as ex:
+    cgms = []
+    for f in found[:12]:
+        c = law_client.cgm_target(f.get("ministry", ""))
+        if c and c not in cgms:
+            cgms.append(c)
+    if not cgms and any("환경" in str(f.get("name", "")) or "오염" in str(f.get("name", "")) for f in found[:3]):
+        cgms = ["meCgmExpc"]
+    cgms = cgms[:2]
+    more = [w for w in _case_words(question) if w not in queries]
+    jobs = [(t, q) for t in cgms for q in queries + more] + [(t, q) for t in ("expc", "prec") for q in queries]
+    with ThreadPoolExecutor(max_workers=8) as ex:
         res = list(ex.map(lambda tq: (tq[0], _case_search_cached(*tq)), jobs))
-    qfr = {w[i:i + 2] for w in re.findall(r"[가-힣]{2,}", str(question or "")) for i in range(len(w) - 1)}
-    seen, cands = set(), []
+    by, seen = {}, set()
     for t, rows in res:
+        g = "cgm" if t in cgms else t
         for r in rows:
             tk = (t, re.sub(r"\s+", "", r["title"])[:60])
             if (t, r["id"]) in seen or tk in seen:
                 continue
             seen.add((t, r["id"]))
             seen.add(tk)
-            title = re.sub(r"\s+", "", r["title"])
-            sc = 2 * sum(1 for q in queries if q in title) + 0.2 * sum(1 for fr in qfr if fr in title)
-            if sc >= 1:
-                cands.append({**r, "score": sc})
-    cands.sort(key=lambda c: (-c["score"], -int(re.sub(r"\D", "", c.get("date") or "0")[:8] or 0)))
-    return cands[:CASE_LLM_POOL]
+            by.setdefault(g, []).append(r)
+    ranked = {g: [{**r, "score": s} for s, r in _title_rank(question, rows) if s > 0 or any(q in re.sub(r"\s+", "", r["title"]) for q in queries)] for g, rows in by.items()}
+    pick = [c for g, n in (("cgm", 6), ("expc", 5), ("prec", 2)) for c in ranked.get(g, [])[:n]]
+    rest = ranked.get("expc", [])[5:] + ranked.get("cgm", [])[6:]
+    return (pick + rest)[:CASE_LLM_POOL]
 
 
 def _laws_by_body(words: list, have: list, question: str = "", most: int = 20, limit: int = 7) -> dict:
@@ -5389,6 +5494,7 @@ def _ask_sync(req: AskRequest, progress: list):
             continue
         f["meta"] = detail["meta"]
         f["articles"] = detail["articles"]
+        f["ministry"] = f.get("ministry") or str(detail["meta"].get("소관부처") or "")      # 체계도로 모은 법은 빈칸이었음 → 부처 해석을 "환경" 든 법만 찾고 있었음
         if _ADD_ASK_RE.search(req.question):
             f["_addenda"] = _addenda_pieces(detail.get("addenda"))[:60]
 
@@ -6285,7 +6391,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         _hint += _history_block(req.question, use, prio, bp_kw, steps, answered or "")
     except Exception as e:                                # noqa: BLE001
         applog.warn(f"개정 이력 비교 실패 — 건너뜁니다: {e}")
-    _pre_cases = None
+    _pre_cases, _cands = None, []
     if RELATED_CASES and CASE_IN_ANSWER:
         try:
             _tw0 = next((s_.get("detail", {}).get("용어", []) for s_ in steps
@@ -6320,11 +6426,11 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                           "\"(참고: ○○ 해석은 개정 전 조문 기준)\" 이라고 밝힌다.\n"
                           "③ 질문과 사실관계가 다르면 쓰지 않는다]\n"
                           + "\n".join(f"{k + 1}) [{c['kind']}] {c['title'][:160]} ({c.get('org', '')} {c.get('date', '')})\n"
-                                      f"   질의: {_head_tail(c['q'], 0, 260)}\n   회답: {c['a'][:480]}" + (f"\n{_sn}" if (_sn := _stale_case_note(c, found)) else "")
+                                      f"   질의: {_head_tail(c['q'], 0, 260)}\n   회답: {c['a'][:480]}" + (f"\n{_sn}" if (_sn := _stale_case_note(c, found) or _moved_case_note(c, found) or _undated_note(c)) else "")
                                       for k, c in enumerate(_ci[:2])))
-                _st = [c for c in _ci[:2] if _stale_case_note(c, found)]
+                _st = [c for c in _ci[:2] if _stale_case_note(c, found) or _moved_case_note(c, found)]
                 if _st:
-                    steps.append({"name": "해석례 뒤 개정", "detail": " / ".join(_stale_case_note(c, found).strip()[:140] for c in _st)})
+                    steps.append({"name": "해석례 뒤 개정", "detail": " / ".join((_stale_case_note(c, found) or _moved_case_note(c, found)).strip()[:140] for c in _st)})
         except Exception as e:                            # noqa: BLE001
             applog.warn(f"참고 해석례(답변 전) 실패 — 건너뜁니다: {e}")
             _pre_cases = None
@@ -6625,6 +6731,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             "laws_mode": _laws_mode(req),
             "ai_hits": [f"{n} 제{str(j).lstrip('0')}조" + (f"의{str(g).lstrip('0')}" if str(g).strip("0") else "")
                         for n, j, g in (ai_hits or [])[:20]],
-            **({} if req.use_cache else {"context": context, "key_lines": _kl, "date_hint": _dh}),      # 평가 때만: 모델이 본 글 그대로(오답 분석용)
+            **({} if req.use_cache else {"context": context, "key_lines": _kl, "date_hint": _dh,
+                                              "case_cands": [f"{c['target']} {c['id']} {c['title'][:90]}" for c in _cands]}),      # 평가 때만: 모델이 본 글 그대로(오답 분석용)
         },
     }

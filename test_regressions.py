@@ -2428,6 +2428,83 @@ class V184(unittest.TestCase):
         self.assertEqual(f("보관기간은 30일입니다.", "보관기간은 45일입니다."), "")
         self.assertEqual(f("신고 대상입니다.", "신고 대상입니다. 기한은 30일입니다."), "")
 
+    def test_review_keeps_the_verdict_unless_a_figure_is_wrong(self):
+        """검토가 수치는 그대로 두고 판정만 바꾸면 버림(해석40: 맞는 초안을 2015년 해석대로 뒤집음). 수치·조문번호를 바로잡은 것과 "다만 …" 은 반영."""
+        f = ai_client._drop_reversals
+        A = "【결론】\n노래연습장업은 청소년고용금지업소에서 __제외되지 않습니다__. 과태료는 **30만원**입니다. 다만 상수원보호구역은 제외입니다.\n\n【설명】\n1. 출입은 가능합니다."
+        swap = {"find": "노래연습장업은 청소년고용금지업소에서 __제외되지 않습니다__.", "replace": "노래연습장업은 청소년 출입·고용금지업소에서 __제외되지 않습니다__."}
+        body = {"find": "1. 출입은 가능합니다.", "replace": "1. 출입도 금지됩니다."}
+        fine = {"find": "과태료는 **30만원**입니다.", "replace": "과태료는 **40만원**입니다."}
+        side = {"find": "다만 상수원보호구역은 제외입니다.", "replace": "다만 특별대책지역은 제외입니다."}
+        self.assertEqual(f(A, [swap, body, fine]), [fine])
+        self.assertEqual(f(A, [fine, side, body]), [fine, side, body])
+        self.assertEqual(f(A, [{"find": "노래연습장업은 청소년고용금지업소에서 제외되지 않습니다.", "replace": "노래연습장업은 제29조에 따라 금지입니다."}]), [])      # 조문을 덧붙인 것은 바로잡은 것이 아님
+        B = "【결론】\n이 시설은 신고만 하면 됩니다. 첨부서류는 허가증입니다.\n\n【계산】\n기준은 50㎥/일 이상 허가입니다."
+        flip = {"find": "이 시설은 신고만 하면 됩니다.", "replace": "이 시설은 허가를 받아야 합니다."}
+        num = {"find": "기준은 50㎥/일 이상 허가입니다.", "replace": "기준은 30㎥/일 이상 허가입니다."}
+        self.assertEqual(f(B, [flip, num]), [flip, num])                 # 기준 수치가 틀려 판정이 바뀐 것(결론만 옛 판정으로 남지 않게)
+        self.assertEqual(f(B, [flip]), [])
+        doc = {"find": "첨부서류는 허가증입니다.", "replace": "첨부서류는 신고증명서입니다."}
+        self.assertEqual(f(B, [doc]), [doc])                             # 첫 문장(판정)이 아닌 것
+        for x, y in (("3개월 이내에 신고합니다.", "3일 이내에 신고합니다."), ("5명 이상이면 대상입니다.", "5명 초과이면 대상입니다."), ("과태료는 1천만원입니다.", "과태료는 1백만원입니다."), ("제2조제5호가목에 해당합니다.", "제2조제5호나목에 해당합니다.")):
+            e = {"find": x, "replace": y}
+            self.assertEqual(f(f"【결론】\n{x}\n\n【설명】\n1. 끝.", [e]), [e], x)
+        e = {"find": "PC방은 유해업소에 해당하지 않습니다.", "replace": "PC방은 유해업소에 해당합니다. 제2조제5호가목7)가 정합니다."}
+        self.assertEqual(f("【결론】\nPC방은 유해업소에 해당하지 않습니다.\n\n【설명】\n1. 끝.", [e]), [])
+        import unittest.mock as um
+        with um.patch.object(ai_client, "call_json", lambda *a, **k: ({"claims": [], "edits": [swap, body, fine]}, "")):
+            got = ai_client.review_fix("얼마인가요?", A, "과태료 40만원 30만원")[1]
+        self.assertIn("40만원", got)
+        self.assertIn("청소년고용금지업소", got)
+        self.assertIn("출입은 가능합니다", got)
+
+    def test_item_moved_after_the_interpretation(self):
+        """해석 뒤 개정으로 대상이 다른 목으로 옮겨졌거나(노래연습장) 정의에서 빠진 것(PC방)."""
+        art = {"조문번호": "2", "조문가지번호": "", "조문여부": "조문", "조문내용": "제2조(정의) 용어의 뜻은 다음과 같다. <개정 2026.4.7>\n5. \"청소년유해업소\"란 다음 가목의 업소와 나목의 업소를 말한다.\n  가. 청소년 출입ㆍ고용금지업소\n 1) 「사행행위법」에 따른 사행행위영업\n 5) 삭제 <2026.4.7>\n"
+               "  나. 청소년고용금지업소\n 1) 삭제 <2026.4.7>\n 8) 「음악산업진흥에 관한 법률」에 따른 노래연습장업\n6. \"유통\"이란 판매를 말한다."}
+        F = [{"name": "청소년 보호법", "articles": [art]}]
+        c = {"title": "민원인 - 청소년실을 갖춘 노래연습장이 청소년 출입ㆍ고용금지업소에 해당하는지(「청소년보호법」 제2조 등 관련)", "date": "2015.07.09",
+             "q": "청소년실을 갖춘 노래연습장은 「청소년보호법」 제2조제5호가목에서 제외되는지?", "a": "노래연습장도 「청소년보호법」 제2조제5호가목에서 제외되지 않습니다."}
+        self.assertIn("나목", main._moved_case_note(c, F))
+        self.assertEqual(main._moved_case_note({**c, "date": "2026.05.01"}, F), "")
+        self.assertEqual(main._moved_case_note({**c, "q": "제2조제5호나목", "a": "노래연습장은 「청소년보호법」 제2조제5호나목에 해당합니다."}, F), "")
+        p = {"title": "부평구 - 청소년유해업소인 인터넷컴퓨터게임시설제공업소에서 과징금을 부과할 수 있는지", "date": "2016.09.07", "q": "「청소년 보호법」 제54조제2항", "a": "인터넷컴퓨터게임시설제공업자에게 부과할 수 있습니다."}
+        self.assertIn("인터넷컴퓨터게임시설제공업", main._moved_case_note(p, F))
+        self.assertEqual(main._moved_case_note({**p, "date": ""}, F), "")
+        two = {**c, "title": "민원인 - 노래연습장이 청소년 출입ㆍ고용금지업소인지(「청소년 보호법」 제2조 관련)"}
+        self.assertEqual(main._moved_case_note({**two, "a": "노래연습장은 제2조제5호가목에 해당하지 않습니다."}, F), "")      # 원래부터 가목이 아니라고 한 해석
+        self.assertEqual(main._moved_case_note({**two, "q": "「영화 및 비디오물의 진흥에 관한 법률」 제2조제5호가목", "a": "노래연습장은 아닙니다."}, F), "")      # 다른 법의 같은 번호
+        self.assertEqual(main._moved_case_note({**p, "title": "부평구 - 청소년유해업소 주변의 공영주차장을 변경할 수 있는지", "a": "공영주차장을 변경할 수 있습니다."}, F), "")      # 정의에 드는지와 상관없는 해석
+        self.assertIn("날짜를 모른다", main._undated_note({"date": ""}))
+        self.assertEqual(main._undated_note(c), "")
+
+    def test_ministry_interpretations_are_searched(self):
+        """소관부처가 비어 '환경' 든 법만 부처 해석을 찾던 것, 제목이 긴 법제처 해석이 자리를 다 차지하던 것."""
+        import unittest.mock as um
+        q = "기존 일반음식점 영업자가 폐업신고를 하지 않은 채 쉬고 있는데, 다른 사람이 같은 장소에 영업신고를 할 수 있나요?"
+        row = lambda t, i, title: {"target": t, "id": str(i), "title": title, "date": "", "org": ""}
+        gold = row("mfdsCgmExpc", 1, "기존 영업소가 폐업이 안 된 상태에서 새로운 영업신고가 가능한지 여부")
+        DB = {"mfdsCgmExpc": [gold] + [row("mfdsCgmExpc", 10 + n, f"{x} 영업신고 대상 여부") for n, x in enumerate(("도시락 무료 제공", "당구장", "사내 카페", "장례식장", "군사시설", "야구연습장", "민박업소", "푸드트럭"))],
+              "expc": [row("expc", 100 + n, f"민원인 - 일반음식점 영업자가 영업신고 및 폐업신고를 한 장소에서 {n}번째 영업신고를 하는 경우 신고수리 여부(「식품위생법」 제37조 등 관련)") for n in range(20)], "prec": [row("prec", 200 + n, f"영업신고 수리거부 {n}") for n in range(20)]}
+        used = []
+
+        def fake(t, w):
+            used.append(t)
+            return [r for r in DB.get(t, []) if w in re.sub(r"\s+", "", r["title"])]
+        with um.patch.object(main, "_case_search_cached", fake):
+            got = main._case_candidates(q, ["일반음식점영업", "영업신고", "폐업신고"], [{"name": "식품위생법", "ministry": "식품의약품안전처"}])
+            self.assertIn("mfdsCgmExpc", used)
+            self.assertEqual(got[0]["id"], "1")
+            self.assertEqual([sum(1 for c in got if c["target"] == t) for t in ("mfdsCgmExpc", "expc", "prec")][1:], [5, 2])
+            DB["expc"].append(row("expc", 999, "차임연체액이 3기에 달한 때의 계약해지"))
+            self.assertIn("999", [c["id"] for c in main._case_candidates("가게 월세를 두 달 밀렸어요", ["차임연체"], [])])      # 질문과 글자가 안 겹쳐도 법령 용어로 찾은 것
+            used.clear()
+            main._case_candidates(q, ["영업신고"], [{"name": "대기환경보전법", "ministry": ""}])
+            self.assertIn("meCgmExpc", used)
+        import inspect
+        self.assertIn('detail["meta"].get("소관부처")', inspect.getsource(main))
+        self.assertIn("임차", main._case_words("대행업체 차량을 빌려(임차) 쓰려고 합니다"))
+
     def test_partial_edit_does_not_split_the_answer(self):
         import unittest.mock as um
         A = "【결론】\n과태료는 **500만원 이하**입니다. 신고하지 않으면 부과됩니다.\n\n【근거】\n- 「대기법」 제60조 | 과태료\n\n【설명】\n1. 제10조 위반은 500만원 이하의 과태료 대상입니다."
