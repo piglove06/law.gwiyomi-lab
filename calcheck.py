@@ -51,6 +51,16 @@ def _term(m):
     return None if v is None else v / 100 if m["u"] in ("%", "％", "퍼센트") else v
 
 
+_NOTE_U = re.compile(r"\d\s*(영업일|일|개월|년|주|시간|분|톤|kg|㎏|g|리터|㎡|㎥|m|명)(?![가-힣]*째)")
+
+
+def _other_unit(m) -> bool:
+    """ "1년(12개월) × 50만원 = 600만원", "1톤(1,000kg) × 500원" — 괄호 안의 다른 단위로 셈한 것일 수 있어 값을 정하지 못함."""
+    n = re.search(r"\(([^()]*)\)\s*$", m[0])
+    note = re.sub(r"\d{4}\s*년|\d+\s*월(?:\s*\d+\s*일)?", "", n[1]) if n and m["a"] else ""      # 날짜는 단위가 아님
+    return any(u != m["u"] for u in _NOTE_U.findall(note))
+
+
 def _expr(s: str):
     """ "6,000만원 × 1000분의 0.8 × 20일" → (값, 곱셈 있음, 단위들). 끝까지 다 읽히지 않으면 None. 괄호는 한 겹만."""
     s = _COMMA.sub("", s.strip())
@@ -65,7 +75,7 @@ def _expr(s: str):
         if not m or m.end() == i:
             return None
         v = _term(m)
-        if v is None:
+        if v is None or _other_unit(m):
             return None
         toks.append(v); units.append((m["u"] or "") if m["a"] else "비율"); i = m.end()
         while i < len(s) and s[i] in ")]":
@@ -84,6 +94,8 @@ def _expr(s: str):
             return None                                   # "800만원 − 10%" 는 10% 를 뺀다는 말
         if any(u in tm for u in units) and "*" not in toks and len(set(units)) > 1:
             return None                                   # "7.1 + 10일" 은 날짜
+        if len({u.replace("㎏", "kg") for u in units if u in _PHYS - tm}) > 1:
+            return None                                   # "1m + 50cm", "1톤 + 500kg"
     if depth or not toks or not any(t in ("*", "/", "+", "-") for t in toks if isinstance(t, str)):
         return None
     if isinstance(toks[-1], str) and toks[-1] != ")":
@@ -104,6 +116,16 @@ def _won(v: float) -> str:
 
 
 _PHYS = {"톤", "kg", "㎏", "g", "리터", "㎡", "㎥", "제곱미터", "세제곱미터", "m²", "m³", "km", "m", "cm", "mm", "시간", "분", "일", "영업일", "주", "개월", "년"}
+
+
+def _partial(head: str, val: float, want: float) -> bool:
+    """식의 앞쪽을 못 읽고 가운데부터 읽은 것인지. "기본 5만원 + 초과분 30㎡ × 1,000원 = 8만원" 의 뒤쪽만 셈하면 맞는 답이 틀린 것이 됨."""
+    head = re.sub(r"^\s*[-•·]\s*", "", re.split(r"[:：|→]|[①-⑳]", _COMMA.sub("", head))[-1])
+    if re.search(r"[×✕*÷/]|\d\s*x\s|\d\S*\s*[-−–]\s|(?:원|%|％|억|만|㎡|㎥|명|톤|일)의\s*$", head) or ("+" in head and want > val):
+        return True
+    head = re.sub(r"제?\s*\d+\s*(?:차|호|항|조|단계|번)|^\s*\(?\d{1,2}[.)]", " ", head)      # 차수·번호는 셈에 든 수가 아님
+    ns = [n for n in (amount(x[0]) for x in re.finditer(_AMT, head)) if n]
+    return any(abs(want - x) <= max(want * .006, .6) for n in ns for x in (val * n, val + n))      # "주 5일 8시간 × 4주 = 160시간"
 
 
 def arith_errors(answer: str) -> list:
@@ -141,14 +163,27 @@ def arith_errors(answer: str) -> list:
                 want /= 100
             if val <= 0 or want <= 0:
                 continue
+            if _partial(left[:st], val, want) or (ru.startswith("원") and not any(u == "" or u.startswith("원") for u in units)):
+                continue                                  # 식의 일부만 읽음 / "300만원의 50% × 1/2 = 75만원" 처럼 돈이 식 밖에 있음
+            if {"dB", "㏈", "dB(A)", "㏈(A)", "데시벨"} & set(units) and len([1 for x in re.findall(r"\d+(?:\.\d+)?", expr) if float(x) > 20]) > 1:
+                continue                                  # 소음도끼리는 로그로 더하고 뺌(60dB + 60dB = 63dB)
+            if {"%", "％", "퍼센트"} & set(units) and {"일", "개월"} & set(units) and any(abs(val / n - want) <= want * .01 for n in (12, 365, 366)):
+                continue                                  # 연 이율에 "× 6개월"·"× 30일" 만 적은 것
             days = {"일", "영업일", "개월", "년", "주", "시간", "분"}
             if not mul and len({u for u in units if u in days}) > 1:
                 continue                                  # "1년 + 6개월" 같은 것
             dec = len(r["a"].split(".")[1].rstrip("십백천만억 ")) if "." in r["a"] else 0
-            tol = max(abs(val) * 0.006, 0.6 * 10 ** -dec if want < 1000 else 1.0)
+            if ru in ("%", "％", "퍼센트"):
+                tol = max(val * .006, .6 * 10 ** -dec)
+            elif want < 1000:
+                tol = max(val * .006, .999 * 10 ** -dec)  # 끝수는 올리기도 버리기도 함(장애인주차 80대 × 3% = 3대, 의무고용 3.72 → 3명)
+            else:                                         # "100만원 ÷ 7 = 14만원" — 나누어떨어지지 않는 값을 천·만 단위로 적은 것
+                tol = max(val * (.03 if want % 1000 == 0 and (val % 100 > 1e-6) else .01), .999 * 10 ** -dec * (1e8 if "억" in r["a"] else 1e4) if dec else 1.0)
+            if re.search(r"절사|버리|버림|올림|끝수|단수", raw) and want == int(want):
+                tol = max(tol, min(val * .1, 10 ** (len(str(int(want))) - len(str(int(want)).rstrip("0")))))
             if abs(val - want) <= tol:
                 continue
-            if ru in ("%", "％", "퍼센트") and abs(val - want * 100) <= max(0.6, val * .006):
+            if ru in ("%", "％", "퍼센트") and abs(val - want * 100) <= max(0.999 * 10 ** -dec, val * .006):
                 continue                                  # "38 ÷ 20 × 100 = 190%"
             if ru in ("", "배") and abs(val * 100 - want) <= max(0.6, want * .006):
                 continue                                  # 비율을 % 로 적은 것
@@ -180,7 +215,7 @@ _FAM = {"리터": ("부피", .001), "ℓ": ("부피", .001), "L": ("부피", .00
         "m": ("길이", 1), "미터": ("길이", 1), "명": ("사람", 1), "인": ("사람", 1), "원": ("돈", 1), "배": ("배", 1), "퍼센트": ("%", 1), "%": ("%", 1), "세대": ("세대", 1), "개월": ("개월", 1), "데시벨": ("dB", 1)}
 _U = "(" + "|".join(sorted(map(re.escape, _FAM), key=len, reverse=True)) + r")(?:/일|/년)?"
 _LOHI = re.compile(rf"(?<![\d.])({_AMT})\s*{_U}\s*(이상|초과)\s*(?:[,~∼]\s*)?(?:({_AMT})\s*{_U}\s*(미만|이하))?")
-_VAL_TO = re.compile(rf"(?<![\d.])({_AMT})\s*{_U}(?![가-힣]*(?:이상|초과|이하|미만))\s*(?:\([^()\d]{{0,20}}\)\s*)?(?:→|은|는|이므로|로서|이며|이고|이라서|이라|으로|로)\s*[\"“'(]?\s*(?=\d)")
+_VAL_TO = re.compile(rf"(?<![\d.])({_AMT})\s*{_U}(?![가-힣]*(?:이상|초과|이하|미만))\s*(?:\([^()\d]{{0,20}}\)\s*)?(?:→|은|는|이므로|로서|이며|이고|이라서|이라|으로|로|(?:을|를)?\s*초과(?:하여|하므로|해|하고|로)?,?)\s*[\"“'(]?\s*(?:[가-힣]{{2,5}}\s)?(?=\d)")
 
 
 def range_errors(answer: str) -> list:
@@ -191,8 +226,12 @@ def range_errors(answer: str) -> list:
             r = _LOHI.match(sent, m.end())
             if not r:
                 continue
-            tail = sent[r.end():r.end() + 30]
-            if not re.match(r"\s*[\"”')]?\s*(?:인\s*)?(?:구간|범위|규모|행|칸|에\s*해당|에\s*속|에\s*들|이므로|이고|이라)", tail) or re.search(r"않|아니|아닌|못|없|는지|인지|여부|려면|경우|다면|이면", tail):
+            tail, rate = sent[r.end():r.end() + 30], [re.findall(r"/(일|년)", x) for x in (m[0], r[0])]
+            if "년" in rate[0] + rate[1] and rate[0][:1] != rate[1][:1]:
+                continue                                  # "10톤/일은 1,000톤/년 이상"
+            if re.search(r"않|아닙|아니|없", sent[r.end():]) or re.search(r"때|미달|보다|제외|미치|부족|불과|벗어|라는|변경|증설|늘|확대|증가|상향|넘|바뀌", tail):
+                continue                                  # "30명은 50명 이상이라는 기준에 미달", "30㎥ → 50㎥ 이상 규모로 증설"
+            if not re.match(r"\s*(?:을|를|으로)?\s*(?:초과)?\s*[\"”')]?\s*(?:인\s*)?(?:구간|범위|규모|행|칸|에\s*해당|에\s*속|에\s*들|이므로|이고|이라)", tail) or re.search(r"않|아니|아닌|못|없|는지|인지|여부|려면|경우|다면|이면", tail):
                 continue
             v, lo, hi = amount(m[1]), amount(r[1]), amount(r[4]) if r[4] else None
             (f, k), (f1, k1) = _FAM[m[2]], _FAM[r[2]]
@@ -249,8 +288,8 @@ def right_rows(value: str, wrong: str, context: str) -> list:
 
 
 # ── 미리 계산 ──────────────────────────────────────────
-_DEP = re.compile(rf"보증금(?:은|이|을|\s)*\s*({_AMT})\s*원")
-_RENT = re.compile(rf"(?:월세|월\s*임대료|월\s*차임|차임)(?:는|은|가|이|를|을|\s)*\s*({_AMT})\s*원")
+_DEP = re.compile(rf"(?<!환산)(?<!환산 )보증금(?:은|이|을|\s)*\s*({_AMT})\s*원")
+_RENT = re.compile(rf"(?:월세|월\s*임대료|월\s*차임|(?<!연)(?<!연 )(?<!연간 )차임)(?:는|은|가|이|를|을|\s)*\s*({_AMT})\s*원")
 
 
 def rent_hint(question: str, context: str) -> str:
@@ -274,15 +313,106 @@ _SPLIT = re.compile(r"(20\d\d)\s*(?:년|\.)\s*(\d{1,2})\s*(?:월|\.)\s*(\d{1,2})
 def split_hint(context: str, today=None) -> str:
     """ "2024년 12월 31일까지는 5dB, 2025년 1월 1일부터는 2dB" — 날이 바뀌며 값이 달라지는 규정에서 오늘 어느 쪽인지."""
     today, out = today or _dt.date.today(), []
-    for m in _SPLIT.finditer(re.sub(r"[ \t]+", " ", str(context or ""))):
+    text = re.sub(r"[ \t]+", " ", str(context or ""))
+    for m in _SPLIT.finditer(text):
         try:
             a, b = _dt.date(int(m[1]), int(m[2]), int(m[3])), _dt.date(int(m[6]), int(m[7]), int(m[8]))
         except ValueError:
             continue
         if (b - a).days != 1 or "까지" in m["y"][:40]:      # "2012. 1. 1.부터 2012. 12. 31.까지" 처럼 둘 다 지난 기간이면 모름
             continue
+        st = re.search(r"(20\d\d)\s*(?:년|\.)\s*(\d{1,2})\s*(?:월|\.)\s*(\d{1,2})\s*(?:일|\.)?\s*부터\s*$", text[max(0, m.start() - 40):m.start()])
+        if st and (int(st[1]), int(st[2]), int(st[3])) > (today.year, today.month, today.day):
+            continue                                      # "2027. 1. 1.부터 2027. 12. 31.까지" — 앞쪽도 아직 시작하지 않은 기간
         side = m["b"].strip() if today >= b else m[0][:m.start("b") - m.start()].strip()
         line = f"- 오늘은 {today.year}. {today.month}. {today.day}. 이다. 지금 적용되는 것은 \"{side[:90]}\" 쪽이다(지난 일을 묻는 것이면 그 일이 있은 날 기준)."
         if line not in out:
             out.append(line)
     return "\n".join(out[:3])
+
+
+_PER = re.compile(r"(?<![\d.])(?:1\s*)?(킬로그램|kg|㎏|리터|ℓ|L|세제곱미터|㎥|입방미터)\s*(?:에|당|마다)\s*(?:납|카드뮴|벤젠|먼지|BOD|SS)?\s*(\d[\d,]*(?:\.\d+)?)\s*(밀리그램|㎎|mg|그램|g|마이크로그램|㎍)")
+_SHORT = {"킬로그램": "kg", "㎏": "kg", "리터": "L", "ℓ": "L", "세제곱미터": "㎥", "입방미터": "㎥", "밀리그램": "mg", "㎎": "mg", "그램": "g", "마이크로그램": "㎍"}
+
+
+def unit_hint(question: str) -> str:
+    """ "1킬로그램에 300밀리그램" 을 1,300 으로 읽은 답이 있었음 → 300 mg/kg 이라고 적어 줌."""
+    out = []
+    for m in _PER.finditer(str(question or "")):
+        line = f"- 질문의 \"{m[0].strip()}\" 은 {m[2]} {_SHORT.get(m[3], m[3])}/{_SHORT.get(m[1], m[1])} 이다."
+        if line not in out:
+            out.append(line)
+    return "\n".join(out[:3])
+
+
+_SEC = re.compile(r"(?m)^\[([^\]\n]{2,60})\]\s*\[(별표[^\]\n]{0,16})\]")
+_WATER = re.compile(r"오수|폐수|하수|정화조|방류|용수|저수조|물탱크|침출수|취수")
+_QTY_Q = re.compile(rf"(?<![\d.])(?!1\s*(?:리터|ℓ|L|킬로그램|kg|㎏|세제곱미터|㎥|제곱미터|㎡|명|배)\s*(?:에|당|마다))({_AMT})\s*{_U}(?!/)(?![가-힣]*(?:이상|초과|이하|미만))")
+
+
+def _spans(text: str) -> list:
+    """글에 적힌 구간들 [(글, 아래 끝, 이상인지, 위 끝, 이하인지, 단위 묶음, 뒤 글)]."""
+    out, used = [], []
+    for r in _LOHI.finditer(text):
+        lo, hi = amount(r[1]), amount(r[4]) if r[4] else None
+        if lo is None or (r[5] and _FAM[r[5]][0] != _FAM[r[2]][0]):
+            continue
+        used.append(r.span())
+        out.append((re.sub(r"\s+", " ", r[0]).strip(" ,~∼"), lo * _FAM[r[2]][1], r[3] == "이상", None if hi is None else hi * _FAM[r[5]][1], r[6] == "이하", _FAM[r[2]][0], text[r.end():r.end() + 14]))
+    for r in _HI.finditer(text):
+        if not any(a <= r.start() < b for a, b in used) and amount(r[1]) is not None:
+            out.append((re.sub(r"\s+", " ", r[0]).strip(), None, True, amount(r[1]) * _FAM[r[2]][1], r[3] == "이하", _FAM[r[2]][0], text[r.end():r.end() + 14]))
+    return out
+
+
+def range_hint(question: str, context: str, near: str = "") -> str:
+    """
+    질문의 수치가 받은 별표의 어느 구간에 드는지 미리 맞춰 봄. near: 핵심 줄(거기 나온 별표를 먼저).
+    (30톤인데 "50㎥ 이상" 줄을, 8톤 초과인데 "15톤 이상 초과" 줄을, 200리터인데 "1킬로리터 이상" 칸을 읽은 답이 거듭 나옴)
+    """
+    q = _COMMA.sub("", str(question or ""))
+    qs = []
+    for m in _QTY_Q.finditer(q):
+        v = amount(m[1])
+        if v and (m[0].strip(), v * _FAM[m[2]][1], _FAM[m[2]][0], False) not in qs:
+            qs.append((m[0].strip(), v * _FAM[m[2]][1], _FAM[m[2]][0], False))
+    if re.search(r"넘|초과", q):                          # "48톤으로 기준 40톤을 넘겨" → 넘은 양 8톤
+        for i, a in enumerate(qs):
+            for b in qs[i + 1:]:
+                if a[2] == b[2] and a[1] != b[1] and not a[3] and not b[3]:
+                    d = abs(a[1] - b[1])
+                    u = re.sub(r"[\d.,\s십백천만억]", "", a[0])
+                    qs.append((f"{_won(d)}{u}({max(a, b, key=lambda x: x[1])[0]} − {min(a, b, key=lambda x: x[1])[0]}, 넘은 양)", d, a[2], True))
+        qs = qs[:6]
+    if not qs:
+        return ""
+    text, near = _COMMA.sub("", str(context or "")), re.sub(r"\s+", "", str(near or ""))
+    ms = list(re.finditer(r"(?m)^\[[^\]\n]{2,60}\]\s*(?:제\s*\d+\s*조|\[(?:별표|별지|서식))|^===", text)) + [None]      # 조문·별표가 시작하는 곳
+    secs = [(m[1], m[2].strip(), text[a.start():b.start() if b else len(text)]) for a, b in zip(ms, ms[1:]) if (m := _SEC.match(text, a.start()))]
+    secs = [x for x in secs if re.sub(r"\s+", "", f"「{x[0]}」{x[1]}") in near] or secs[:2]
+    out = []
+    for name, no, body in secs[:4]:
+        sp = {}
+        for ln in body.split("\n"):
+            for s in _spans(re.sub(r"(?<=[가-힣㎡㎥])\s(?=이상|초과|미만|이하)", "", ln)):
+                sp.setdefault(re.sub(r"\s+", "", s[0]), s)
+        for lab, v, fam, over in qs:
+            water = {fam, "부피"} == {"톤", "부피"} and _WATER.search(q + body[:200])
+            pool = [s for s in sp.values() if (s[5] == fam or (water and s[5] in ("톤", "부피"))) and bool(re.match(r"\s*(?:으로|를|을)?\s*초과", s[6])) == over]
+            hit = lambda s: (s[1] is None or s[1] < v or (s[1] == v and s[2])) and (s[3] is None or v < s[3] or (v == s[3] and s[4]))
+            yes, no_ = [s for s in pool if hit(s)], [s for s in pool if not hit(s)]
+            # 경계를 맞댄 구간("50㎥ 미만"과 "50㎥ 이상")끼리만 — 서로 다른 것을 정한 숫자("200㎡ 이상 한우", "450㎡ 이상 젖소")는 견줄 것이 아님
+            touch = lambda a, b: (a[1] is not None and a[1] == b[3]) or (a[3] is not None and a[3] == b[1])
+            yes = [s for s in yes if any(touch(s, t) for t in no_)]
+            no_ = [t for t in no_ if any(touch(s, t) for s in yes)]
+            if not yes or not no_ or len(yes) > 3:
+                continue
+            edge = lambda s: min(abs((x if x is not None else v * 9) - v) for x in (s[1], s[3]))
+            no_ = sorted(no_, key=edge)[:2]
+            say = f"「{name}」 {no} 의 구간 중 " + "·".join(f"\"{s[0]}\"" for s in yes) + " 에 든다(" + "·".join(f"\"{s[0]}\"" for s in no_) + " 은 아님)."
+            same = next((x for x in out if x[1] == say), None)
+            if same:
+                same[0].append(lab)
+            else:
+                out.append(([lab], say))
+    return "\n".join(f"- {'·'.join(labs)}: {say}" for labs, say in out[:5])

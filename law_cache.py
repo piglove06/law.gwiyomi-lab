@@ -238,13 +238,21 @@ def text(kind: str, key: str, ttl: float, fetch, good=None, slow: float = 0, har
         return t
     if not slow:
         return work()
-    done, t = _wait(path, work, slow, hard)
-    if done:
+    err = None
+    try:
+        done, t = _wait(path, work, slow, hard)
+    except Exception as e:                                # noqa: BLE001
+        done, t, err = False, None, e
+    if done and (good is None or not isinstance(t, str) or good(t)):
         return t
-    old = read(stale)
+    old = read(stale)                                     # 늦을 때만이 아니라 오류·점검 화면일 때도 지난 것을 씀
     if old is not None:
         STATS["hit"] += 1
         return old
+    if err is not None:
+        raise err
+    if done:
+        return t
     done, t = _wait(path, work, hard, hard)
     if done:
         return t

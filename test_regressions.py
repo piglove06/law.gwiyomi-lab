@@ -2478,6 +2478,21 @@ class V184(unittest.TestCase):
         self.assertIn("날짜를 모른다", main._undated_note({"date": ""}))
         self.assertEqual(main._undated_note(c), "")
 
+    def test_petition_deadline_is_pinned(self):
+        """민원 처리기간은 셈법이 정해져 있으니 날짜 하나를 집어 주고, 어느 셈으로도 안 나오는 기한은 다시 쓰게 함."""
+        import datecalc as d
+        q = "2026년 11월 2일 월요일에 구청에 질의 민원을 냈습니다. 늦어도 며칠까지 처리해 줘야 하나요?"
+        law = "② 민원의 처리기간을 6일 이상으로 정한 경우에는 \"일\" 단위로 계산하고 첫날을 산입하되, 공휴일과 토요일은 산입하지 아니한다.\n1. 법령에 관하여 설명이나 해석을 요구하는 질의민원: 14일 이내"
+        h = d.petition(d.hint(q, law), law)
+        self.assertIn("처리기간 14일", h)
+        self.assertIn("**2026. 11. 19.(목)**", h)
+        self.assertEqual(d.petition(d.hint(q, law), "다른 법"), d.hint(q, law))
+        f = lambda c, u=q: [p["quote"] for p in main._calc_claims("【결론】\n" + c, "", h, u)]
+        self.assertEqual(f("늦어도 2026년 11월 24일(화)까지입니다. 14일째 날입니다."), ["2026. 11. 24."])
+        self.assertEqual(f("늦어도 2026년 11월 19일(목)까지입니다. 14일째 날입니다."), [])
+        self.assertEqual(f("2026년 11월 24일까지입니다."), [])                     # 어느 기간으로 센 것인지 모름
+        self.assertEqual(f("14일과 30일을 더해 2026년 12월 24일까지입니다."), [])
+
     def test_ministry_answer_keeps_the_conclusion(self):
         """부처 회신은 인사말로 시작하고 결론이 뒤에 있음 → 앞 480자만 넣으면 정작 답이 잘렸음(해석16)."""
         s = "○ 안녕하십니까? 환경보전에 대한 귀하의 관심에 감사드립니다. 귀하께서 국민신문고를 통해 질의하신 민원에 대하여 아래와 같이 안내드립니다. ○ 위탁업소만 변경하는 경우는 제외됩니다. ○ 만족스러운 답변이 되었기를 바라며, 궁금하신 사항은 폐자원관리과(044-000-0000)로 연락주시면 안내해 드리도록 하겠습니다. 감사합니다. [본 회신내용은 해당 질의에만 국한되며 다른 해석이 있을 수 있습니다.]"
@@ -2489,14 +2504,17 @@ class V184(unittest.TestCase):
         self.assertTrue(main._case_answer(long_).endswith("간주되지 않습니다."))
         self.assertLess(len(main._case_answer(long_)), 1100)
         self.assertEqual(main._case_answer("신고 대상입니다."), "신고 대상입니다.")
+        for x in ("귀하께서 문의하신 폐합성수지는 사업장일반폐기물에 해당하지 않음을 안내드립니다. 근거는 시행령입니다.", "기타수질오염원 문의 건은 신고 대상에 해당하므로 관할 시군구에 신고하시기 바랍니다. 근거는 제60조입니다."):
+            self.assertEqual(main._case_answer(x), x)                    # 인사말처럼 생겼지만 결론이 든 문장
+        self.assertIn("해고", main._case_words("회사에서 해고 예고 없이 나가라고 합니다"))
 
     def test_titles_starting_with_a_number_are_kept(self):
         """ "2년간 영업실적 …", "5인 미만 사업장 …" 을 회답 조각으로 보고 버리던 것."""
         import unittest.mock as um
         row = lambda i, x: f"<cgmExpc><법령해석일련번호>{i}</법령해석일련번호><안건명>{x}</안건명></cgmExpc>"
-        xml = "<r>" + row(1, "2년간 영업실적 부재 시 폐수처리업 등록 취소") + row(2, "5인 미만 사업장의 연차미사용수당") + row(3, "1) 도로포장공사의 경우") + row(4, ") 따라서 신고") + row(5, "2. 위 규정에 따라") + "</r>"
+        xml = "<r>" + row(1, "2년간 영업실적 부재 시 폐수처리업 등록 취소") + row(2, "5인 미만 사업장의 연차미사용수당") + row(3, "1) 도로포장공사의 경우") + row(4, ") 따라서 신고") + row(5, "2. 위 규정에 따라") + row(6, "1.5톤 미만 화물차의 폐수처리업 등록") + "</r>"
         with um.patch.object(main.law_client, "_get", lambda *a, **k: xml):
-            self.assertEqual([r["id"] for r in main.law_client.case_search("meCgmExpc", "폐수")], ["1", "2"])
+            self.assertEqual([r["id"] for r in main.law_client.case_search("meCgmExpc", "폐수")], ["1", "2", "6"])
 
     def test_slow_response_does_not_stall_the_answer(self):
         """체계도 하나가 82초 걸려 답 전체가 멈췄음 → 지난 것을 쓰거나, 없으면 정한 시간까지만 기다림. 뒤에서 마저 받아 저장."""
@@ -2515,6 +2533,8 @@ class V184(unittest.TestCase):
             tm.sleep(0.6)
             with self.assertRaises(ZeroDivisionError):
                 law_cache.text("lsStmd", "2", 60, lambda: 1 / 0, slow=0.2, hard=0.3)
+            os.utime(p, (tm.time() - 100, tm.time() - 100))
+            self.assertIn("것/>", law_cache.text("lsStmd", "1", 60, lambda: 1 / 0, slow=0.2, hard=0.3))      # 오류여도 지난 것
 
     def test_calc_checks(self):
         """코드로 셈을 다시 해 보는 검사(calcheck). 저장된 답 1,123개에서 걸린 7건이 모두 오답이었음 — 맞는 답을 건드리지 않는 것이 먼저."""
@@ -2527,6 +2547,28 @@ class V184(unittest.TestCase):
                    "기준일 2024-07-01 + 2년 = 2026-06-30", "오전 9시 + 24시간 = 24시간", "100 × 1/3 = 약 33", "1년 + 6개월 = 18개월", "5% ÷ 2 = 2.5%", "(1억원 - 4,000만원) × 0.0008 × 20일 = 96만원", "합계 = 제1호 + 제2호 = 5",
                    "800만원 − 10% = 720만원", "7.1 + 10일 = 7.11", "38 ÷ 20 × 100 = 190%", "1일 100kg × 30일 = 3톤", "1시간 30분 + 30분 = 2시간"):
             self.assertEqual(c.arith_errors(ok), [], ok)
+        # 맞는 계산을 틀렸다고 하던 것(5차 검토) — 식의 뒤쪽만 읽음, 단위·연이율·끝수, 소음은 로그로 더함
+        for ok in ("기본 1만원 + 11일째부터 20일 × 4천원 = 9만원", "300만원의 50% × 1/2 = 75만원", "1,000만원 × 연 12% × 90/365 = 295,890원", "400㎡ / 200㎡ × 100 = 200%", "1년(12개월) × 50만원 = 600만원", "80대 × 3% = 3대",
+                   "120명 × 3.1% = 3명(소수점 이하 버림)", "100만원 ÷ 3 = 33만원", "8,350원 × 10% = 800원(100원 미만 버림)", "60dB + 60dB = 63dB", "1m + 50cm = 1.5m", "1,000만원 × 5% × 6개월 = 25만원", "주 5일 8시간 × 4주 = 160시간"):
+            self.assertEqual(c.arith_errors(ok), [], ok)
+        for ok in ("30명은 50명 이상이라는 기준에 미달합니다", "30㎥ → 50㎥ 이상 규모로 증설합니다", "10톤/일은 1,000톤/년 이상 규모에 해당합니다", "30명은 50명 이상에 해당하는 사업장이 받아야 하는 정기 안전보건 교육의 대상이 아닙니다"):
+            self.assertEqual(c.range_errors(ok), [], ok)
+        self.assertTrue(c.range_errors('총중량 48톤은 기준(40톤)을 **8톤** 초과하여 "총중량 15톤 이상 초과"에 해당하므로'))
+        self.assertEqual(c.range_errors("8톤을 초과하여 총중량 5톤 이상 15톤 미만에 해당하므로"), [])
+        # 질문의 수치가 드는 구간을 미리 — 30톤인데 "50㎥ 이상" 줄을 읽던 것
+        cx = "[하수도법 시행규칙] [별표 3] 방류수수질기준\n│구분│1일 처리용량│지역│기준│\n││50㎥ 미만│기타지역│20 이하│\n││50㎥ 이상│모든 지역│10 이하│\n[도로법 시행령] [별표 7] 과태료\n│1) 총중량을 5톤 미만으로 초과하여 운행│50│\n│2) 총중량을 5톤 이상 15톤 미만으로 초과하여 운행│80│\n│3) 총중량을 15톤 이상 초과하여 운행│150│\n"
+        h = c.range_hint("하루 처리용량 30톤짜리 오수처리시설입니다", cx, "「하수도법 시행규칙」 별표 3")
+        self.assertIn('"50㎥미만"', h.split("에 든다")[0].replace(" ", ""))
+        self.assertNotIn("별표 7", h)
+        h = c.range_hint("총중량이 48톤으로 나와 제한 기준 40톤을 넘겨 걸렸습니다", cx, "「도로법 시행령」 별표 7")
+        self.assertRegex(h, r'8톤\(48톤 − 40톤, 넘은 양\).*"5톤\s*이상 15톤\s*미만" 에 든다')
+        self.assertEqual(c.range_hint("한우 250㎡ 축사", "[가축법] [별표 1] 표\n│200㎡ 이상 한우│\n│450㎡ 이상 젖소│\n", ""), "")      # 서로 다른 것을 정한 숫자
+        self.assertEqual(c.unit_hint("납이 1킬로그램에 300밀리그램 나왔습니다"), '- 질문의 "1킬로그램에 300밀리그램" 은 300 mg/kg 이다.')
+        self.assertEqual(c.range_hint("BOD는 1리터에 38밀리그램", cx, ""), "")
+        self.assertEqual(c.split_hint("2027. 1. 1.부터 2027. 12. 31.까지 20%, 2028. 1. 1.부터 30%", datetime.date(2026, 12, 26)), "")
+        self.assertEqual(c.rent_hint("상가 환산보증금 9억 5천만원, 월세 300만원", "상가건물 차임액에 1분의 100"), "")
+        self.assertEqual(c.rent_hint("상가 보증금 1억원, 연 차임 1,200만원", "상가건물 차임액에 1분의 100"), "")
+        self.assertEqual(main._calc_claims("【결론】\n2026년 11월 21일(금)까지입니다.", "", "", "2026.11.21(금)까지 내라고 합니다"), [])      # 질문에 그렇게 적혀 있던 날짜
         self.assertEqual(c.weekday_errors("늦어도 **2026년 11월 21일(금)**, 2026. 11. 19.(목), 2026-11-02(월)"), [("2026년 11월 21일(금)", "토")])
         self.assertTrue(c.range_errors('- **200리터** → "1킬로리터 이상 20킬로리터 미만" 구간 → 과태료'))
         self.assertTrue(c.range_errors("1일 처리용량 30㎥ → 50㎥ 이상 구간(별표 3)"))

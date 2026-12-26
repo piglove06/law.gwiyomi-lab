@@ -256,3 +256,46 @@ def hint(question: str, rules: str, today: D = None) -> str:
         return ""
     return ("\n\n[서버가 미리 계산한 날짜·일수 — 조문이 정한 셈 방법(첫날 산입 여부, 토요일·공휴일 산입 여부)에 맞는 값을 골라 그대로 쓴다. "
             "쓸 기간이 아래에 있으면 직접 다시 세지 않고, 없으면 조문대로 센다. 이 사안에 쓰지 않는 기간은 무시한다]\n" + "\n".join(lines))
+
+
+_ROW = re.compile(r"^- (20\d\d)\. (\d{1,2})\. (\d{1,2})\.\(.\)부터 (\d+)일:")
+
+
+def petition(text: str, context: str) -> str:
+    """
+    민원 처리기간이면 네 가지 셈 가운데 「민원 처리에 관한 법률」 제19조의 것을 콕 집어 줌(6일 이상: 첫날을 넣고 토요일·공휴일을 뺌).
+    네 값을 늘어놓기만 했더니 고르지 않고 직접 세다 틀림(11. 19. 인데 11. 21., 11. 24.).
+    """
+    c = re.sub(r"\s+", "", str(context or ""))
+    if not text or "민원의처리기간을6일이상" not in c or "첫날을산입하되" not in c:
+        return text
+    out = []
+    for ln in text.split("\n"):
+        m = _ROW.match(ln)
+        g = re.search(r"토요일·공휴일을 빼고 첫날을 넣어 세면 (20\d\d\. \d{1,2}\. \d{1,2}\.\(.\))", ln)
+        if m and g and int(m[4]) >= 6:
+            ln = f"- {m[1]}. {m[2]}. {m[3]}. 접수, 처리기간 {m[4]}일: 「민원 처리에 관한 법률」 제19조제2항(6일 이상이면 첫날을 넣고 토요일·공휴일을 뺌)으로 세면 **{g[1]}** ← 민원 처리기간이면 이 날짜를 쓴다." + (ln[ln.index(" ←"):] if " ←" in ln else "")
+        out.append(ln)
+    return "\n".join(out)
+
+
+def off_hint(concl: str, rows: str, user: str):
+    """결론의 기한이, 답이 쓴 기간("14일")으로 미리 센 어느 날짜와도 다르면 (적힌 날짜, 계산한 줄). 애매하면 None."""
+    c = re.sub(r"\*\*|__", "", str(concl or ""))
+    used = set(re.findall(r"(\d+)\s*일(?!\s*\()", re.sub(r"\d+\s*월\s*\d+\s*일", " ", c)))
+    ymd = lambda t: {(int(a), int(b), int(d)) for a, b, d in re.findall(r"(20\d\d)\s*(?:년|[-.])\s*(\d{1,2})\s*(?:월|[-.])\s*(\d{1,2})", t)}
+    ds = ymd(c) - ymd(str(user or ""))
+    for ln in str(rows or "").split("\n"):
+        m = _ROW.match(ln) or re.match(r"^- (20\d\d)\. (\d{1,2})\. (\d{1,2})\. 접수, 처리기간 (\d+)일:", ln)
+        if not m or m[4] not in used or len(used) != 1 or len(ds) != 1:
+            continue
+        d, start, ok = next(iter(ds)), (int(m[1]), int(m[2]), int(m[3])), ymd(ln)
+        if start not in ymd(str(user or "") + c) and not re.search(rf"{start[1]}\s*월\s*{start[2]}\s*일", str(user or "")):
+            continue
+        try:
+            gap = (D(*d) - D(*start)).days
+        except ValueError:
+            continue
+        if d not in ok and 0 < gap <= int(m[4]) * 2 + 6:
+            return f"{d[0]}. {d[1]}. {d[2]}.", ln.lstrip("- ")
+    return None

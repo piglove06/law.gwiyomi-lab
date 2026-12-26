@@ -1312,7 +1312,7 @@ def case_search(target: str, query: str, display: int = 50) -> list[dict]:
         title = _case_text(title)
         # 실측: 부처 해석 목록 중 안건명 칸에 회답 본문 조각이 들어간 레코드가 있습니다 → 버림
         # "2년간 영업실적 …", "5인 미만 사업장 …" 처럼 숫자로 시작하는 제목은 살림(예전에는 통째로 버려 정답 해석을 놓침)
-        if not cid or not title or len(title) > 150 or re.match(r"^(?:\d{1,2}\s*[).\]]|[\)\]’'\-·.,])", title):
+        if not cid or not title or len(title) > 150 or re.match(r"^(?:\d{1,2}\s*(?:[)\]]|\.(?!\d))|[\)\]\-·.,]|’(?!\d)|'(?![^']{1,40}'))", title):
             continue
         out.append({"target": target, "id": cid, "title": title, "date": date, "org": org,
                     "kind": r.get("사건종류명", "")})

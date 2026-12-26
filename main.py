@@ -1766,7 +1766,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.88"
+VERSION = "1.89"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -2569,15 +2569,21 @@ def _calc_claims(a: str, context: str, hint: str, user: str = "") -> list:
     out = []
     for ex, got, want in calcheck.arith_errors(a)[:2]:
         out.append({"kind": "계산", "quote": f"{ex} = {got}", "warn": f"계산이 틀렸습니다: {ex} 은(는) {got} 이(가) 아니라 {want} 입니다.",
-                    "fix": f"\"{ex} = {got}\" 는 틀린 계산이다. 바른 값은 {want} 이다. 이 값을 쓴 【결론】·【계산】·【설명】의 금액과 비교를 모두 고친다"})
+                    "fix": f"\"{ex} = {got}\" 는 셈이 맞지 않는다(적힌 수로는 {want}). 식에 넣은 기준값·횟수가 이 사안의 구간·지역·비고에 맞는 것인지 표에서 먼저 다시 확인하고, 맞으면 결과를 고친다. 그 값을 쓴 【결론】·【계산】·【설명】의 금액과 비교를 모두 고친다"})
     rows = [x for x in str(hint or "").split("\n") if x.startswith("- ") and re.search(r"\d{4}\. \d{1,2}\. \d{1,2}\.", x)]
     concl = (_CONCL_BLOCK_RE.search(a) or [""])[0]
     used = set(re.findall(r"(\d+)\s*(?:영업)?일", re.sub(r"\d+\s*월\s*\d+\s*일", " ", concl)))
     rows = [x for x in rows if (n := re.search(r"부터 (\d+)일", x)) and n[1] in used] or rows      # 답이 쓴 기간의 줄만
-    said = re.sub(r"\s+", "", user)
-    for wrote, wd in [x for x in calcheck.weekday_errors(a) if re.sub(r"\s+", "", x[0]) not in said][:1]:      # 질문에 그렇게 적혀 있던 것은 뺌
+    ymd = lambda x: (*map(int, re.findall(r"\d+", x)[:3]), re.sub(r"요일|[^가-힣]", "", x.split("(")[-1]))
+    said = {ymd(x[0]) for x in calcheck.weekday_errors(user)}      # "2026.11.21(금)" 과 "2026년 11월 21일(금)" 은 같은 날
+    for wrote, wd in [x for x in calcheck.weekday_errors(a) if ymd(x[0]) not in said][:1]:      # 질문에 그렇게 적혀 있던 것은 뺌
         out.append({"kind": "날짜", "quote": wrote, "warn": f"날짜와 요일이 맞지 않습니다: {wrote} 은(는) {wd}요일입니다.",
                     "fix": f"\"{wrote}\" 는 요일이 틀렸다({wd}요일). 날을 잘못 세었으니 다시 센다. " + ("서버가 계산한 아래 값에서 조문이 정한 셈 방법에 맞는 날짜를 그대로 쓴다: " + " / ".join(rows[:3])[:1200] if rows else "한 날씩 요일을 붙여 센다")})
+    if not any(p["kind"] == "날짜" for p in out):
+        bad = datecalc.off_hint(concl, "\n".join(rows), user)
+        if bad:
+            out.append({"kind": "날짜", "quote": bad[0], "warn": f"서버가 센 날짜와 다릅니다: {bad[0]}.",
+                        "fix": f"기한 {bad[0]} 은 어느 셈 방법으로도 나오지 않는다. 직접 다시 세지 말고, 서버가 계산한 아래 값에서 조문이 정한 셈 방법에 맞는 날짜를 그대로 쓴다: {bad[1]}"})
     for sent, val, rng in calcheck.range_errors(a)[:1]:
         near = calcheck.right_rows(val, rng, context)
         out.append({"kind": "구간", "quote": sent, "warn": f"{val} 은(는) \"{rng}\" 에 들지 않습니다.",
@@ -3909,11 +3915,14 @@ _CASE_SKIP = _CASE_WIDE | {"기존", "다른", "같은", "사람", "매년", "�
                            "우리", "회사", "업체", "사정", "예정", "적용", "사용", "운영", "현장", "규모", "단계", "가능", "필요", "질문", "문의", "내용", "부분", "정도", "이후", "이전", "이미"}
 
 
+_CASE_NOUN = {"해고", "예고", "경고", "창고", "광고", "재고", "토지", "농지", "부지", "대지", "산지", "초지", "임야", "도면", "계약서", "신고서", "신청서", "가게"}      # 어미처럼 끝나는 명사
+
+
 def _case_words(question: str) -> list:
     """부처 해석 제목을 찾을 질문 낱말. 부처 해석은 제목이 일상말이라("임차 생활폐기물 …", "연차미사용수당 …") 법령 용어만으로는 못 찾습니다."""
     out = []
     for w in _bp_keywords(question):
-        if not re.fullmatch(r"[가-힣]{2,15}", w) or w in _CASE_SKIP or w in out or (len(w) <= 3 and re.search(r"[고게는은서려쳐면지며던야을를]$", w)) or re.search(r"(?:나요|누가|까요|세요|됐는|상)$", w):
+        if not re.fullmatch(r"[가-힣]{2,15}", w) or w in _CASE_SKIP or w in out or (len(w) <= 3 and w not in _CASE_NOUN and re.search(r"[고게는은서려쳐면지며던야을를]$", w)) or re.search(r"(?:나요|누가|까요|세요|됐는|(?<![보배])상)$", w):
             continue
         out.append(w)
     return sorted(out, key=lambda w: -len(w))[:8]         # 긴 낱말("영업신고"·"미사용수당")부터. 짧은 말은 목록이 100건에서 잘려 딱 맞는 제목이 빠짐
@@ -4030,13 +4039,17 @@ def _head_tail(t: str, head: int, tail: int) -> str:
     return t if len(t) <= head + tail + 20 else t[:head].rstrip() + " … " + t[-tail:].lstrip()
 
 
-_LETTER_RE = re.compile(r"[○ㅇ\-\s]*안녕하십니까[^.?]{0,30}[.?][^.]{0,60}감사드립니다\.?|[○ㅇ\-\s]*귀하께서[^.]{0,80}(?:질의|문의|신청)하신[^.]{0,80}(?:안내|답변|회신)[^.]{0,20}(?:드립니다|드리겠습니다)\.?"
-                        r"|[○ㅇ\-\s]*만족스러운 답변이.{0,300}?(?:감사합니다\.?|\Z)|\[?본 회신내용은 해당 질의에만.*\Z|[○ㅇ\-\s]*(?:기타|추가로?)[^.]{0,40}(?:궁금|문의)[^.]{0,120}(?:바랍니다|드리겠습니다)\.?", re.S)
+_LETTER_RE = re.compile(r"(?<![○ㅇ\-\s])[○ㅇ\-\s]*안녕하십니까[^.?]{0,30}[.?][^.]{0,60}감사드립니다\.?|(?<![○ㅇ\-\s])[○ㅇ\-\s]*귀하께서[^.]{0,80}(?:질의|문의|신청)하신[^.]{0,80}(?:안내|답변|회신)[^.]{0,20}(?:드립니다|드리겠습니다)\.?"
+                        r"|(?<![○ㅇ\-\s])[○ㅇ\-\s]*만족스러운 답변이.{0,300}?(?:감사합니다\.?|\Z)|\[?본 회신내용은 해당 질의에만.*\Z|(?<![○ㅇ\-\s])[○ㅇ\-\s]*(?:기타|추가로?)[^.]{0,40}(?:궁금|문의)[^.]{0,120}(?:바랍니다|드리겠습니다)\.?", re.S)
+
+
+# 인사말 틀에 걸렸어도 이 말이 있으면 결론이 든 문장("귀하께서 문의하신 ○○은 신고대상이 아님을 안내드립니다", "기타수질오염원 … 신고하시기 바랍니다")
+_SUBST_RE = re.compile(r"않|아니|아님|없[음습다]|불가|가능[합함하]|여야|해야|해당(?:하|되|됨|함)|대상(?:이|에|임|으)|(?:신고|신청|제출|허가|승인|등록|이행|처리|설치|납부)하(?:시기|여\s*주시기|셔야)")
 
 
 def _case_answer(a: str) -> str:
     """부처 회신에서 인사말·맺음말을 빼고, 길면 앞(전제)과 뒤(결론)를 남김. 앞 800자만 두면 결론이 잘림(해석16: "공개채용이라 재계약 기대가 낮고 …" 가 뒤에 있었음)."""
-    t = re.sub(r"\s{2,}", " ", _LETTER_RE.sub(" ", str(a or ""))).strip()
+    t = re.sub(r"\s{2,}", " ", _LETTER_RE.sub(lambda m: m[0] if "본 회신내용은" not in m[0] and _SUBST_RE.search(m[0]) else " ", str(a or ""))).strip()
     return _head_tail(t or str(a or "").strip(), 300, 700)
 
 
@@ -6471,7 +6484,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                           "\"(참고: 기관 해석 날짜)\" 로 밝힌다. 조문을 달리 읽어 반대로 답하거나 \"조문에서 확인할 수 없다\" 고 쓰지 않는다.\n"
                           "② 그 문구가 지금 [조문 원문]에서 바뀌었으면(대상·요건·'…내에서' 같은 제한) 현행 조문 문언대로 결론 내고 "
                           "\"(참고: ○○ 해석은 개정 전 조문 기준)\" 이라고 밝힌다.\n"
-                          + ("③ 두 회답의 결론이 다르면 **법제처 법령해석**의 결론을 따른다.\n" if len({c["kind"] for c in _ci[:2]}) > 1 else "")
+                          + ("③ 두 회답의 결론이 다르면 **법제처 법령해석**의 결론을 따른다.\n" if len(_kinds := {c["kind"] for c in _ci[:2]}) > 1 and "법제처 법령해석" in _kinds else "")
                           + "④ 질문과 사실관계가 다르면 쓰지 않는다]\n"
                           + "\n".join(f"{k + 1}) [{c['kind']}] {c['title'][:160]} ({c.get('org', '')} {c.get('date', '')})\n"
                                       f"   질의: {_head_tail(c['q'], 0, 260)}\n   회답: {_head_tail(c['a'], 160, 440)}" + (f"\n{_sn}" if (_sn := _stale_case_note(c, found) or _moved_case_note(c, found) or _undated_note(c)) else "")
@@ -6528,15 +6541,19 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
     if DATE_HINT and not flags.has("date_hint_off"):
         try:
             _dh = datecalc.hint(f"{req.question} {answered or ''}", _date_rules(context, _kl, _row_kw(req.question, _q_terms(steps))))
+            _dh = datecalc.petition(_dh, context)
         except Exception as e:                            # noqa: BLE001
             applog.warn(f"날짜 미리 계산 실패 — 건너뜁니다: {type(e).__name__}: {e}")
         try:
-            _ph = "\n".join(x for x in (calcheck.rent_hint(req.question, context), calcheck.split_hint(context)) if x)
+            _ph = "\n".join(x for x in (calcheck.unit_hint(req.question), calcheck.rent_hint(req.question, context), calcheck.split_hint(context)) if x)
+            _rh = calcheck.range_hint(f"{req.question} {answered or ''}", context, _kl)
         except Exception as e:                            # noqa: BLE001
             applog.warn(f"값 미리 계산 실패 — 건너뜁니다: {type(e).__name__}: {e}")
-            _ph = ""
+            _ph = _rh = ""
         if _ph:
             _dh += "\n\n[서버가 미리 계산한 값 — 다시 계산하지 말고 그대로 쓴다]\n" + _ph
+        if _rh:
+            _dh += "\n\n[질문의 수치가 드는 구간 — 서버가 별표의 구간과 맞춰 본 것. 그 별표로 판단할 때 이 구간의 줄·칸을 읽는다. 비고·단서가 다른 구간의 기준을 쓰라고 하면 비고·단서를 따른다]\n" + _rh
         if _dh:
             q_for_answer += _dh
             steps.append({"name": "날짜·일수 미리 계산", "detail": _dh.split("]\n", 1)[-1].replace("\n", " / ")[:300]})
