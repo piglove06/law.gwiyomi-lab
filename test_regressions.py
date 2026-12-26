@@ -1993,6 +1993,54 @@ class V177(unittest.TestCase):
         self.assertNotIn("재활용시설", got["ctx"])         # 정의 조문이 끌어오는 것은 질문 낱말이 든 2개까지
 
 
+class V182(unittest.TestCase):
+    def _fix(self, edits, ans, ctx="1명 이상 50명 미만이면 40만원의 과태료를 부과한다. 설치 전에 신고하여야 한다."):
+        import unittest.mock as um
+        obj = {"claims": [{"claim": "a", "quote": "b", "verdict": "일치"}], "edits": edits}
+        with um.patch.object(ai_client, "call_json", lambda *a, **k: (obj, "")):
+            return ai_client.review_fix("과태료는 얼마인가요?", ans, ctx)
+
+    ANS = "【결론】\n과태료는 **80만원**입니다.\n\n【근거】\n- 「하수도법 시행령」 [별표 8] | 정화조 관리기준 위반\n- 「하수도법」 제80조 | 과태료 80만원 부과 대상\n\n【설명】\n1. 신고는 설치 전에 합니다."
+
+    def test_review_and_fix_in_one_call(self):
+        e = [{"find": "과태료는 **80만원**입니다.", "replace": "과태료는 **40만원**입니다."}, {"find": "- 「하수도법」 제80조 | 과태료 80만원 부과 대상", "replace": "- 「하수도법」 제80조 | 과태료 40만원 부과 대상"}]
+        probs, new = self._fix(e, self.ANS)
+        self.assertEqual(len(probs), 2)
+        self.assertNotIn("80만원", new)
+        self.assertEqual(self._fix([], self.ANS), ([], None))
+        self.assertTrue(ai_client.REVIEW_STATS["ok"])
+
+    def test_unusable_edits_dropped(self):
+        for r in ("과태료는 **70만원**입니다.", "과태료는 40만원… 아님, 80만원입니다.", "과태료는 received day 기준 40만원입니다."):
+            self.assertEqual(self._fix([{"find": "과태료는 **80만원**입니다.", "replace": r}], self.ANS), ([], None), r)
+
+    def test_edit_at_line_start(self):
+        """앞줄이 한글로 끝나면 그 다음 줄 전체를 '낱말 중간' 으로 봐서 못 고치던 것."""
+        t = "- 앞줄은 명사로 끝남\n- 「하수도법」 제80조 | 80만원 부과 대상\n뒷줄"
+        self.assertEqual(ai_client.apply_edits(t, [{"find": "「하수도법」 제80조 | 80만원 부과 대상", "replace": "「하수도법」 제80조 | 40만원 부과 대상"}])[1:], (1, 0))
+        self.assertEqual(ai_client.apply_edits("앞줄 의무\n80만원 부과 대상입니다.", [{"find": "80만원 부과 대상입니다.", "replace": "40만원 부과 대상입니다."}])[1:], (1, 0))
+
+    def test_public_land(self):
+        yes = lambda t: bool(main._PUBLIC_LAND_RE.search(t))
+        self.assertTrue(all(map(yes, ("시유지를 허가 없이 썼습니다", "군유지에 창고를", "구유재산 임대"))))
+        self.assertFalse(any(map(yes, ("온도유지 기준", "시설 유지 의무", "공유지분 매각", "국유지 점유"))))
+
+    def test_clock_arithmetic(self):
+        ans = "【결론】\n수요일 {0}까지 처리해야 합니다.\n\n【계산】\n- 수요일: 오전 9시 + 5시간 = **{0}**"
+        kinds = lambda t: [x["kind"] for x in main.verify_claims("언제까지 처리하나요?", "", ans.format(t), [], "", [])]
+        self.assertEqual(kinds("오전 11시"), ["시각계산"])
+        self.assertEqual(kinds("오후 2시"), [])
+        self.assertEqual(kinds("오후 3시"), [])                    # 점심 1시간을 뺀 것
+
+    def test_override_line_shown_with_its_sibling(self):
+        ctx = ("[여권법 시행령] 제6조(여권의 유효기간)\n② 다음 각 호의 사람에게는 그 기간으로 한다.\n" + "\n".join(f"{i}. 기타 사유 {i}에 해당하는 사람: 5년" for i in range(1, 30))
+               + "\n30. 여권을 분실한 사람\n가. 재발급 신청일 전 5년 이내에 여권 분실 횟수가 2회인 사람: 5년\n나. 재발급 신청일 전 5년 이내에 여권 분실 횟수가 3회 이상인 사람: 2년\n"
+               "다. 가목에도 불구하고 재발급 신청일 전 1년 이내에 여권 분실 횟수가 2회인 사람: 2년")
+        got = main._key_lines(ctx, "여권을 잃어버려 새로 받았는데 또 분실했습니다. 재발급을 신청하면 유효기간은 몇 년인가요?")
+        self.assertIn("다. 가목에도 불구하고", got)
+        self.assertIn("'…에도 불구하고' 로 시작하는 줄은", got)
+
+
 class V181(unittest.TestCase):
     """v1.81 — 긴 별표에서 정답 줄이 빠지던 것."""
     def test_item_letters_after_ha(self):
@@ -2032,6 +2080,7 @@ class V181(unittest.TestCase):
         self.assertIn("과태료", kw)
         self.assertIn("6000제곱미터", [k for k in kw if k.startswith("6000")] or [""])
         self.assertFalse([k for k in kw if k.endswith("니다")])
+        self.assertEqual(main._bp_keywords("도장시설은 허가 대상인가요 신고 대상인가요?"), ["도장시설", "허가", "대상", "신고"])
 
     def test_term_hints_are_weaker(self):
         kw = main._term_keywords(["미성년자", "영업정지"], ["미성년자에게 주류 판매 금지", "영업정지"])

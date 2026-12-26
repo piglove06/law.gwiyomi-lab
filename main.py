@@ -587,10 +587,9 @@ def _bp_keywords(text: str) -> list:
     """긴 별표에서 질문과 관련된 줄을 고를 때 쓸 낱말(조사·어미를 뗀 2글자 이상)."""
     out = []
     for w in re.findall(r"[가-힣A-Za-z0-9]{2,}", re.sub(r"(?<=\d),(?=\d{3})", "", str(text or ""))):
+        m = re.match(r"(.{2,}?)(?:인가요|인지요?|입니까|입니다|인데요?|이라고)$", w)       # "대상인가요" → 대상
+        w = m.group(1) if m else w
         if re.search(r"[가-힣](?:니다|는데|은데|인데|했다가?|[았었였했]다가?|려고|면서|지만|라서|해서|되나|나요|까요|가요|어요|아요|세요)$", w):
-            q8 = re.match(_QTY, w)                         # "6000제곱미터인데" 는 수량만 남김
-            if q8 and q8[0] not in out:
-                out.append(q8[0])
             continue                                      # 서술어("받았습니다")는 줄을 고르는 데 도움이 안 되고 낱말 자리만 차지함
         m = re.match(r"(.+?)(으로|에서|에게|까지|부터|이나|이고|이며|입니까|합니까|하나요|인가요|"
                      r"은|는|이|가|을|를|에|의|로|와|과|도|만|야|요|고)$", w)
@@ -839,6 +838,10 @@ KEY_LINES_CHARS = 1300
 _UNIT_HEAD_RE = re.compile(r"^\[([^\]\n]{2,60})\]\s*(제\s*\d+\s*조(?:\s*의\s*\d+)?|\[(?:별표|별지|서식)[^\]]*\])")
 
 
+_PUBLIC_LAND_RE = re.compile(r"(?<![가-힣])[시도군구]유(?:지|재산)(?![가-힣]*(?:하|되|관리))")
+_OVERRIDE_RE = re.compile(r"^[│\s]*(?:\d{1,2}\s*[.)]|[가-후]\s*[.)]|[①-⑳])?\s*(?:제?\s*\d+\s*(?:항|호)|[가-하]목|위\s*표|제\d+호[가-하]목)[^.]{0,30}에도\s*불구하고")
+
+
 def _key_lines(context: str, text: str) -> str:
     """
     긴 조문 묶음에서 질문 낱말이 여럿 함께 나오는 줄을 상위 번호와 같이 뽑아 질문 뒤에 다시 적어 줄 글. 없으면 "".
@@ -883,8 +886,11 @@ def _key_lines(context: str, text: str) -> str:
     if not cand:
         return ""
     top, out, used, seen = max(c[0] for c in cand), [], 0, set()
-    for sc, ui, i, up in sorted(cand, key=lambda c: (-c[0], c[1], c[2])):
-        if sc < top * 0.65 or len(out) >= 5:
+    # "가목에도 불구하고 … 2년" 은 가목보다 앞서는 규정이라, 비슷한 줄이면 같이 보여 줌(여권 분실 2회: 5년이라고만 답함)
+    over = lambda c: bool(_OVERRIDE_RE.match(units[c[1]][1][c[2]]))
+    first = False
+    for sc, ui, i, up in sorted(cand, key=lambda c: (-c[0] * (1.3 if over(c) else 1.0), c[1], c[2])):
+        if sc * (1.3 if over((sc, ui, i)) else 1.0) < top * 0.65 or len(out) >= 5:
             break
         name, ls = units[ui]
         if (ui, i) in seen or (ui, ls[i][:60]) in seen:
@@ -893,10 +899,12 @@ def _key_lines(context: str, text: str) -> str:
         if used + len(one) > KEY_LINES_CHARS:
             continue
         out.append(one)
+        first = first or over((sc, ui, i))
         used += len(one)
         seen |= {(ui, j) for j in up} | {(ui, i), (ui, ls[i][:60])}
     return ("\n\n[질문 낱말이 함께 나오는 원문 줄 — 서버가 위 조문 원문에서 그대로 옮긴 것. 놓치지 않게 다시 적었을 뿐이며 전부가 답에 해당하는 것은 아니다. "
-            "이 사안에 적용되는지 하나씩 확인하고, 적용되면 답에 반영한다]\n" + "\n".join(out)) if out else ""
+            "이 사안에 적용되는지 하나씩 확인하고, 적용되면 답에 반영한다" + (". '…에도 불구하고' 로 시작하는 줄은 그 줄이 가리키는 항목보다 먼저 적용한다" if first else "")
+            + "]\n" + "\n".join(out)) if out else ""
 
 
 LEX_ADD = os.getenv("LEX_ADD", "1") != "0"
@@ -1279,7 +1287,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.81"
+VERSION = "1.82"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -1953,6 +1961,9 @@ def _penal_words(text: str) -> set:
     return {w for w in ws if len(w) >= 2 and not re.match(r"이행|명령|실시명령|조제|위반|이하|징역|벌금|벌칙|규정|경우|해당|아니|따른|따라|받|제|같은|다음|어느|하나|각|호|처한|개정|만원|천만|또는|거짓|부정|방법|그", w)}
 
 
+_CLOCK_RE = re.compile(r"(오전|오후)\s*(\d{1,2})시\s*(?:부터\s*)?\+\s*(\d{1,2})시간\s*(?:=|→)\s*(오전|오후)\s*(\d{1,2})시(?!간)")
+
+
 def verify_claims(question: str, answered: str, answer: str, laws: list, context: str = "", keys=()) -> list:
     """
     결론에서 자주 틀리는 것을 조문 원문과 코드로 맞춰 봅니다(LLM 검토가 여러 번 놓친 것들, 12-26 오답 분석). 반환: [{"kind","quote","fix","warn"}].
@@ -1964,6 +1975,7 @@ def verify_claims(question: str, answered: str, answer: str, laws: list, context
       ⑥ 일요일은 공휴일이 아니라고(또는 토요일이 공휴일이라고) 씀
       ⑦ 과태료만 있는 위반에 양벌규정의 벌금을 붙임
       ⑧ 과태료 답에 다른 의무를 어긴 때의 징역·벌금을 덧붙임(벌칙이 가리키는 조문을 받지도 않았음)
+      ⑨ 시각 계산 — "오전 9시 + 5시간 = 오전 11시"
     맞는 답을 다시 쓰게 만드는 쪽이 더 해롭습니다. 조금이라도 애매하면 아무 말도 하지 않습니다.
     """
     a = re.sub(r"\*\*|__", "", answer or "")
@@ -2079,6 +2091,18 @@ def verify_claims(question: str, answered: str, answer: str, laws: list, context
                 out.append({"kind": "양벌", "quote": "벌금", "warn": f"「{f['name']}」의 양벌규정은 제{lo}조부터 제{hi}조까지의 벌칙에만 적용되고 과태료에는 적용되지 않습니다.",
                             "fix": f"「{f['name']}」의 양벌규정은 제{lo}조부터 제{hi}조까지(징역·벌금)를 어긴 때에만 적용된다. 이 위반의 제재는 과태료이므로 【결론】과 【근거】에서 벌금·양벌규정을 뺀다"})
                 break
+
+    # ⑨ 시각 계산 — "오전 9시 + 5시간 = 오전 11시". 점심시간을 빼면 1시간 늦어지는 것까지 맞는 것으로 봄
+    for m8 in _CLOCK_RE.finditer(a):
+        h = lambda ap, x: int(x) % 12 + (12 if ap == "오후" else 0)
+        t0, dur, t1 = h(m8[1], m8[2]), int(m8[3]), h(m8[4], m8[5])
+        good8 = {t0 + dur} | ({t0 + dur + 1} if t0 < 13 < t0 + dur + 1 else set())
+        if dur <= 12 and t1 not in good8:
+            say = lambda x: f"{'오전' if x < 12 else '오후'} {(x - 1) % 12 + 1}시"
+            out.append({"kind": "시각계산", "quote": m8[0], "warn": f"시각 계산이 맞지 않습니다: {m8[0]}",
+                        "fix": f"{say(t0)} 에서 {dur}시간 뒤는 {say(t0 + dur)} 이다" + (f"(낮 12~1시를 빼고 세면 {say(t0 + dur + 1)})" if len(good8) > 1 else "")
+                               + ". 근무시간이 끊기는 때를 구간별로 나눠 다시 세고 【결론】의 시각을 고친다"})
+            break
 
     # ⑧ 과태료 답에 다른 의무의 벌칙을 덧붙임 — 벌칙 조문이 가리키는 의무 조문을 받지도 않았고 질문·답에도 따로 안 나옴
     ks0 = {nz(k) for k in keys or ()}
@@ -3978,6 +4002,8 @@ def _ask_sync(req: AskRequest, progress: list):
 
     _ai_first = None
     ai_q = _ai_query(req.question, req.prev_question)
+    if _PUBLIC_LAND_RE.search(req.question) and "공유재산" not in ai_q:
+        ai_q = _PUBLIC_LAND_RE.sub(lambda m: m[0] + "(공유재산)", ai_q, count=1)
     if req.target in ("auto", "law"):
         # ★ v1.62 — 지능형 검색 첫 시도는 질문 원문만 쓰므로 검색어 변환(LLM)을 기다릴 필요가 없습니다. 미리 보내 둡니다.
         from concurrent.futures import ThreadPoolExecutor
@@ -3993,6 +4019,9 @@ def _ask_sync(req: AskRequest, progress: list):
 
     names = terms.get("법령명", [])
     words = terms.get("용어", [])
+    if _PUBLIC_LAND_RE.search(req.question):              # "시유지" 는 국유재산이 아니라 공유재산(용어 변환이 국유재산법을 고름)
+        names = terms["법령명"] = ["공유재산 및 물품 관리법"] + [n for n in names if "공유재산" not in n]
+        words = terms["용어"] = ["공유재산"] + [w for w in words if w != "공유재산"]
 
     ai_hits, ai_laws, ai_score = [], [], {}
     _main_keys: set = set()      # ★ v1.66 — 주 법령군(선별 목록이 넘칠 때 끝까지 남길 법령, `_main` 표시로 전달)
@@ -5645,8 +5674,12 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             # 검토(10~30초)에서 바뀌는 답은 6건 중 1건꼴이라, 기다리는 동안 초안을 '검토 중' 표시와 함께 먼저 보여줍니다.
             steps.append({"name": "초안 표시", "detail": "답을 다 썼습니다. 조문 원문과 대조하는 중 — 바뀔 수 있습니다", "draft": text})
         try:
+            _fixed = None                                 # 검토하면서 바로 고친 답
             try:
-                probs = ai_client.review_answer(q_for_answer, text, context)
+                if ai_client.REVIEW_MERGED and ai_client.json_enabled():
+                    probs, _fixed = ai_client.review_fix(q_for_answer, text, context)
+                else:
+                    probs = ai_client.review_answer(q_for_answer, text, context)
             except Exception as e:                        # noqa: BLE001
                 if not _cv:
                     raise
@@ -5681,7 +5714,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                 steps.append({"name": "다시 쓰는 중", "detail": " / ".join(f"[{p['kind']}] {p['fix'][:60]}" for p in probs[:3])})
                 # 판정을 다시 따져야 하는 것(코드 검사·결론 모순·잘림)은 전체를 다시 쓰고, 나머지는 틀린 문장만 고침
                 _only = EDIT_FIX and not _cv and all(p.get("kind") in ("원문불일치", "원문없음", "전제위반") for p in probs)
-                text2 = ai_client.answer_edits(q_for_answer, text, context, probs) if _only else None
+                text2 = (_fixed if ai_client.REVIEW_MERGED and _fixed else ai_client.answer_edits(q_for_answer, text, context, probs)) if _only else None
                 _edited, _t0 = text2 is not None, text
                 if not _edited:
                     text2 = ai_client.answer_revised(q_for_answer, context, probs)

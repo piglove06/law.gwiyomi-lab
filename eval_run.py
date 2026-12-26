@@ -624,6 +624,19 @@ def run_lab(path: str) -> int:
                 r["error"] = f"{type(e).__name__}: {e}"
             _lab_keep(out, out_path, r, t0, i, len(items))
             continue
+        if it.get("raw"):                         # 읽은 상태 재사용 실험: 글을 그대로 /completion 에 보내고 다시 읽은 토큰 수를 봄
+            try:
+                rb = {"prompt": prompt, "n_predict": int(it.get("max_tokens", 50)), "temperature": 0, "cache_prompt": True, "id_slot": int(it.get("slot", -1))}
+                req = urllib.request.Request(root + "/completion", data=json.dumps(rb).encode("utf-8"), headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=600) as resp:
+                    d = json.load(resp)
+                tm = d.get("timings") or {}
+                r.update(text=(d.get("content") or "")[:300], read=tm.get("prompt_n"), cached=tm.get("cache_n"), read_tps=tm.get("prompt_per_second"),
+                         gen_tps=tm.get("predicted_per_second"), n_out=tm.get("predicted_n"), **_mem_now())
+            except Exception as e:                # noqa: BLE001
+                r["error"] = f"{type(e).__name__}: {e}"
+            _lab_keep(out, out_path, r, t0, i, len(items))
+            continue
         try:
             req = urllib.request.Request(root + "/v1/chat/completions", data=json.dumps(body).encode("utf-8"),
                                          headers={"Content-Type": "application/json"})

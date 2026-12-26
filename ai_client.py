@@ -1596,7 +1596,7 @@ def apply_edits(text: str, edits: list) -> tuple:
         seen.add(key)
         at = [n for n, ch in enumerate(text) if not re.match(r"[\s*_]", ch)]
         spans = [(at[m.start()], at[m.end() - 1] + 1) for m in re.finditer(re.escape(key), "".join(text[n] for n in at))]
-        whole = [(i, j) for i, j in spans if "\n" not in text[i:j] and not re.search(r"[가-힣A-Za-z0-9」)]$", re.sub(r"[*_]+$", "", text[:i]))]
+        whole = [(i, j) for i, j in spans if "\n" not in text[i:j] and not re.search(r"[가-힣A-Za-z0-9」)]\Z", re.sub(r"[*_]+\Z", "", text[:i]))]
         if not whole or "\n" in r or (len(spans) > 1 and not re.search(r"[.다요음함]$", f)):
             miss += 1
             continue
@@ -1640,6 +1640,80 @@ def answer_edits(question: str, answer_text: str, context: str, problems: list):
     if (miss and (not done or concl(text) != concl(answer_text))) or (concl(answer_text) and len(concl(text)) < 10):
         return None
     return _tidy_answer(text) if done else answer_text
+
+
+# 검토와 고치기를 한 번에(v1.82). 지적만 받고 다시 불러 고치던 것보다 빠르고, 맞는 답을 덜 건드림
+REVIEW_MERGED = os.getenv("REVIEW_MERGED", "1") != "0"
+REVIEW_FIX_PROMPT = """너는 법령 답변 검토자다. [답변]의 【결론】·【계산】이 [조문 원문]과 맞는지 확인하고, 틀린 문장만 고친다.
+
+1. claims — 판정을 정하는 핵심 주장을 최대 5개 뽑는다(기준 수치, 기한, 대상·요건, 보정값, 예외·단서). claim 은 40자 안.
+   quote 에는 그 주장을 확인하거나 반박하는 원문 문구를 **40자 안으로 그대로** 복사하고(원문에 없으면 빈칸), verdict 를 정한다: 일치 / 불일치 / 원문없음. 확실하지 않으면 일치로 본다.
+2. edits — 원문과 어긋나는 문장마다 find 에 [답변]의 그 문장(한 줄 안)을 **글자 그대로** 복사하고, replace 에 원문대로 고친 문장을 쓴다. 지워야 하는 문장이면 replace 는 빈칸.
+   고치는 것: 수치·기한·대상·요건이 원문과 다름, 단서("다만 …")·괄호 예외·비고 보정을 빠뜨리거나 거꾸로 적용함, 원문에 없는 의무나 벌칙을 있다고 함, [질문]·(확인된 조건)의 사실과 반대로 씀, 【결론】과 【계산】·【설명】의 판정이 다름.
+   고치지 않는 것: 말 바꿔 쓰기, 띄어쓰기, 더 자세히 쓰면 좋은 것, 원문 문구로 보여줄 수 없는 의심.
+   같은 잘못이 여러 곳에 있으면 모두 고친다. 【 】 머리표는 find 에 넣지 않는다. 고칠 것이 없으면 빈 목록으로 둔다.
+JSON 하나만 줄바꿈 없이 출력한다: {{"claims": [{{"claim": "...", "quote": "...", "verdict": "일치"}}], "edits": [{{"find": "...", "replace": "..."}}]}}
+
+[질문]
+{question}
+
+[답변]
+{answer}
+
+[조문 원문]
+{context}
+"""
+REVIEW_FIX_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "claims": {"type": "array", "minItems": 1, "maxItems": 5, "items": {
+            "type": "object",
+            "properties": {"claim": {"type": "string", "maxLength": 60}, "quote": {"type": "string", "maxLength": 70},
+                           "verdict": {"type": "string", "enum": ["일치", "불일치", "원문없음"]}},
+            "required": ["claim", "quote", "verdict"]}},
+        "edits": EDIT_SCHEMA["properties"]["edits"]},
+    "required": ["claims", "edits"],
+}
+
+
+def _usable_edits(edits: list, known: str) -> list:
+    """쓸 만한 고침만. 원문·질문·답 어디에도 없는 숫자나 영어 낱말("received day")을 새로 넣거나, 고치다 만 흔적("… 아님, 68 ≤ 70")이 있으면 버림."""
+    nums = lambda t: set(re.findall(r"\d+(?:\.\d+)?|[A-Za-z]{4,}", re.sub(r"(?<=\d),(?=\d{3})", "", t)))
+    have, out = nums(known), []
+    for e in edits or []:
+        f, r = str((e or {}).get("find") or ""), str((e or {}).get("replace") or "")
+        if nums(r) - nums(f) - have or re.search(r"아님,|아니,|…\s*아님|\.\.\.", r) and not re.search(r"아님,|\.\.\.", f):
+            _dbg(f"[review] 버린 고침: {f[:50]} → {r[:80]}")
+            continue
+        out.append(e)
+    return out
+
+
+def review_fix(question: str, answer_text: str, context: str) -> tuple:
+    """
+    검토하면서 틀린 문장을 바로 고칩니다. 반환 (지적 목록, 고친 답 또는 None). 지적은 실제로 고친 것만 담음 — 고칠 문장을 못 댄 의심은 버림.
+    실패하면 ([], None) 이고 REVIEW_STATS["ok"] 가 False.
+    """
+    REVIEW_STATS.update(ok=False, claims=0, dropped=0)
+    if ctx_first():
+        prompt = ctx_block(context) + _instr_only(REVIEW_FIX_PROMPT, "[조문 원문]\n{context}").format(question=question, answer=answer_text)
+    else:
+        prompt = REVIEW_FIX_PROMPT.format(question=question, answer=answer_text, context=context)
+    try:
+        obj, _raw = call_json(prompt, REVIEW_FIX_SCHEMA, temperature=0, max_tokens=1300, stage="review")
+    except AiError:
+        return [], None
+    if not isinstance(obj, dict) or not isinstance(obj.get("edits"), list):
+        return [], None
+    use = _usable_edits(obj["edits"], f"{context}\n{question}\n{answer_text}")
+    REVIEW_STATS.update(ok=True, claims=len(obj.get("claims") or []), dropped=len(obj["edits"]) - len(use))
+    text, done, miss = apply_edits(answer_text, use)
+    concl = lambda t: re.sub(r"\s+", "", (re.search(r"【결론】(.*?)(?=【|\Z)", t, re.S) or [""] * 2)[1])
+    if not done or (miss and concl(text) != concl(answer_text)) or (concl(answer_text) and len(concl(text)) < 10):
+        REVIEW_STATS["dropped"] += done
+        return [], None                                   # 결론만 바뀌고 본문은 못 고쳤거나 결론이 비면 받은 답을 그대로 씀
+    probs = [{"kind": "원문불일치", "quote": str(e.get("find"))[:160], "fix": str(e.get("replace") or "(지움)")[:160]} for e in use]
+    return probs[:4], _tidy_answer(text)
 
 
 CONCLUSION_FIX_PROMPT = """아래 [답변]에는 【결론】이 빠져 있다. [답변]의 【계산】·【설명】이 내린 판정 그대로 【결론】 블록만 쓴다.
