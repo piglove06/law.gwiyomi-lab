@@ -2516,6 +2516,16 @@ class V184(unittest.TestCase):
         for q in ("정화조 청소를 안 하면 과태료가 얼마인가요?", "취득세 납부기한을 넘기면 가산세는?", "재활용 의무를 어기면 과태료 얼마인가요?"):
             self.assertEqual(f(q), [], q)
 
+    def test_item_inside_the_range_cannot_be_excluded(self):
+        cx = "다만, 제1호부터 제4호까지, 제12호 및 제13호에 해당하는 경우에는 그 폐쇄를 명하여야 한다."
+        f = lambda s: main._item_claims(s, cx)
+        for s in ("제18조제1항제2호(3년 이상 미사육)는 단서가 열거하는 제1~4호·제12호·제13호에 해당하지 않으므로 재량입니다.",
+                  "제2호는 제1호부터 제4호까지, 제12호 및 제13호에 해당하지 않으므로 재량입니다."):
+            self.assertIn("명하여야 한다", f(s)[0]["fix"], s)
+        for s in ("제5호는 제1호부터 제4호까지에 해당하지 않습니다.", "제2호는 제1호부터 제4호까지에 포함되므로 폐쇄를 명하여야 합니다.",
+                  "법 제2조제3호 및 시행령 제2조 제1~9호 어디에도 해당하지 않습니다.", "제2호와 별표 1 제1호부터 제4호까지에 해당하지 않습니다."):
+            self.assertEqual(f(s), [], s)
+
     def test_first_word_matches_the_verdict(self):
         f = lambda q, a: main._fix_first_word(q, "【결론】\n" + a + "\n\n【근거】\n- x").split("\n")[1]
         self.assertEqual(f("지금 취소하고 돈을 돌려받을 수 있나요?", "아니요, 취소할 수 있습니다. 14일 이내입니다."), "네, 취소할 수 있습니다. 14일 이내입니다.")

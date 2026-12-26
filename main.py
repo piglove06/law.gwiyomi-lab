@@ -1782,7 +1782,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.92"
+VERSION = "1.93"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -2580,6 +2580,26 @@ def _bad_enum(answer: str, laws: list):
     return None
 
 
+_ITEM_RNG = re.compile(r"제?\s*(\d+)\s*호?\s*(?:부터|[~∼～])\s*제?\s*(\d+)\s*호(?:\s*까지)?")
+
+
+def _item_claims(a: str, context: str) -> list:
+    """ ⑯ "제2호는 … 제1호부터 제4호까지에 해당하지 않는다" — 번호가 그 범위 안에 있음. 다른 조·별표의 호를 말하는 문장은 보지 않음."""
+    for s in re.split(r"(?<=다\.)\s|\n", a):
+        for m in _ITEM_RNG.finditer(s):
+            head, tail = s[:m.start()], s[m.end():m.end() + 60]
+            n = list(re.finditer(r"제\s*(\d+)\s*호(?!의|\s*(?:부터|까지|[~∼～]))", head))
+            lo, hi = int(m[1]), int(m[2])
+            if not n or not lo <= int(n[-1][1]) <= hi or re.search(r"제\s*\d+\s*[조항]|별표|별지|시행령|시행규칙|」", head[n[-1].end():]) \
+                    or not re.match(r"(?:의\s*(?:어느\s*)?(?:사유|규정|경우|하나)\S{0,4})?(?:\s*[,·ㆍ및와과]?\s*제\s*\d+\s*호)*[^.]{0,14}?(?:해당하지|포함되지|들지|속하지)\s*않", tail):
+                continue
+            no, rng = n[-1][1], re.compile(rf"제\s*{lo}\s*호\s*부터\s*제\s*{hi}\s*호\s*까지")
+            src = next((re.sub(r"\s+", " ", x).strip() for x in re.split(r"(?<=다\.)\s|\n", context) if rng.search(x)), "")
+            return [{"kind": "호범위", "quote": s.strip()[:200], "warn": f"제{no}호는 제{lo}호부터 제{hi}호까지 안에 있습니다. 결론을 원문에서 확인해 주세요.",
+                     "fix": f"제{no}호는 \"제{lo}호부터 제{hi}호까지\" 안에 든다({lo} ≤ {no} ≤ {hi}). 해당하지 않는다는 말은 틀렸다. 그 범위에 적용되는 문장대로 【결론】의 판정부터 다시 쓴다" + (f": {src[:300]}" if src else "")}]
+    return []
+
+
 def _calc_claims(a: str, context: str, hint: str, user: str = "") -> list:
     """셈이 틀린 곳(calcheck). ⑬ 식의 값 ⑭ 날짜의 요일·미리 계산한 날짜와 다른 기한 ⑮ 수치가 들지 않는 구간."""
     out = []
@@ -2610,7 +2630,7 @@ def _calc_claims(a: str, context: str, hint: str, user: str = "") -> list:
         near = calcheck.right_rows(val, rng, context)
         out.append({"kind": "구간", "quote": sent, "warn": f"{val} 은(는) \"{rng}\" 에 들지 않습니다.",
                     "fix": f"{val} 은 \"{rng}\" 에 들지 않는다. 표에서 {val} 이 드는 줄을 다시 찾아 그 줄의 값으로 【결론】·【계산】·【설명】을 모두 고친다" + (f". 그 수치가 드는 줄: {' / '.join(near)[:500]}" if near else "")})
-    return out
+    return out + _item_claims(a, context)
 
 
 def verify_claims(question: str, answered: str, answer: str, laws: list, context: str = "", keys=(), hint: str = "") -> list:
@@ -2629,6 +2649,7 @@ def verify_claims(question: str, answered: str, answer: str, laws: list, context
       ⑫ 조문을 늘어놓은 항("제3조, 제10조 … 는 적용한다")에 없는 조문을 적용된다고 씀
       ⑪ 표의 옆 줄 값 — "30명 이상 50명 미만" 행의 1차 40만원을 30만원으로
       ⑬⑭⑮ 셈 — 곱셈 값, 날짜의 요일, 수치가 들지 않는 구간(_calc_claims)
+      ⑯ 호 범위 — "제2호는 제1호부터 제4호까지에 해당하지 않는다"(_item_claims)
     맞는 답을 다시 쓰게 만드는 쪽이 더 해롭습니다. 조금이라도 애매하면 아무 말도 하지 않습니다.
     """
     a = re.sub(r"\*\*|__", "", answer or "")
