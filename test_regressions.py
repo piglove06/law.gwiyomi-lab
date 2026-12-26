@@ -19,6 +19,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 os.chdir(HERE)
 sys.path.insert(0, HERE)
 
+import applog  # noqa: E402
+applog._append = lambda *a, **k: None      # 테스트가 만든 경고가 실제 로그(_runs)에 섞이지 않게
+
 import ai_client  # noqa: E402
 import answer_cache  # noqa: E402
 import eval_run  # noqa: E402

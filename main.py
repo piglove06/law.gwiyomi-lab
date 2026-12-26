@@ -4755,7 +4755,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             #   v1.66 첫 배포에서 묶음 표기를 늘 쓰게 했더니 11-20 평가 '누출검사 다음 기한' 에서 선별이 21개 → 5개로
             #   줄고 답이 틀려 되돌림 — 한도 안이면 줄마다 [법령명] 을 붙인 예전 표기가 더 잘 고름.
             groups, n_form, _form_ask = [], 0, bool(_FORM_ASK_RE.search(req.question))
-            _how = os.getenv("SELECT_LIST", "full").strip().lower()      # full = 줄마다 법령명 / group = 법령명은 묶음 머리에 / title = 묶음 + 제목만
+            _how = os.getenv("SELECT_LIST", "title").strip().lower()      # full = 줄마다 법령명 / group = 법령명은 묶음 머리에 / title = 묶음 + 제목만
             for i, (f, a_) in enumerate(flat):
                 if not _form_ask and _is_form_article(a_, f):
                     n_form += 1
