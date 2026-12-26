@@ -1727,7 +1727,9 @@ class V176(unittest.TestCase):
 
     def test_shrinks_only_needed_annexes(self):
         bodies = ["\n".join(f"{n}줄 {j} 가나다라마바사아자차카타파하" for j in range(120)) for n in "가나다라"]
-        ctx, steps = self._fit("기준이 무엇인가요", bodies, 10000)
+        import unittest.mock as um
+        with um.patch.object(main, "BP_CTX_LIMITS", [3500] * 5):
+            ctx, steps = self._fit("기준이 무엇인가요", bodies, 10000)
         st = next(s for s in steps if s["name"] == "별표 축약")
         self.assertIn("4개 중 1개", st["detail"])
         self.assertIn("가줄 80", ctx)                    # 앞(중요한) 별표는 그대로
@@ -2105,6 +2107,136 @@ class V182(unittest.TestCase):
         self.assertIn("'…에도 불구하고' 로 시작하는 줄은", got)
 
 
+class V187RulesFirst(unittest.TestCase):
+    """v1.87 — [늘 같은 지시문][조문][당부·질문] 순서: 지시문을 읽은 상태를 한 번만 만들어 질문마다 불러옴."""
+
+    def _on(self):
+        import tempfile
+        import flags
+        d = tempfile.mkdtemp()
+        open(os.path.join(d, "prompt_rules_first"), "w").close()
+        orig, flags.FLAG_DIR = flags.FLAG_DIR, d
+        self.addCleanup(lambda: setattr(flags, "FLAG_DIR", orig))
+
+    def test_same_head_for_ask_and_answer(self):
+        self._on()
+        a, c = ai_client.answer_prompt("질문QQ", "조문CC"), ai_client.clarify_prompt(ai_client._CLARIFY_RULES_JSON, "질문QQ", "(없음)", "조문CC")
+        head = ai_client.rules_head()
+        for p in (a, c, ai_client.review_prompt("질문QQ", "답AA", "조문CC")):
+            self.assertTrue(p.startswith(head + ai_client.CTX_HEAD))
+            self.assertEqual(p.count("조문CC"), 1)
+        self.assertNotRegex(head, r"\{(question|context|answer|catalog|answered|output_rules)\}|\x00")
+        self.assertIn("【결론】", head)
+        self.assertIn('"questions"', head)
+        self.assertLess(len(a) - len(ai_client.ctx_block("조문CC")), 400)
+        self.assertTrue(a.rstrip().endswith("질문QQ"))
+
+    def test_rules_state_is_read_once(self):
+        import unittest.mock as um
+        import kv_reuse
+        self._on()
+        log, disk = [], set()
+        tok = lambda t: [ord(ch) for ch in t]
+
+        def comp(parts, *a, **k):
+            log.append((a[2], len(parts)))
+            return "", [], 0
+
+        def load(n):
+            log.append(("load", n[:5]))
+            return n in disk
+        tpl = "<|im_start|>user\n"
+        with um.patch.object(kv_reuse, "_tokenize", tok), um.patch.object(kv_reuse, "complete", comp), um.patch.object(kv_reuse, "_load_slot", load), \
+                um.patch.object(kv_reuse, "_save_slot", disk.add), um.patch.dict(kv_reuse._RULES, clear=True), um.patch.dict(kv_reuse._CTX, clear=True), \
+                um.patch.object(kv_reuse, "SLOT_DIR", "/nonexistent"):
+            for ctx in ("조문 하나 " * 300, "조문 둘 " * 300):
+                for full in (tpl + ai_client.clarify_prompt(ai_client._CLARIFY_RULES_JSON, "질문", "(없음)", ctx), tpl + ai_client.answer_prompt("질문", ctx)):
+                    pre = kv_reuse.ctx_prefix(full)
+                    self.assertTrue(pre.endswith(ai_client.CTX_TAIL))
+                    parts = kv_reuse._ctx_parts(pre, full[len(pre):])
+                    self.assertEqual("".join(chr(x) for x in parts[:-1]) + parts[-1], full)
+        self.assertEqual([x[0] for x in log].count("rules_pfx"), 1)
+        self.assertEqual([x[0] for x in log].count("ctx_pfx"), 2)
+        self.assertEqual(log[0][0], "rules_pfx")
+
+    def test_old_order_is_untouched(self):
+        import kv_reuse
+        self.assertEqual(kv_reuse._rules_part("<|im_start|>user\n"), "")
+        self.assertTrue(ai_client.answer_prompt("q", "c").startswith(ai_client.CTX_HEAD))
+
+
+class V186(unittest.TestCase):
+    """v1.86 — 별표마다 다른 한도, 규모가 맞는 표 묶음, 법령 후보 넓히기."""
+
+    def test_first_annex_gets_more_room(self):
+        import unittest.mock as um
+        f = {"name": "가나법 시행규칙", "target": "eflaw", "level": "시행규칙", "articles": []}
+        body = lambda n: "\n".join(f"{n}줄 {j} 가나다라마바사아자차카타파하" for j in range(400))
+        arts = [{"조문번호": "", "조문가지번호": "", "조문제목": f"[별표 {i}] 표{i}", "조문여부": "조문", "구분": "별표", "조문내용": body(n)} for i, n in ((1, "가"), (2, "나"), (3, "다"), (9, "라"))]
+        jo = {"조문번호": "1", "조문가지번호": "", "조문제목": "기준", "조문여부": "조문", "구분": "조문", "조문내용": "제1조(기준) 별표 9와 같다."}
+        flat = [(f, a) for a in [jo] + arts]
+        got = {}
+
+        def _ans(q, ctx, **k):
+            got["ctx"] = ctx
+            raise ai_client.AiError("stop")
+        with um.patch.object(ai_client, "answer", _ans), um.patch.object(ai_client, "count_tokens", lambda t: len(t) // 2), um.patch.object(ai_client, "server_ctx", lambda: 32768), \
+                um.patch.object(ai_client, "answer_overhead_fixed", lambda: 100), um.patch.object(main, "RELATED_CASES", False):
+            main._ask_after_search(main.AskRequest(question="기준이 무엇인가요", skip_clarify=True), [], "", [f], flat, "", {}, None, [])
+        n = {k: got["ctx"].count(k + "줄 ") for k in "가나다라"}
+        self.assertTrue(n["가"] > n["나"] > n["다"] == n["라"] > 0, n)
+
+    def test_matching_size_block(self):
+        ls = ["2. 개별기준", "│위반행위│근거│과태료 금액│", "│││1차 위반│2차 위반│"]
+        for i, r in enumerate(("1㎥/일 이하", "1㎥/일 초과 5㎥/일 미만", "5㎥/일 이상 10㎥/일 미만", "10㎥/일 이상 20㎥/일 미만", "20㎥/일 이상 50㎥/일 미만", "50㎥/일 이상 100㎥/일 미만"), 1):
+            ls += [f"│{i}) 처리용량 {r}││││"] + [f"│{c}) 방류수의 농도가 방류수수질기준의 {x}││{i}{n}0│{i}{n}5│" for n, (c, x) in enumerate(zip("가나다라", ("1.5배 미만", "1.5배 이상 2.0배 미만", "2.0배 이상 3.0배 미만", "3.0배 이상")), 1)]
+        kw = main._row_kw("하루 처리용량 30톤짜리 오수처리시설 방류수 농도가 기준을 넘었습니다. 과태료는?")
+        self.assertIn("30㎥", kw)
+        got = main._fit_keep_notes("\n".join(ls), 700, kw)
+        self.assertTrue(all(f"5{n}0│" in got for n in range(1, 5)), got)
+        self.assertNotIn("30㎥", main._row_kw("화물차에 짐을 30톤 실었습니다"))
+
+    def test_calendar(self):
+        import datecalc as c
+        import datetime
+        d = datetime.date
+        self.assertTrue({d(2026, 5, 25), d(2026, 8, 17), d(2026, 10, 5), d(2026, 7, 17), d(2027, 2, 9), d(2027, 5, 3), d(2025, 10, 8), d(2025, 5, 6)} <= c.holidays(2025) | c.holidays(2026) | c.holidays(2027))
+        self.assertIn(d(2026, 5, 1), c.holidays(2026))              # 부칙: 2026. 5. 1. 시행(제2호 국경일만 5. 11.)
+        self.assertFalse({d(2025, 5, 1), d(2025, 7, 17), d(2026, 9, 28)} & (c.holidays(2025) | c.holidays(2026)))
+        self.assertEqual((c.add_workdays(d(2026, 11, 2), 14, True), c.add_workdays(d(2026, 11, 2), 14, False)), (d(2026, 11, 19), d(2026, 11, 20)))
+        self.assertEqual((c.add_months(d(2024, 9, 10), 36), c.add_months(d(2026, 1, 31), 1), c.add_months(d(2026, 12, 31), 2)), (d(2027, 9, 10), d(2026, 2, 28), d(2027, 2, 28)))
+        self.assertIsNone(c.add_workdays(d(2040, 1, 2), 3, True))
+
+    def test_date_hint(self):
+        import datecalc as c
+        import datetime
+        t = datetime.date(2026, 12, 26)
+        h = c.hint("2026년 11월 2일에 접수됐습니다. 늦어도 며칠까지 처리해야 하나요?", "질의민원: 14일 이내. 공휴일과 토요일은 산입하지 아니한다", t)
+        self.assertIn("토요일·공휴일을 빼고 첫날을 넣어 세면 2026. 11. 19.(목)", h)
+        self.assertNotIn("부터 2일:", h)
+        self.assertIn("수요일 15시", c.hint("처리기간이 3일인 민원이 금요일 오후 3시에 접수됐습니다. 언제까지?", "\"시간\" 단위로 계산하되, 공휴일과 토요일은", t))
+        self.assertIn("20일이다", c.hint("30일 동안 의무보험 없이 지냈습니다. 과태료는?", "1만원에 11일째부터 계산하여 1일마다 4천원을 더한 금액", t))
+        self.assertIn("20번(나머지 1일)", c.hint("검사를 91일 늦었습니다. 과태료는?", "4만원에 31일째부터 계산하여 3일 초과 시마다 2만원", t))
+        self.assertIn("2027. 6. 30.(수)", c.hint("2026년 9월 15일에 돌아가셨습니다. 언제까지 신고하나요?", "상속개시일이 속하는 달의 말일부터 9개월 이내", t))
+        self.assertIn("50일 전은 2027. 3. 1.(월·공휴일)", c.hint("출산예정일이 2027년 4월 20일입니다. 언제부터 쓸 수 있나요?", "출산예정일의 50일 전부터", t))
+        self.assertEqual(c.hint("2월 10일에 영업정지 7일을 받았습니다. 과태료는 얼마인가요?", "영업정지 1개월", t), "")
+
+    def test_article_not_in_the_list(self):
+        laws = [{"name": "상가건물 임대차보호법", "articles": [{"조문번호": "2", "조문가지번호": "", "조문제목": "적용범위", "조문여부": "조문", "조문내용":
+                 "제2조(적용범위)\n① 이 법은 상가건물의 임대차에 적용한다.\n③ 제1항 단서에도 불구하고 제3조, 제10조제1항, 제10조의2부터 제10조의9까지의 규정, 제11조의2 및 제19조는 보증금액을 초과하는 임대차에 대하여도 적용한다."}]}]
+        bad = "「상가건물 임대차보호법」 제2조제3항에 따라 제10조, 제11조는 보증금액을 초과하는 임대차에도 적용됩니다."
+        self.assertIn("제11조는 없습니다", main._bad_enum(bad, laws)["warn"])
+        for ok in ("「상가건물 임대차보호법」 제2조제3항에 따라 제10조의5와 제19조는 초과 임대차에도 적용됩니다.", "「상가건물 임대차보호법」 제2조제3항에 제11조는 없으므로 적용되지 않습니다."):
+            self.assertIsNone(main._bad_enum(ok, laws), ok)
+
+    def test_laws_by_body(self):
+        import unittest.mock as um
+        rows = {"등유": ["석유 및 석유대체연료 사업법", "석유 및 석유대체연료 사업법 시행령", "관세법"], "연료": ["가법"] * 100}
+        with um.patch.object(law_client, "search", lambda t, q, **k: [{"법령명한글": n} for n in rows.get(q, [])]):
+            got = main._laws_by_body(["등유", "연료"], ["관세법"], "화물차에 등유를 연료로 넣었습니다")
+        self.assertEqual(got, {"석유 및 석유대체연료 사업법": "등유"})
+
+
 class V185(unittest.TestCase):
     """v1.85 — 별표 행·핵심 줄 고르기, 검색 1위 법령, 정의 조문, 표 값 검사."""
 
@@ -2129,7 +2261,7 @@ class V185(unittest.TestCase):
     def test_ruled_out_things_weigh_less(self):
         kw = main._mark_neg(main._bp_keywords("골프장이나 스키장은 아닙니다. 오수처리시설입니다"), "골프장이나 스키장은 아닙니다. 오수처리시설입니다")
         w = {str(k): main._kw_scale(k) for k in kw}
-        self.assertEqual((w["골프장"], w["스키장"]), (0.5, 0.5))
+        self.assertEqual((w["골프장"], w["스키장"]), (main.NEG_WEIGHT, main.NEG_WEIGHT))
         self.assertEqual(w.get("오수처리시설", 1.0), 1.0)
 
     def test_other_business_sections_go_down(self):

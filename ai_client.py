@@ -61,15 +61,42 @@ CTX_HEAD = ("아래 【조문 원문】은 서버가 법제처에서 가져온 �
 CTX_TAIL = "\n\n【조문 원문 끝】\n\n"
 
 
-def ctx_first() -> bool:
+def layout() -> str:
+    """지금 쓰는 프롬프트 순서. rules_first = [되묻기·답변 지시(늘 같음)][조문][짧은 당부][질문] — 지시문을 질문마다 다시 읽지 않음."""
     if flags.has("prompt_legacy"):
-        return False
-    return PROMPT_LAYOUT != "legacy"
+        return "legacy"
+    if flags.has("prompt_rules_first"):
+        return "rules_first"
+    return PROMPT_LAYOUT if PROMPT_LAYOUT in ("legacy", "rules_first") else "ctx_first"
+
+
+def ctx_first() -> bool:
+    return layout() != "legacy"
 
 
 def ctx_block(context: str) -> str:
-    """캐시로 고정할 앞부분: 공통 머리말 + 조문 원문. 같은 질문 동안 글자가 바뀌면 안 됩니다."""
-    return CTX_HEAD + str(context or "") + CTX_TAIL
+    """캐시로 고정할 앞부분: (rules_first 면 지시문) + 공통 머리말 + 조문 원문. 같은 질문 동안 글자가 바뀌면 안 됩니다."""
+    return (rules_head() if layout() == "rules_first" else "") + CTX_HEAD + str(context or "") + CTX_TAIL
+
+
+_RULES_HEAD: dict = {}
+
+
+def rules_head() -> str:
+    """조문보다 앞에 두는, 질문과 상관없이 늘 같은 지시(되묻기 + 답변). 이 부분을 읽은 상태는 파일로 남겨 두고 질문마다 불러옵니다(kv_reuse)."""
+    if ANSWER_CONCL_LAST not in _RULES_HEAD:
+        order = _ORDER_LAST if ANSWER_CONCL_LAST else _ORDER_FIRST
+        ans = _instr_only(ANSWER_PROMPT, "【조문 원문】\n{context}").format(question="\x00", **order)
+        cla = _instr_only(CLARIFY_PROMPT, "[관련 조문]\n{catalog}").format(output_rules=_CLARIFY_RULES_JSON, question="\x00", answered="\x00")
+        cut = lambda t: t[:t.index("\x00")].rstrip().rsplit("\n", 1)[0].rstrip()      # "【사용자 질문】" 머리말부터는 뒤에 따로 붙임
+        _RULES_HEAD[ANSWER_CONCL_LAST] = ("너는 대한민국 국가법령 조문을 근거로 답하는 조회 도우미다. 아래에 두 가지 일의 지시가 있다. 조문을 읽은 뒤 맨 끝에서 어느 일을 할지 알려 준다.\n\n"
+                                          f"════ 지시 [되묻기] ════\n{cut(cla)}\n\n════ 지시 [답변] ════\n{cut(ans)}\n\n════ 지시 끝 ════\n\n")
+    return _RULES_HEAD[ANSWER_CONCL_LAST]
+
+
+_ANSWER_GO = ("이제 지시 [답변] 에 따라 아래 질문에 답한다. 위 【조문 원문】만 근거로 한다. 블록 순서는 【적용 조건】 → 【근거】 → 【계산】(계산할 것이 있을 때만) → 【설명】 → 【결론】이다. "
+              "JSON 을 쓰지 말고, 앞에 적힌 말머리나 이 당부를 되풀이하지 않는다.\n\n")
+_CLARIFY_GO = "이제 지시 [되묻기] 에 따라 JSON 하나만 출력한다. 위 [관련 조문]에 적힌 갈래 중 아래에 없는 사실만 묻는다.\n\n"
 
 
 def _instr_only(tpl: str, marker: str) -> str:
@@ -1501,6 +1528,8 @@ _ORDER_LAST = dict(
 def answer_prompt(question: str, context: str) -> str:
     """답변 지시문을 채웁니다(결론을 마지막에 쓰게 하는지에 따라 형식 부분이 다름)."""
     order = _ORDER_LAST if ANSWER_CONCL_LAST else _ORDER_FIRST
+    if layout() == "rules_first" and ANSWER_CONCL_LAST:
+        return ctx_block(context) + _ANSWER_GO + f"【사용자 질문】\n{question}\n"
     if ctx_first():
         return ctx_block(context) + _instr_only(ANSWER_PROMPT, "【조문 원문】\n{context}").format(
             question=question, **order)
@@ -1512,7 +1541,7 @@ _OVERHEAD_FIXED: dict = {}
 
 def answer_overhead_fixed() -> int:
     """질문·조문을 뺀 답변 프롬프트 토큰 수(머리말 + 지시)."""
-    key = (ctx_first(), ANSWER_CONCL_LAST)
+    key = (layout(), ANSWER_CONCL_LAST)
     if key not in _OVERHEAD_FIXED:
         _OVERHEAD_FIXED[key] = count_tokens(answer_prompt("", ""))
     return _OVERHEAD_FIXED[key]
@@ -1526,6 +1555,8 @@ def review_prompt(question: str, answer_text: str, context: str) -> str:
 
 
 def clarify_prompt(output_rules: str, question: str, answered: str, catalog: str) -> str:
+    if layout() == "rules_first" and output_rules == _CLARIFY_RULES_JSON:
+        return ctx_block(catalog) + _CLARIFY_GO + f"[질문]\n{question}\n\n[이미 답변된 조건]\n{answered}\n"
     if ctx_first():
         return ctx_block(catalog) + _instr_only(CLARIFY_PROMPT, "[관련 조문]\n{catalog}").format(
             output_rules=output_rules, question=question, answered=answered)

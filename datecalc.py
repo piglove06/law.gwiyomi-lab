@@ -1,0 +1,258 @@
+"""
+질문에 적힌 날짜·기간으로 만료일과 일수를 서버가 미리 계산해, 답변 프롬프트에 붙일 글을 만듭니다.
+
+LLM 은 달력 셈을 자주 틀립니다(12-26: 처리기간 14일을 토·공휴일 빼고 세는데 하루 틀림, 30일 중 11일째부터를 19일로 셈, 일요일을 근무일로 셈).
+어느 셈법(첫날 산입·불산입, 토요일·공휴일 제외)이 맞는지는 조문이 정하므로, 여기서는 셈법마다의 결과만 적고 고르는 것은 LLM 에 맡깁니다.
+
+공휴일은 「관공서의 공휴일에 관한 규정」 제2조·제3조(2026. 5. 11. 시행)대로 계산합니다. 음력 명절은 표(LUNAR)에 있는 해만 압니다.
+표에 없는 해가 끼면 근무일 계산은 적지 않습니다.
+"""
+import datetime
+import re
+
+D = datetime.date
+WD = "월화수목금토일"
+
+# 음력 공휴일의 양력 날짜: 설날, 부처님 오신 날, 추석
+LUNAR = {2024: ((2, 10), (5, 15), (9, 17)), 2025: ((1, 29), (5, 5), (10, 6)), 2026: ((2, 17), (5, 24), (9, 25)),
+         2027: ((2, 7), (5, 13), (9, 15)), 2028: ((1, 27), (5, 2), (10, 3)), 2029: ((2, 13), (5, 20), (9, 22)),
+         2030: ((2, 3), (5, 9), (9, 12)), 2031: ((1, 23), (5, 28), (10, 1)), 2032: ((2, 11), (5, 16), (9, 19))}
+# 선거일·임시공휴일(정부가 따로 정한 날)
+EXTRA = {D(2024, 4, 10), D(2024, 10, 1), D(2025, 1, 27), D(2025, 6, 3), D(2026, 6, 3), D(2028, 4, 12)}
+NEW_LABOR, NEW_RULE = D(2026, 5, 1), D(2026, 5, 11)        # 노동절은 2026. 5. 1. 부터, 국경일 전부(제헌절)는 2026. 5. 11. 부터(부칙 제36290호)
+_ONE = datetime.timedelta(days=1)
+_CACHE: dict = {}
+
+
+def holidays(year: int) -> set:
+    """그 해의 공휴일(일요일은 뺌, 대체공휴일 포함). LUNAR 에 없는 해면 빈 집합."""
+    if year in _CACHE:
+        return _CACHE[year]
+    if year not in LUNAR:
+        return set()
+    seol, budda, chu = (D(year, *x) for x in LUNAR[year])
+    # (날짜, 토요일과 겹쳐도 대체하는지, 일요일과 겹치면 대체하는지)
+    items = [(D(year, 1, 1), False, False), (D(year, 6, 6), False, False)]
+    items += [(D(year, m, d), True, True) for m, d in ((3, 1), (5, 5), (8, 15), (10, 3), (10, 9), (12, 25))] + [(budda, True, True)]
+    items += [(x, True, True) for x, since in ((D(year, 5, 1), NEW_LABOR), (D(year, 7, 17), NEW_RULE)) if x >= since]
+    items += [(c + _ONE * k, False, True) for c in (seol, chu) for k in (-1, 0, 1)]
+    base = {x for x, _, _ in items} | {x for x in EXTRA if x.year == year}
+    off = lambda x: x in base or x.weekday() == 6
+    subs: set = set()
+    for x in sorted({y for y, _, _ in items}):
+        same = [i for i in items if i[0] == x]
+        need = any(sat and x.weekday() == 5 or sun and x.weekday() == 6 for _, sat, sun in same) \
+            or len(same) > 1 and x.weekday() < 5
+        if need:
+            s = x + _ONE
+            while off(s) or s in subs or s.weekday() == 5:
+                s += _ONE
+            subs.add(s)
+    _CACHE[year] = base | subs
+    return _CACHE[year]
+
+
+def is_workday(x: D) -> bool:
+    return x.weekday() < 5 and x not in holidays(x.year)
+
+
+def _known(a: D, b: D) -> bool:
+    return all(y in LUNAR for y in range(a.year, b.year + 1))
+
+
+def add_workdays(start: D, n: int, first: bool):
+    """토요일·공휴일을 빼고 n 일째 되는 날. first=True 면 첫날도 셈. 모르는 해가 끼면 None."""
+    x, k = start, 0
+    if first and is_workday(x):
+        k = 1
+    while k < n:
+        x += _ONE
+        if x.year not in LUNAR:
+            return None
+        k += is_workday(x)
+    return x if start.year in LUNAR else None
+
+
+def add_months(start: D, n: int) -> D:
+    """n 개월 뒤의 같은 날. 그달에 그 날이 없으면 말일(「민법」 제160조제3항)."""
+    y, m = divmod(start.year * 12 + start.month - 1 + n, 12)
+    last = (D(y + (m == 11), (m + 1) % 12 + 1, 1) - _ONE).day
+    return D(y, m + 1, min(start.day, last))
+
+
+def month_end_of(first: D, n: int) -> D:
+    """첫날(기산일) first 부터 n 개월이 끝나는 날: 마지막 달의 그날 전날, 그날이 없으면 말일(「민법」 제160조). 3. 1.부터 1개월 → 3. 31."""
+    y, m = divmod(first.year * 12 + first.month - 1 + n, 12)
+    last = add_months(D(y, m + 1, 1), 1) - _ONE
+    return last if first.day > last.day else D(y, m + 1, first.day) - _ONE
+
+
+def say(x: D) -> str:
+    off = x.year in LUNAR and x.weekday() < 5 and not is_workday(x)
+    return f"{x.year}. {x.month}. {x.day}.({WD[x.weekday()]}{'·공휴일' if off else ''})"
+
+
+def _next_work(x: D) -> str:
+    """끝나는 날이 토요일·공휴일이면 그다음 근무일(「민법」 제161조). 아니면 ""."""
+    if x.year not in LUNAR or is_workday(x):
+        return ""
+    y = add_workdays(x, 1, False)
+    return f"[토요일·공휴일이라 「민법」 제161조를 따르는 기간이면 다음 근무일 {say(y)}]" if y else ""
+
+
+_DATE_RE = re.compile(r"(?:(?<!\d)((?:19|20)\d\d)\s*[년.\-/]\s*|(올해|금년|작년|지난해|내년)\s*(?:의\s*)?|(?<![\d.]))(\d{1,2})\s*(?:월|[.\-/])\s*(\d{1,2})\s*일?(?![\d]|\s*(?:회|명|톤|배|%))")
+_PERIOD_RE = re.compile(r"(?<![\d.,제])(\d{1,3})\s*(일|개월|년)(?=\s*(?:이내|안에|안으로|내에|까지|전까지|전에|전\b|간|동안|마다|로\s*정|로\s*하|으로|이\s*지|을\s*초과|이\s*되|째|이고|이?인|입|\(|을\s*넘|이\s*경과|경과|,|\.|\)|$|\s))")
+_ASK_RE = re.compile(r"언제|며칠\s*(?:까지|안|이내|날)|몇\s*일\s*(?:까지|안|이내)|기한|날짜|늦어도|늦은|늦었|지났|지난\s*(?:건|것|거)|넘겼|넘긴|얼마\s*안에|얼마나\s*남|몇\s*(?:년|개월|달)\s*(?:안|이내|마다)")
+_WORK_RE = re.compile(r"공휴일[과·ㆍ,\s]*(?:및\s*)?토요일|토요일[과·ㆍ,\s]*(?:및\s*)?공휴일|근무일|업무일|영업일")
+
+
+def dates_in(text: str, today: D) -> list:
+    """질문에 적힌 날짜들(나온 순서). 해가 없으면 앞에 적힌 해, 그것도 없으면 올해로 봅니다."""
+    out, last = [], None
+    for m in _DATE_RE.finditer(str(text or "")):
+        if not m[1] and "월" not in m[0]:
+            continue                                      # "3.5" 같은 숫자
+        roll = last and not m[1] and not m[2] and out and out[-1].month >= 10 and int(m[3]) <= 3 and not re.search(r"전에|앞서|이전|그\s*전|처음", str(text)[max(0, m.start() - 25):m.start()])
+        y = last + 1 if roll else int(m[1]) if m[1] else {"작년": today.year - 1, "지난해": today.year - 1, "내년": today.year + 1}.get(m[2] or "", None if last and not m[2] else today.year) or last
+        try:
+            x = D(y, int(m[3]), int(m[4]))
+        except (ValueError, TypeError):
+            continue
+        last = y
+        if x not in out:
+            out.append(x)
+    return out
+
+
+def periods_in(text: str) -> list:
+    """글에 적힌 기간들 [(수, 단위)] (나온 순서, 겹치는 것 뺌)."""
+    out = []
+    for m in _PERIOD_RE.finditer(_DATE_RE.sub(" ", re.sub(r"\*\*|__", "", str(text or "")))):      # "11월 2일" 의 2일은 기간이 아님
+        n, u = int(m[1]), m[2]
+        if 0 < n <= {"일": 200, "개월": 60, "년": 30}[u] and (n, u) not in out:
+            out.append((n, u))
+    return out
+
+
+def _line(x: D, n: int, u: str, work: bool, back: bool, over: bool = False) -> str:
+    """기간 하나의 계산. back: "N일·개월 전까지" 규정, over: "N개월이 경과한(지난) 날부터" 규정."""
+    m = n * (12 if u == "년" else 1)
+    a, b = (x + _ONE * n, x + _ONE * (n - 1)) if u == "일" else (month_end_of(x + _ONE, m), month_end_of(x, m))
+    z = x - _ONE * n if u == "일" else add_months(x, -m)
+    got = f"- {say(x)}의 {n}{u} 전은 {say(z)}. " if back else "- "
+    got += f"{say(x)}부터 {n}{u}: 첫날을 빼고 세면 {say(a)}{_next_work(a)}, 첫날을 넣어 세면 {say(b)}"
+    if work and u == "일" and n <= 60:
+        c, d = add_workdays(x, n, True), add_workdays(x, n, False)
+        if c and d:
+            got += f", 토요일·공휴일을 빼고 첫날을 넣어 세면 {say(c)}, 토요일·공휴일을 빼고 첫날도 빼면 {say(d)}"
+    if over:
+        got += f" / {n}{u}이 지난(경과한) 날은 {say(a + _ONE)}"
+    return got
+
+
+def _where(n: int, u: str, rules: str) -> str:
+    """그 기간이 적힌 원문 조각 — 어느 규정의 기간인지 알고 고르게."""
+    m = re.search(rf"[^\n]{{0,22}}(?<![\d.,]){n}\s*{u}[^\n]{{0,14}}", rules)
+    return f' ← 원문 "…{m[0].strip()}…"' if m else ""
+
+
+def _hours(question: str, rules: str, today: D) -> str:
+    """처리기간 5일 이하를 근무시간으로 세는 민원("금요일 오후 3시 접수, 3일")."""
+    if not re.search(r"[\"“”']?시간[\"“”']?\s*단위로\s*계산", rules):
+        return ""
+    t = re.search(r"([월화수목금])요일\s*(오전|오후)?\s*(\d{1,2})\s*시(?!간)\s*(?:(\d{1,2})\s*분|(반))?", question)
+    p = re.search(r"(?:처리\s*기간|기간)[^.\n\d]{0,12}([1-5])\s*일", question)
+    ds = [x for x in dates_in(question, today) if t and WD[x.weekday()] == t[1]]
+    if not t or not p or not ds and re.search(r"공휴일|연휴", re.sub(r"공휴일(?:이|은|도)?\s*(?:없|아니)", "", question)):
+        return ""                                         # 날짜를 모르는데 공휴일이 낀다고 하면 셀 수 없음
+    h = int(t[3]) + (12 if t[2] == "오후" and int(t[3]) < 12 else 0)
+    if not 9 <= h <= 18:
+        return ""
+    mi = int(t[4] or 0) + (30 if t[5] else 0)
+    if mi > 59 or ds and ds[0].year not in LUNAR:
+        return ""
+    n, left, out = int(p[1]), int(p[1]) * 480, []
+    x0 = ds[0] if ds else D(2026, 11, 2) + _ONE * WD.index(t[1])      # 날짜를 모르면 공휴일 없는 주
+    work_ = is_workday if ds else (lambda z: z.weekday() < 5)
+    x, cur = x0, h * 60 + mi
+    while True:
+        for s0, s1 in ((540, 720), (780, 1080)) if work_(x) else ():      # 09~12시, 13~18시
+            use = min(left, max(0, s1 - max(cur, s0)))
+            if use:
+                end = max(cur, s0) + use
+                left -= use
+                out.append((x, use))
+            if not left:
+                break
+        if not left:
+            break
+        x, cur = x + _ONE, 0
+    per: dict = {}
+    for y, use in out:
+        per[y] = per.get(y, 0) + use
+    hm = lambda v, a="시간": f"{v // 60}{a}" + (f" {v % 60}분" if v % 60 else "")
+    wk = ((x - _ONE * x.weekday()) - (x0 - _ONE * x0.weekday())).days // 7
+    last = say(x) if ds else {0: "", 1: "다음 주 ", 2: "그다음 주 "}.get(wk, "") + WD[x.weekday()] + "요일"
+    return (f"- {t[1]}요일 {hm(h * 60 + mi, '시')}에 접수된 처리기간 {n}일 = 근무시간 {n * 8}시간(하루 8시간, 9~12시·13~18시, 토요일·공휴일 제외): "
+            f"{' + '.join(f'{WD[y.weekday()]} {hm(v)}' for y, v in per.items())} → {last} {hm(end, '시')}")
+
+
+def _from_nth(question: str, rules: str) -> list:
+    """ "11일째부터 1일마다 4천원" 처럼 며칠째부터 더하는 규정의 일수. 어느 행의 것인지 알 수 있게 그 줄의 앞부분도 적음."""
+    out = []
+    q = _DATE_RE.sub(" ", question)                       # "9월 30일이 지나" 의 30일은 일수가 아님
+    days = [int(m[1]) for m in re.finditer(r"(?<![\d.,제])(\d{1,3})\s*일\s*(?:동안|간|을|이|만에|\s늦|늦|지나|지났|이나|이\s*지|정도|가량|됐|된|연체|초과)", q)]
+    for ln in dict.fromkeys(rules.split("\n")):
+        t = re.sub(r"\s+", "", ln)                        # 표의 칸이 좁아 "11일째부 터 계산하여 1일마 다" 로 갈라진 것도
+        m = re.search(r"(\d{1,3})일째부터[^.│|]{0,25}?(\d{1,2})일[^.│|]{0,8}?(?:마다|당)", t)
+        if not m:
+            continue
+        a, k = int(m[1]), int(m[2])
+        r = re.search(r"(\d+)일초과(\d+)일(?:이내|이하|미만)", t)
+        row = next((c.strip() for c in ln.split("│") if len(c.strip()) > 5), "")[:40]
+        for n in dict.fromkeys(days):
+            if n < a or r and not int(r[1]) < n <= int(r[2]):
+                continue
+            c = n - a + 1
+            got = f"- {n}일 가운데 {a}일째부터 {n}일째까지는 {c}일이다({n} − {a - 1})."
+            if k > 1:
+                got += f" {k}일마다로 세면 {c // k}번" + (f"(나머지 {c % k}일)" if c % k else "") + "이다."
+            if not any(x.startswith(got) for x in out):
+                out.append(got + (f" [원문 행: {row}]" if row else ""))
+    return out[:3]
+
+
+def hint(question: str, rules: str, today: D = None) -> str:
+    """
+    답변 질문 뒤에 붙일 "서버가 계산한 날짜·일수" 글. 계산할 것이 없으면 "".
+    rules: 셈법과 기간이 적힌 원문(핵심 줄과 앞쪽 조문).
+    """
+    q = str(question or "")
+    today = today or D.today()
+    lines = _from_nth(q, rules)
+    if not _ASK_RE.search(q) and not lines:
+        return ""
+    h = _hours(q, rules, today)
+    if h:
+        lines.append(h)
+    ds = dates_in(q, today)[:2]
+    if ds and _ASK_RE.search(q):
+        ps = []
+        for p in periods_in(q) + periods_in(rules):
+            if p not in ps:
+                ps.append(p)
+        work = bool(_WORK_RE.search(rules) or _WORK_RE.search(q))
+        eom = bool(re.search(r"속하는\s*달의\s*(?:말일|마지막\s*날)", rules))
+        for x in ds:
+            for n, u in ps[:6 if len(ds) == 1 else 4]:
+                back = bool(re.search(rf"(?<!\d){n}\s*{u}\s*전(?!후|체|부(?!터)|문|단)", q + rules))
+                over = bool(re.search(rf"(?<!\d){n}\s*{u}[이을]?\s*(?:경과|지난)[한]?\s*날", rules))
+                lines.append(_line(x, n, u, work, back, over) + _where(n, u, rules))
+                if eom and u != "일":                     # "상속개시일이 속하는 달의 말일부터 6개월"
+                    e = add_months(D(x.year, x.month, 1), 1) - _ONE
+                    y = add_months(D(e.year, e.month, 1), n * (12 if u == "년" else 1) + 1) - _ONE
+                    lines.append(f"- {say(x)}이 속하는 달의 말일 {say(e)}부터 {n}{u}: {say(y)}")
+    if not lines:
+        return ""
+    return ("\n\n[서버가 미리 계산한 날짜·일수 — 조문이 정한 셈 방법(첫날 산입 여부, 토요일·공휴일 산입 여부)에 맞는 값을 골라 그대로 쓴다. "
+            "쓸 기간이 아래에 있으면 직접 다시 세지 않고, 없으면 조문대로 센다. 이 사안에 쓰지 않는 기간은 무시한다]\n" + "\n".join(lines))

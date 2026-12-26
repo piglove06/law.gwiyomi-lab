@@ -295,24 +295,62 @@ def ctx_prefix(full: str) -> str:
     """프롬프트가 [머리말 + 조문 원문] 으로 시작하면 그 앞부분(【조문 원문 끝】 까지), 아니면 ""."""
     import ai_client
     i = full.find(ai_client.CTX_HEAD)
-    if i < 0 or i > 400:                                 # 앞에는 대화 표시(<|im_start|>user)만 올 수 있음
+    if i < 0 or i > 400 and not _rules_part(full[:i]):   # 앞에는 대화 표시(<|im_start|>user)와 늘 같은 지시문만 올 수 있음
         return ""
     j = full.find(ai_client.CTX_TAIL, i + len(ai_client.CTX_HEAD))
     k = j + len(ai_client.CTX_TAIL)
     return full[:k] if j > 0 and k >= MIN_PREFIX_CHARS else ""
 
 
+def _rules_part(before: str) -> str:
+    """조문 앞의 글이 [대화 표시 + 늘 같은 지시문(rules_first)] 이면 그대로, 아니면 ""."""
+    import ai_client
+    if ai_client.layout() != "rules_first":
+        return ""
+    r = ai_client.rules_head()
+    return before if before.endswith(r) and len(before) - len(r) <= 400 else ""
+
+
+_RULES: dict = {}                                        # 지시문 글 → {"ids": 토큰들, "file": 상태 파일}
+
+
+def _load_rules(text: str) -> list:
+    """늘 같은 지시문을 읽은 상태를 불러오고(없으면 읽어서 저장) 그 토큰들을 돌려줍니다. 파일은 한 개만 두고 _prune_slots 가 지우지 않습니다."""
+    st = _RULES.get(text)
+    if st is None:
+        _RULES.clear()
+        st = _RULES[text] = {"ids": _tokenize(text), "file": ""}
+    name = f"rules_{hashlib.sha1(text.encode('utf-8')).hexdigest()[:12]}.bin"
+    if not (st["file"] and _load_slot(name)):
+        complete(list(st["ids"]), 0.0, 0, "rules_pfx", slot=0)
+        _save_slot(name)
+        st["file"] = name
+        for f in os.listdir(SLOT_DIR) if os.path.isdir(SLOT_DIR) else []:
+            if f.startswith("rules_") and f != name:
+                try:
+                    os.remove(os.path.join(SLOT_DIR, f))
+                except OSError:
+                    pass
+    return list(st["ids"])
+
+
 def _ctx_parts(text: str, rest: str) -> list:
     """조문 묶음을 읽은 상태를 불러오고(처음이면 읽어서 저장) [묶음 토큰들…, 나머지 글자] 를 돌려줍니다."""
     key = hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
     st = _CTX.get(key)
+    import ai_client
+    rules = _rules_part(text[:max(0, text.find(ai_client.CTX_HEAD))])
     if st is None:
-        st = _CTX[key] = {"ids": _tokenize(text), "file": ""}
+        # 지시문과 나머지를 따로 토큰으로 나눠야, 불러온 지시문 상태가 앞부분과 토큰까지 똑같음
+        ids = (_RULES.get(rules) or {}).get("ids") or _tokenize(rules) if rules else []
+        st = _CTX[key] = {"ids": list(ids) + _tokenize(text[len(rules):]), "file": ""}
     _CTX.move_to_end(key)
     while len(_CTX) > max(1, SLOT_KEEP):
         _CTX.popitem(last=False)
     if not (st["file"] and _load_slot(st["file"])):      # 파일이 지워졌거나 LLM 이 다시 떴으면 새로 읽음
         st["file"] = ""
+        if rules:
+            _load_rules(rules)
         complete(list(st["ids"]), 0.0, 0, "ctx_pfx", slot=0)
         _save_slot(f"pfx_ctx_{key}.bin")
         st["file"] = f"pfx_ctx_{key}.bin"
