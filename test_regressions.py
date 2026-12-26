@@ -2105,6 +2105,142 @@ class V182(unittest.TestCase):
         self.assertIn("'…에도 불구하고' 로 시작하는 줄은", got)
 
 
+class V184(unittest.TestCase):
+    """v1.84 — 괘선 표 읽기(bp_grid), 3차 검토에서 나온 것."""
+    T1 = """┌──────┬──────────┬──────────┐
+│구분        │배출시설            │기준                │
+├──────┼──────────┼──────────┤
+│일산화탄소  │1) 소각시설로서 시간│50 이하             │
+│            │당 2톤 이상인 시설  │                    │
+│            ├──────────┼──────────┤
+│            │2) 그 밖의 시설     │200 이하            │
+├──────┼──────────┼──────────┤
+│암모니아    │1) 화학비료 제조시설│12 이하             │
+└──────┴──────────┴──────────┘"""
+
+    def test_merged_first_cell(self):
+        import bp_grid
+        ls = bp_grid.grid_block(self.T1.split("\n"), main._GRID_T)
+        self.assertIn("▶ 일산화탄소", ls)
+        self.assertIn("││1)소각시설로서시간당2톤이상인시설│50이하│", [x.replace(" ", "") for x in ls])
+        i = next(k for k, x in enumerate(ls) if "200 이하" in x)
+        self.assertIn("▶ 일산화탄소", [ls[j] for j in main._line_tree(ls)[2][i]])
+        self.assertNotIn("▶ 일산화탄소", [ls[j] for j in main._line_tree(ls)[2][next(k for k, x in enumerate(ls) if "12 이하" in x)]])
+
+    def test_shared_cell_is_repeated(self):
+        import bp_grid
+        t = """┌────┬──────────┬────┐
+│종별    │기준                │비고    │
+├────┼──────────┼────┤
+│4종     │배출시설의 업무에   │가      │
+├────┤종사하는 사람 중    ├────┤
+│5종     │에서 임명하는 자 1명│나      │
+└────┴──────────┴────┘"""
+        got = bp_grid.grid_block(t.split("\n"), main._GRID_T)
+        self.assertEqual([("4종" in x, "임명하는 자 1명" in x) for x in got if "4종" in x], [(True, True)])
+        self.assertEqual([("5종" in x, "임명하는 자 1명" in x or "위와 같음" in x) for x in got if "5종" in x], [(True, True)])
+
+    def test_nothing_lost(self):
+        import bp_grid
+        self.assertIsNone(bp_grid.grid_block(["│a│", "글"], main._GRID_T))
+        bare = lambda t: sorted(re.sub(r"[\s│▶─┌┬┐├┼┤└┴┘]", "", t))
+        self.assertEqual(bare(self.T1), bare("\n".join(bp_grid.grid_block(self.T1.split("\n"), main._GRID_T))))
+
+    def test_hanja_in_table_keeps_columns(self):
+        self.assertIn("(群)", main._strip_amend("│총대장균군(群)│3,000│"))
+        self.assertNotIn("(群)", main._strip_amend("총대장균군(群)의 기준"))
+        self.assertNotIn("(群)", main._compact_bp("│총대장균군(群)│3,000│"))
+
+    def test_continued_pieces_are_not_items(self):
+        f = main._starts_row
+        self.assertFalse(f("우. 다만, 전산오류는 제외한다.", "가) 가격표를 게시하지 않은 경"))
+        self.assertFalse(f("도) 이하로", "출구온도를 섭씨 200도(폐타이어는 섭씨 250"))
+        self.assertFalse(f("12. 27.>", "(바) 삭제 <2024."))
+        self.assertFalse(f("9)에 따른 기준을", "8) 및"))
+        self.assertFalse(f("다. 다만,", "하여서는 아니 된"))
+        self.assertTrue(f("다. 석면의 제거작업에 사용된", "나. 집진시설에서 모아진 분진"))
+        self.assertTrue(f("2)345킬로볼트 이상", "1) 154킬로볼트"))
+        self.assertTrue(f("허. 법 제39조제2항을 위반하여", "맡긴 경우"))
+
+    def test_next_item_is_not_glued_under_this_one(self):
+        ls = ["3) 침투시설", "가) 비상배수시설을 설치한다.", "4) 식생형 시설", "가) 길이 방향의 경사를 5퍼센트 이하로 한다."] + [f"{i}) 기타 시설 {i}의 설치기준은 따로 정한다." for i in range(5, 60)]
+        got = main._fit_keep_notes("\n".join(ls), 700, ["비상배수시설"])
+        self.assertTrue("4) 식생형 시설" in got or "길이 방향의 경사" not in got)
+
+    def test_predicates_leave_their_noun(self):
+        kw = main._bp_keywords("토지만 빌려 음식점이라서 폐기물을 소각했는데 여권을 분실했습니다. 농지만 있습니다. 술을 팔았습니다.")
+        for w in ("토지", "음식점", "소각", "분실", "농지"):
+            self.assertIn(w, kw)
+        self.assertFalse({"술을", "있습", "팔았"} & set(kw))
+
+    def test_quantities(self):
+        self.assertEqual(main._qty_of("0.5톤, 1,234.5kg, 300㎡, 1만5천제곱미터, 하루 7㎥/일, 1차 위반, 3년"),
+                         {(0.5, "톤"), (1234.5, "kg"), (300.0, "㎡"), (15000.0, "㎡"), (7.0, "㎥")})
+        self.assertFalse(main._in_range("1만5천㎡이상3만㎡미만", {(12000.0, "㎡")}))
+        self.assertTrue(main._in_range("기준의1.5배이상2배미만", {(1.7, "배")}))
+
+    def test_edit_that_flips_the_verdict_is_dropped(self):
+        f = lambda a, b: main._edit_harm(f"【결론】\n{a}\n\n【근거】\n- x", f"【결론】\n{b}\n\n【근거】\n- x", "q")
+        self.assertTrue(f("PC방은 금지업소에 해당하지 않습니다.", "PC방은 금지업소에 해당합니다."))
+        self.assertTrue(f("아니요, 해지할 수 없습니다.", "원칙적으로, 해지할 수 없습니다."))
+        self.assertTrue(f("강사의 직은 휴직됩니다. 다만 예외가 있습니다.", "다만 당선된 경우에만 적용됩니다. 다만 예외가 있습니다."))
+        self.assertTrue(f("동거하는 친족만 있으면 적용되지 않습니다.", "동거하는 친족만 있으면 적용되지 않습니다. 연차는 없습니다. 동거하는 친족만 있으면 적용되지 않습니다."))
+        self.assertEqual(f("보관기간은 30일입니다.", "보관기간은 45일입니다."), "")
+        self.assertEqual(f("신고 대상입니다.", "신고 대상입니다. 기한은 30일입니다."), "")
+
+    def test_partial_edit_does_not_split_the_answer(self):
+        import unittest.mock as um
+        A = "【결론】\n과태료는 **500만원 이하**입니다. 신고하지 않으면 부과됩니다.\n\n【근거】\n- 「대기법」 제60조 | 과태료\n\n【설명】\n1. 제10조 위반은 500만원 이하의 과태료 대상입니다."
+        body = {"find": "제10조 위반은 500만원 이하의 과태료 대상입니다.", "replace": "제10조 위반은 1천만원 이하의 과태료 대상입니다."}
+
+        def run(e):
+            with um.patch.object(ai_client, "call_json", lambda *a, **k: ({"claims": [], "edits": e}, "")):
+                return ai_client.review_fix("얼마인가요?", A, "1천만원 이하의 과태료를 부과한다. 500만원 이하의 과태료")[1]
+        self.assertIsNone(run([{"find": "과태료는 500만원 이하 입니다. 신고 안 하면 부과됩니다.", "replace": "과태료는 1천만원 이하입니다."}, body]))
+        for con in ({"find": "과태료는 **500만원 이하**입니다.", "replace": "과태료는 **1,000만원 이하**입니다."}, {"find": "【결론】 과태료는 500만원 이하입니다.", "replace": "【결론】 과태료는 1천만원 이하입니다."}):
+            got = run([con, body])
+            self.assertNotIn("500만원", got)
+
+    def test_named_laws_with_spaces(self):
+        import unittest.mock as um
+        with um.patch.object(main.law_client, "resolve_abbrev", lambda n: n), um.patch.object(main, "_stmd_rows", lambda n, errs=None: [{"법령명": n}]), \
+                um.patch.object(main.law_client, "row_name", lambda t, r: r["법령명"]):
+            f = main._laws_named
+            self.assertEqual(f("개인정보 보호법 위반인가요?"), ["개인정보 보호법"])
+            self.assertEqual(f("「공유재산 및 물품 관리법」 제20조"), ["공유재산 및 물품 관리법"])
+            self.assertEqual(f("저는 가축분뇨의 관리 및 이용에 관한 법률 제11조와 민법 제635조"), ["가축분뇨의 관리 및 이용에 관한 법률", "민법"])
+
+    def test_interpretation_note_needs_a_wider_target(self):
+        art = {"조문번호": "73", "조문가지번호": "", "조문여부": "조문", "조문내용": "제73조(신고)\n①변경사실이 발생한 날부터 15일 이내에 신고한다. <개정 2020.11.27>"}
+        c = {"title": "「물환경보전법 시행규칙」 제73조제1항의 “변경사실이 발생한 날”의 의미", "date": "2019.09.17", "q": "“변경사실이 발생한 날”의 의미는?", "a": "실제 변경된 날"}
+        self.assertEqual(main._stale_case_note(c, [{"name": "물환경보전법 시행규칙", "articles": [art]}]), "")
+
+    def test_clock_past_closing_time(self):
+        k = lambda t: [x["kind"] for x in main.verify_claims("", "", f"【결론】\n{t}\n\n【근거】\n- x", [], "", [])]
+        self.assertEqual(k("오후 10시 + 8시간 = 오전 6시입니다."), [])
+        self.assertEqual(k("오후 5시 + 3시간 = 오전 11시입니다."), [])
+        self.assertEqual(k("오전 9시 + 5시간 = 오전 11시입니다."), ["시각계산"])
+
+    def test_date_already_computed(self):
+        for t in ("신고 기한은 **2027년 3월 1일**(만료일 30일 전까지)입니다.", "2027년 3월 31일까지 내고, 변경신고는 7일 전까지", "2027년 3월 31일의 영업일 기준 7일 전까지"):
+            self.assertEqual(ai_client._date_before(t), t)
+
+    def test_rate(self):
+        f = main._bad_rate
+        self.assertIn("0.0008", f("1000분의 0.8 → 6,000만원 × 0.008 × 20일 = 960만원")["fix"])
+        self.assertIn("960,000원", f("6,000만원 × 0.0008 × 20일 = 960만원")["fix"])
+        for t in ("1000분의 0.8 → 6,000만원 × 0.0008 × 20일 = 96만원", "30㎡ × 80만원 × 50% = 1,200만원", "100분의 30 = 1,800만원", "2억5천만원 × 0.03 = 750만원"):
+            self.assertIsNone(f(t), t)
+
+    def test_public_homepage_address(self):
+        self.assertIn('w ::= "www." [a-z0-9.-]+', ai_client.NO_CJK_GRAMMAR)
+
+    def test_councilor_only_about_the_office(self):
+        q = lambda t: bool(main._COUNCILOR_RE.search(t) and main._COUNCILOR_CTX.search(t))
+        self.assertTrue(q("군의원이 도서관 관장을 맡아도 되나요?"))
+        self.assertFalse(q("시의원에게 선물을 줘도 되나요?"))
+
+
 class V181(unittest.TestCase):
     """v1.81 — 긴 별표에서 정답 줄이 빠지던 것."""
     def test_item_letters_after_ha(self):
@@ -2162,6 +2298,10 @@ class V181(unittest.TestCase):
             get(lambda: doc(80000))
             self.assertEqual(size(get(lambda: {})), 80000)            # 새로 못 받으면 있던 것
             self.assertEqual(size(get(lambda: 1 / 0)), 80000)
+            calls = []
+            get(lambda: calls.append(1) or {})
+            self.assertEqual(calls, [])                               # 실패 뒤 10분은 다시 부르지 않음
+            law_cache._RETRY.clear()
             self.assertEqual(size(get(lambda: doc(90000))), 90000)
             self.assertEqual(size(get(lambda: 1 / 0)), 90000)         # 다시 받은 뒤로는 저장본
 
@@ -2321,7 +2461,7 @@ class V179(unittest.TestCase):
         self.assertEqual(self._kinds("흙을 치우라는데 버티면?", c, ["「토양환경보전법」 제15조제3항, 제29조제3호"], [soil], ["토양환경보전법 제29조"]), [])
 
     def test_group_label_kept(self):
-        t = "\n".join(["▶ 공업연구"] + [f"│기계{i:03d}│기사│" for i in range(80)] + ["▶ 농업연구"] + [f"│작물{i:03d}│유기농업│" if i == 40 else f"│작물{i:03d}│기사│" for i in range(80)])
+        t = "\n".join(["▶ 공업연구"] + [f"││기계{i:03d}│기사│" for i in range(80)] + ["▶ 농업연구"] + [f"││작물{i:03d}│유기농업│" if i == 40 else f"││작물{i:03d}│기사│" for i in range(80)])
         got = main._fit_keep_notes(t, 600, ["유기농업"])
         self.assertLess(got.index("▶ 농업연구"), got.index("유기농업"))
 

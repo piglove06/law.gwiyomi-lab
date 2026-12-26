@@ -517,7 +517,7 @@ def json_enabled() -> bool:
 _NO_CJK = {"ok": os.getenv("NO_CJK", "1") not in ("0", "false", "False", "")}
 #   v1.83 — 영어 낱말("counted됩니다", "경작 purposes로", "received day" — 답 428개 중 16개)도 막음. 소문자가 5개 이상 이어지지 못하게 해서 단위(mg, ppm, dB, kcal)는 그대로 쓰임.
 _CJK_RANGE = "\\u3040-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff"
-NO_CJK_GRAMMAR = f"root ::= (n | r n)* r?\nn ::= [^a-z{_CJK_RANGE}]\nr ::= [a-z] [a-z]? [a-z]? [a-z]?"
+NO_CJK_GRAMMAR = f"root ::= (n | r n | w)* r?\nw ::= \"www.\" [a-z0-9.-]+\nn ::= [^a-z{_CJK_RANGE}]\nr ::= [a-z] [a-z]? [a-z]? [a-z]?"
 
 
 def free_grammar(stage: str) -> str:
@@ -1252,7 +1252,8 @@ def _date_before(text: str) -> str:
 
     def put(m):
         y, mo, d, n = m[1], int(m[2]), int(m[3]), int(m[5])
-        if re.search(r"부터|이후|또는|다만", m[4]) or not n:
+        # "3월 1일(만료일 30일 전까지)" 의 3월 1일은 이미 계산한 날짜일 수 있음. "영업일 기준" 은 달력으로 못 셈
+        if re.search(r"부터|이후|또는|다만|까지|이며|으며|[,，]|영업일|근무일|기준|최근", m[4]) or m[4].count("(") != m[4].count(")") or not n:
             return m[0]
         try:
             day = datetime.date(int(y or 2001), mo, d)      # 연도를 안 적었으면 2월 말만 어긋날 수 있어 아래에서 거름
@@ -1608,6 +1609,9 @@ def apply_edits(text: str, edits: list) -> tuple:
         seen.add(key)
         at = [n for n, ch in enumerate(text) if not re.match(r"[\s*_]", ch)]
         spans = [(at[m.start()], at[m.end() - 1] + 1) for m in re.finditer(re.escape(key), "".join(text[n] for n in at))]
+        if len(spans) > 1:                                # "신고 대상이 아닙니다." 가 "1종 사업장은 신고 대상이 아닙니다." 의 끝도 바꾸지 않게, 문장 첫머리인 곳이 있으면 그곳만
+            head = [(i, j) for i, j in spans if re.search(r"(?:\A|\n|[.!?】|:]|\d\.|[-·•])\Z", text[:i].rstrip(" \t*_"))]
+            spans = head or spans
         whole = [(i, j) for i, j in spans if "\n" not in text[i:j] and not re.search(r"[가-힣A-Za-z0-9」)]\Z", re.sub(r"[*_]+\Z", "", text[:i]))]
         if not whole or "\n" in r or (len(spans) > 1 and not re.search(r"[.다요음함]$", f)):
             miss += 1
@@ -1690,10 +1694,17 @@ REVIEW_FIX_SCHEMA = {
 
 def _usable_edits(edits: list, known: str) -> list:
     """쓸 만한 고침만. 원문·질문·답 어디에도 없는 숫자나 영어 낱말("received day")을 새로 넣거나, 고치다 만 흔적("… 아님, 68 ≤ 70")이 있으면 버림."""
-    nums = lambda t: set(re.findall(r"\d+(?:\.\d+)?|[A-Za-z]{4,}", re.sub(r"(?<=\d),(?=\d{3})", "", t)))
+    def nums(t):
+        t = re.sub(r"(?<=\d),(?=\d{3})", "", t)
+        t = re.sub(r"(\d+)\s*(천|백)\s*만", lambda m: f"{int(m[1]) * (1000 if m[2] == '천' else 100)}만", t)      # "1천만원" = "1,000만원"
+        return set(re.findall(r"\d+(?:\.\d+)?|[A-Za-z]{4,}", t))
     have, out = nums(known), []
+    small = [int(x) for x in have if x.isdigit() and int(x) <= 30]
+    have |= {str(int(y) + d) for y in list(have) if re.fullmatch(r"(?:19|20)\d\d", y) for d in small}      # 원문의 "4년마다" 로 계산한 연도
     for e in edits or []:
-        f, r = str((e or {}).get("find") or ""), str((e or {}).get("replace") or "")
+        # "【결론】 과태료는 …" 처럼 머리표까지 옮긴 것은 머리표만 뗌
+        f, r = (re.sub(r"^\s*【[^】]{1,8}】\s*", "", str((e or {}).get(k) or "")) for k in ("find", "replace"))
+        e = {"find": f, "replace": r}
         if nums(r) - nums(f) - have or re.search(r"[\u3040-\u30ff\u3400-\u9fff]", r) or re.search(r"아님,|아니,|…\s*아님|\.\.\.", r) and not re.search(r"아님,|\.\.\.", f):
             _dbg(f"[review] 버린 고침: {f[:50]} → {r[:80]}")
             continue
@@ -1720,10 +1731,19 @@ def review_fix(question: str, answer_text: str, context: str) -> tuple:
     use = _usable_edits(obj["edits"], f"{context}\n{question}\n{answer_text}")
     REVIEW_STATS.update(ok=True, claims=len(obj.get("claims") or []), dropped=len(obj["edits"]) - len(use))
     text, done, miss = apply_edits(answer_text, use)
-    concl = lambda t: re.sub(r"\s+", "", (re.search(r"【결론】(.*?)(?=【|\Z)", t, re.S) or [""] * 2)[1])
-    if not done or (miss and concl(text) != concl(answer_text)) or (concl(answer_text) and len(concl(text)) < 10):
+    key = lambda t: re.sub(r"[\s*_]+", "", str(t or ""))
+    concl = lambda t: key((re.search(r"【결론】(.*?)(?=【|\Z)", t, re.S) or [""] * 2)[1])
+    lost = [e for e in ({k: re.sub(r"^\s*【[^】]{1,8}】\s*", "", str(e.get(k) or "")) for k in ("find", "replace")} for e in obj["edits"] if isinstance(e, dict))
+            if key(e["find"]) != key(e["replace"])]
+    part = done < len({key(e.get("find")) for e in lost})
+    c0 = concl(answer_text)
+    # 일부만 들어갔는데 결론이 걸려 있으면(결론만 바뀌었거나, 못 넣은 고침이 결론을 가리킴) 결론과 본문이 어긋남 → 받은 답을 그대로 씀
+    if part:
+        gone = [e for e in lost if e not in use or key(e.get("find"))[:200] not in key(answer_text)]
+        part = concl(text) != c0 or any("【결론】" in str(e.get("find")) or key(e.get("find"))[:12] in c0 or key(e.get("find"))[-12:] in c0 for e in gone)
+    if not done or part or (c0 and len(concl(text)) < 10):
         REVIEW_STATS["dropped"] += done
-        return [], None                                   # 결론만 바뀌고 본문은 못 고쳤거나 결론이 비면 받은 답을 그대로 씀
+        return [], None
     probs = [{"kind": "원문불일치", "quote": str(e.get("find"))[:160], "fix": str(e.get("replace") or "(지움)")[:160]} for e in use]
     return probs[:4], _tidy_answer(text)
 

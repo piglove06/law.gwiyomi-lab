@@ -77,6 +77,9 @@ def _good(d) -> bool:
         return any(a.get("조문번호") for a in arts) or sum(len(a.get("조문내용", "")) for a in arts) >= 200
 
 
+_RETRY: dict = {}
+
+
 def _cut_annex(d) -> bool:
     """예전 상한(8만 자)에서 잘린 별표가 들어 있는 저장본인지. 이런 파일만 한 번 새로 받습니다(v1.81)."""
     import law_client
@@ -117,11 +120,12 @@ def get_detail(target: str, law_id: str, mst: str, enforced: str, fetch):
         STATS["skip"] += 1
         return fetch()
     path, old = _path(target, law_id, mst, enforced), None
+    wait = time.time() < _RETRY.get(path, 0)                # 잘린 별표를 새로 받다 실패한 지 얼마 안 됐으면 저장본을 씀
     try:
         if os.path.exists(path):
             with open(path, encoding="utf-8") as fp:
                 d = json.load(fp)
-            if _good(d) and not _cut_annex(d):
+            if _good(d) and (wait or not _cut_annex(d)):
                 STATS["hit"] += 1
                 return d
             if _good(d):
@@ -140,8 +144,10 @@ def get_detail(target: str, law_id: str, mst: str, enforced: str, fetch):
         if old is None:
             raise
         d = None
-    if old is not None and not _good(d):    # 새로 받지 못하면(법제처 장애) 잘린 저장본이라도 씀
-        return old
+    if old is not None:
+        _RETRY[path] = time.time() + 600
+        if not _good(d):                    # 새로 받지 못하면(법제처 장애) 잘린 저장본이라도 씀
+            return old
     STATS["miss"] += 1
     if _good(d) and _version_ok(d, enforced):
         try:
