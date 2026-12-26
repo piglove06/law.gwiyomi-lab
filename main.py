@@ -1561,6 +1561,16 @@ def _fit_keep_notes(text: str, limit: int, keywords=None) -> str:
             if s0 is not None and any(s0 < j <= e for j in keep):
                 keep |= {h, q}
                 more += len(ln)
+    # 남긴 줄이 "부표 2의 규정에서 혼재가 금지되고 있는 위험물" 처럼 같은 별표의 부표를 가리키고 그 부표가 짧으면 통째로 넣음(부표가 없어 "확정할 수 없다" 고 답함)
+    subs = [q for q, ln in enumerate(lines) if re.match(r"\[?\s*부표\s*\d*\s*\]?\s*$", ln)]
+    for q0 in subs if keywords else []:
+        no = re.search(r"\d*", re.sub(r"\D+", "", lines[q0]))[0]
+        q1 = next((q for q in subs if q > q0), len(lines))
+        part = range(q0, q1)
+        if sum(len(lines[q]) + 1 for q in part) <= 900 and more < 900 and any(re.search(rf"부표\s*{no}(?!\d)", lines[q]) and q not in part for q in keep) \
+                and sum(any(k in lines[q] for q in part) for k in {k for k in keywords if len(k) >= 2}) >= 2:
+            more += sum(len(lines[q]) + 1 for q in part if q not in keep and q not in in_notes)
+            keep |= {q for q in part if q not in in_notes}
     # 비고도 원문 순서대로 끼워 넣음 — 따로 뒤에 붙이면, 비고보다 뒤에 있는 표의 행이 앞 표의 제목 아래에 놓임(물환경 시행규칙 별표 10)
     out, prev = [], -1
     for q in sorted(keep | in_notes):
@@ -1852,7 +1862,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.94"
+VERSION = "1.95"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -6716,15 +6726,20 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             _full = {k: "\n".join(v) for k, v in _full.items()}
             _mh = calcheck.multi_hint(f"{req.question} {answered or ''}", context, _full)
             _sh = calcheck.kinds_hint(req.question, context, [w for w in _row_kw(req.question, _q_terms(steps)) if w not in _KW_WEAK and w not in _CASE_SKIP], _full)
+            _dk = [w for w in _row_kw(req.question, _q_terms(steps)) if w not in _KW_WEAK and w not in _CASE_SKIP]
+            _tb = "\n".join(x for x in (calcheck.money_table_hint(req.question, context, _full), calcheck.delay_hint(req.question, context, _dk, _full)) if x)
+            _ph = "\n".join(x for x in (_ph, calcheck.holiday_pay_hint(req.question, context)) if x)
         except Exception as e:                            # noqa: BLE001
             applog.warn(f"값 미리 계산 실패 — 건너뜁니다: {type(e).__name__}: {e}")
-            _ph = _rh = _mh = _sh = ""
+            _ph = _rh = _mh = _sh = _tb = ""
         if _ph:
             _dh += "\n\n[서버가 미리 계산한 값 — 다시 계산하지 말고 그대로 쓴다]\n" + _ph
         if _rh:
             _dh += "\n\n[질문의 수치가 드는 구간 — 서버가 별표의 구간과 맞춰 본 것. 그 별표로 판단할 때 이 구간의 줄·칸을 읽는다. 비고·단서가 다른 구간의 기준을 쓰라고 하면 비고·단서를 따른다]\n" + _rh
         if _sh:
             _dh += "\n\n[업종마다 값이 다른 표 — 서버가 같은 위반의 1차 처분을 업종 묶음별로 나란히 옮긴 것. 질문의 업종이 드는 묶음의 값만 쓴다(판매업은 '…판매업' 묶음, 제조·가공업은 '…가공업' 묶음)]\n" + _sh
+        if _tb:
+            _dh += "\n\n[금액·날수로 나눈 표에서 질문의 값이 드는 줄 — 서버가 별표에서 옮긴 것. 묶음이 여럿이면 질문의 업종·대상에 맞는 묶음 하나만 쓴다]\n" + _tb
         if _mh:
             _dh += "\n\n[위반이 둘 이상일 때 처분을 합치는 방법 — 서버가 별표의 일반기준에서 옮긴 것. 위반행위가 정말 둘 이상이면 이 줄대로 셈하고 식을 적는다. 단서·최대한도도 함께 본다]\n" + _mh
         if _dh:

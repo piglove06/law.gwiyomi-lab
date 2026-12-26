@@ -513,3 +513,107 @@ def kinds_hint(question: str, context: str, words=(), full: dict = None) -> str:
             if s >= 2 and s >= best[0][0]:
                 out.append(f"- 「{name}」 {no} \"{k[:70]}\" 1차: " + " / ".join(f"[{h[:60]}] {v}" for h, v in list(rows[k].items())[:7]))
     return "\n".join(out[:3])
+
+
+# ── 매출액 표 · 지연 일수 표 · 수당 ───────────────────
+_UNIT_WON = {"백만원": 1e6, "천만원": 1e7, "만원": 1e4, "억원": 1e8, "천원": 1e3}
+_MON_Q = re.compile(rf"(매출액?|매출금액|수입금액|총\s*매출|연\s*매출|자본금|공사금액|거래금액|공시지가|가액)[^.?\n]{{0,24}}?({_AMT})\s*원")
+
+
+def money_table_hint(question: str, context: str, full: dict = None) -> str:
+    """
+    "연간매출액(단위: 백만원)" 표에서 질문의 금액이 드는 줄을 업종 묶음별로 나란히. 단위 바꿔 읽기와 묶음 고르기를 자주 틀림(5억2천만원인 식품제조업에 다른 표의 78만원 — 행6-02).
+    """
+    m = _MON_Q.search(_COMMA.sub("", str(question or "")))
+    v = amount(m[2]) if m else None
+    if not v or v < 1e5:
+        return ""
+    out = []
+    for name, no, body in _sections(context):
+        lns = _COMMA.sub("", (full or {}).get((name, no)) or body).split("\n")
+        head, col, unit, val_unit, got = "", None, 0, "", []
+        for i, ln in enumerate(lns):
+            ln = ln.strip()
+            if not ln.startswith("│"):
+                if re.match(r"(?:[가-하]|\d{1,2})[.)]\s*[^│]{2,90}$", ln) and any(x.strip().startswith("│") for x in lns[i + 1:i + 5]):
+                    head = re.sub(r"\s+", " ", ln)
+                continue
+            cells = [x.strip() for x in ln.strip("│").split("│")]
+            us = [(k, re.search(r"단위\s*[:：]?\s*(백만원|천만원|만원|억원|천원|원)", re.sub(r"(?<=\S)\s(?=원)", "", x))) for k, x in enumerate(cells)]
+            if any(u for _, u in us) and re.search(r"매출|수입|금액|가액", ln):
+                k0 = next((k for k, u in us if u and u[1] in _UNIT_WON and re.search(r"매출|수입|자본|가액|공사|거래", cells[k])), None)
+                if k0 is not None:
+                    col, unit = k0, _UNIT_WON[dict(us)[k0][1]]
+                    val_unit = next((u[1] for k, u in us if u and k > k0), "")
+                continue
+            if col is None or len(cells) <= col + 1:
+                continue
+            r = re.fullmatch(r"(?:(\d+(?:\.\d+)?)\s*(초과|이상)\s*[~∼～]?\s*)?(\d+(?:\.\d+)?)\s*(이하|미만)|(\d+(?:\.\d+)?)\s*(초과|이상)", cells[col])
+            if not r:
+                continue
+            lo, lo_in, hi, hi_in = (float(r[1]), r[2] == "이상", float(r[3]), r[4] == "이하") if r[1] else (None, True, float(r[3]), r[4] == "이하") if r[3] else (float(r[5]), r[6] == "이상", None, True)
+            x = v / unit
+            if (lo is None or x > lo or lo_in and x == lo) and (hi is None or x < hi or hi_in and x == hi):
+                got.append(f"[{head[:60] or '표'}] \"{cells[col]}\" 줄 → {' / '.join(y for y in cells[col + 1:] if y)[:60]}" + (f"(단위: {val_unit})" if val_unit else ""))
+        if got:
+            u = next(k for k, y in _UNIT_WON.items() if y == unit)
+            out.append(f"- 「{name}」 {no}: {m[1]} {_won(v)}원 = {v / unit:g}{u} → " + " ; ".join(dict.fromkeys(got[:5])))
+    return "\n".join(out[:2])
+
+
+_LATE_Q = re.compile(r"(?<![\d.])(\d{1,4})\s*일(?:이나|이|을|째|\s*정도|\s*동안)?\s*(?:이?\s*(?:지났|지난|지나|늦|경과|초과|지연|넘|밀렸|안\s*(?:했|받)))")
+
+
+def delay_hint(question: str, context: str, words=(), full: dict = None) -> str:
+    """
+    "지연기간이 30일 초과 84일 이내" 처럼 날수로 나눈 표에서 질문의 날수가 드는 줄을, 어느 위반의 줄인지와 함께.
+    (오토바이 정기검사 95일 지연에 자동차 정기검사 줄의 산식을 씀 — 이륜자동차는 "85일 이상 20만원". 시5-04)
+    """
+    m = _LATE_Q.search(str(question or ""))
+    if not m:
+        return ""
+    d, ws, out = int(m[1]), [re.sub(r"\s+", "", str(w)) for w in words if len(str(w)) >= 2], []
+    for name, no, body in _sections(context):
+        lns = ((full or {}).get((name, no)) or body).split("\n")
+        unit = re.search(r"단위\s*[:：]\s*(만\s*원|원)", body)
+        up, got = "", []
+        for ln in lns:
+            cells = [x.strip() for x in ln.strip().strip("│").split("│")]
+            first, flat = cells[0], re.sub(r"\s+", "", cells[0])
+            r = re.search(r"기간이?(?:(\d+)(일|개월|년)(초과|이상)(?:인경우로서|하고|,)?)?(?:(\d+)(일|개월|년)(이내|이하|미만))?", flat)
+            if ln.strip().startswith("│") and r and (r[1] or r[4]) and re.match(r"(?:\d{1,2}\)|[가-하]\)|\(\d+\)|[①-⑳])", first):
+                k = {"일": 1, "개월": 30.4, "년": 365}
+                lo, hi = int(r[1]) * k[r[2]] if r[1] else None, int(r[4]) * k[r[5]] if r[4] else None
+                if any(x is not None and u != "일" and abs(d - x) <= 3 for x, u in ((lo, r[2]), (hi, r[5]))):
+                    continue                              # "1개월" 은 28~31일이라 경계 가까이는 가르지 않음
+                if (lo is None or d > lo or r[3] == "이상" and d == lo) and (hi is None or d < hi or r[6] != "미만" and d == hi):
+                    val = " / ".join(x for x in cells[1:] if x and not re.match(r"(?:법|영|규칙)\s*제", x))
+                    if val and up:
+                        got.append((sum(w in re.sub(r"\s+", "", up) for w in ws), f"[{up[:90]}] \"{first[:50]}\" → {val[:90]}"))
+            elif re.match(r"(?:[가-힣]|\d{1,2})[.)]\s", first) and len(first) > 8:
+                up = re.sub(r"\s+", " ", first)
+        got = [x for s, x in sorted(got, key=lambda y: -y[0]) if s >= 1][:4]
+        if got:
+            out.append(f"- 「{name}」 {no}" + (f"(단위: {unit[1]})" if unit else "") + f" 에서 {d}일이 드는 줄: " + " ; ".join(got))
+    return "\n".join(out[:2])
+
+
+_HOUR_Q = re.compile(r"(\d{1,2}(?:\.\d+)?)\s*시간(?:을|\s*동안|\s*정도)?\s*(?:을\s*)?(?:일했|일하|일한|근무|근로|더\s*일)")
+_WAGE_Q = re.compile(rf"(?:통상\s*시급|통상임금|시급)[은는이가]?\s*(?:시간당\s*)?({_AMT})\s*원")
+
+
+def holiday_pay_hint(question: str, context: str) -> str:
+    """휴일에 일한 시간의 임금과 가산. 가산분(50%·100%)만 셈하고 일한 시간의 임금을 빠뜨림(환6-08: 192,000원을 72,000원으로)."""
+    q = _COMMA.sub("", str(question or ""))
+    if not re.search(r"휴일|주휴일", q) or not re.search(r"휴일근로[\s\S]{0,300}100분의\s*100", str(context or "")):
+        return ""
+    h, w = _HOUR_Q.search(q), _WAGE_Q.search(q)
+    if not h or not w or not amount(w[1]):
+        return ""
+    n, p = float(h[1]), amount(w[1])
+    if not 0 < n <= 24:
+        return ""
+    a, b = min(n, 8), max(0, n - 8)
+    add = a * .5 + b
+    return (f"- 휴일근로 {n:g}시간, 통상시급 {p:,.0f}원(「근로기준법」 제56조제2항): 일한 시간의 임금 {n:g}시간분 {n * p:,.0f}원 + 가산 {add * p:,.0f}원(8시간까지 50% × {a:g}시간"
+            + (f", 넘은 {b:g}시간은 100%" if b else "") + f") = **{(n + add) * p:,.0f}원**. 월급에는 쉬는 날의 유급분(주휴수당)만 들어 있으므로 일한 대가를 물으면 이 합계다. 가산분만 물으면 {add * p:,.0f}원. 상시 4명 이하 사업장에는 가산 규정이 적용되지 않는다.")

@@ -607,6 +607,13 @@ def run_lab(path: str) -> int:
     out_path = os.path.join(OUTDIR, f"lab_{datetime.now():%Y%m%d_%H%M%S}.json")
     os.makedirs(OUTDIR, exist_ok=True)
     out = {"name": lab.get("name", ""), "results": []}
+    seed0 = ""
+    if any(it.get("think") for it in items):
+        import settings
+        settings.load()                                   # 설정을 읽은 뒤에 불러와야 함
+        import ai_client  # noqa: F401
+        import kv_reuse
+        seed0 = kv_reuse.THINK_SEED
     for i, it in enumerate(items, 1):
         prompt = "".join(parts.get(k, k) for k in it["use"]) if it.get("use") else it.get("prompt", "")
         body = {"messages": [{"role": "user", "content": prompt}], "temperature": it.get("temperature", 0), "stream": False,
@@ -621,6 +628,8 @@ def run_lab(path: str) -> int:
                 settings.load()
                 import ai_client
                 import kv_reuse
+                kv_reuse.THINK_STOP = ["</think>"] + list(it.get("stop") or [])
+                kv_reuse.THINK_SEED = it.get("seed") or seed0
                 bud, eff = ai_client.THINK_LEVELS.get(it["think"], (0, ""))
                 ai_client.set_think(it["think"])
                 if bud:

@@ -2564,6 +2564,31 @@ class V184(unittest.TestCase):
         self.assertIn("서울 한도 9억원도 넘으므로", h); self.assertIn("제11조는 이 목록에 없으므로", h)
         self.assertIn("한도(9억원) 이내", main.calcheck.rent_hint("서울 상가를 보증금 3억원, 월세 450만원에 빌렸습니다.", cx))
 
+    def test_sales_table_row_by_business_type(self):
+        cx = ("[식품위생법 시행령] [별표 1] 과징금 산정기준\n가. 식품 제조업ㆍ가공업 외의 영업\n│등급│연간매출액(단위: 백만원)│영업정지 1일에 해당하는 과징금의 금액 (단위: 만원)│\n│11│470 초과 550 이하│66│\n│12│550 초과 650 이하│78│\n"
+              "나. 식품 제조업ㆍ가공업의 영업\n│등급│연간매출액(단위: 백만원)│영업정지 1일에 해당하는 과징금의 금액 (단위: 만원)│\n│5│430 초과 560 이하│27│\n│6│560 초과 1,040 이하│34│")
+        h = main.calcheck.money_table_hint("전년도 총매출액은 5억 2천만원입니다. 과징금은 얼마인가요?", cx)
+        self.assertIn("520백만원", h); self.assertIn("제조업ㆍ가공업의 영업] \"430 초과 560 이하\" 줄 → 27(단위: 만원)", h); self.assertNotIn("78", h)
+        self.assertEqual(main.calcheck.money_table_hint("과징금은 얼마인가요?", cx), "")
+
+    def test_delay_table_row_by_violation(self):
+        cx = ("[자동차관리법 시행령] [별표 2] 과태료의 부과기준\n│구. 이륜 자동차 정기검사를 받지 않은 경우││\n│2) 검사 지연기간이 30일 초과 84일 이 내인 경우│2만원에 31일째부터 더한 금액│\n│3) 검사 지연기간이 85일 이상인 경우│20│\n"
+              "│소. 정기검사를 받지 않은 경우││\n│2) 검사 지연기간이 30일 초과 114일 이내인 경우│4만원에 31일째부터 더한 금액│\n│버. 정기검사 결과 보고││\n│2) 지연 보고 기간이 10일 이상 1개월 미만인 경우│100│")
+        h = main.calcheck.delay_hint("오토바이 정기검사가 95일이나 지났습니다. 과태료는?", cx, ["이륜자동차", "정기검사"])
+        self.assertLess(h.index("85일 이상"), h.index("114일 이내")); self.assertNotIn("1개월 미만", h); self.assertNotIn("84일", h)
+
+    def test_holiday_work_pay(self):
+        cx = "② 휴일근로에 대하여는 1. 8시간 이내의 휴일근로: 통상임금의 100분의 50 2. 8시간을 초과한 휴일근로: 통상임금의 100분의 100"
+        self.assertIn("**192,000원**", main.calcheck.holiday_pay_hint("일요일(주휴일)에 10시간 일했습니다. 통상시급은 12,000원입니다.", cx))
+        self.assertEqual(main.calcheck.holiday_pay_hint("평일에 10시간 일했습니다. 통상시급은 12,000원입니다.", cx), "")
+
+    def test_referenced_sub_table_is_kept(self):
+        t = "Ⅱ. 적재방법\n" + "\n".join(f"{i}. 용기의 재질과 구조에 관한 일반적인 사항을 정한 줄이다 {'가나다라마바사' * 6}" for i in range(1, 40)) \
+            + "\n40. 제4류와 제6류 등 종류를 달리하는 위험물은 함께 적재하지 아니하여야 한다.\n가. 부표 2의 규정에서 혼재가 금지되고 있는 위험물\n[부표 1]\n" + "용기표 줄이다 가나다라마바사\n" * 60 \
+            + "[부표 2]\n혼재기준\n│구분│제4류│제6류│\n│제4류││×│\n│제6류│×││\n비고\n1. ×는 혼재할 수 없음을 표시한다.\n2. 이 표는 지정수량의 1/10 이하의 위험물에 대하여는 적용하지 아니한다."
+        r = main._fit_keep_notes(t, 1500, ["제4류", "제6류", "적재", "위험물"])
+        self.assertIn("│제4류││×│", r); self.assertIn("1/10 이하", r)
+
     def test_scope_split_keeps_facts_for_calculation(self):
         f = ai_client._scope_cuts_facts
         self.assertTrue(f("월세는 한 달에 최대 얼마까지인가요?", "기준금리 가정 및 계산 요청", "6천만원을 월세로. 기준금리는 연 2.5%라고 보고 계산해 주세요. 월세는 한 달에 최대 얼마까지인가요?"))

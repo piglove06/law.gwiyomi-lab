@@ -448,6 +448,7 @@ def prefix_call(prompt: str, temperature: float, max_tokens: int, stage: str, sc
 
 THINK_SEED = "질문의 쟁점과 적용할 조문을 원문에서 하나씩 확인한다.\n"      # 한국어로 생각하게 하는 첫 줄
 THINK_CUT = "\n\n생각은 여기까지 하고, 확인한 내용으로 답을 쓴다."            # 길이를 다 썼을 때 붙이는 마무리
+THINK_STOP = ["</think>"]                          # 여기서 생각을 끝냄. 실험(--lab 의 "stop")에서 답안 초안을 쓰기 시작하는 말을 더해 볼 수 있음
 THINK_SAMPLING = {"top_p": 0.95, "top_k": 20, "min_p": 0.0}
 THINK_TEMP = 0.6
 
@@ -485,7 +486,7 @@ def think_call(prompt: str, temperature: float, max_tokens: int, budget: int, ef
             say("think", THINK_SEED)
             think, toks, _ = complete(parts, THINK_TEMP, budget, "think", slot=slot,
                                       on_text=lambda t: say("think", t),
-                                      extra={**THINK_SAMPLING, "stop": ["</think>"],
+                                      extra={**THINK_SAMPLING, "stop": list(THINK_STOP),
                                              "preserved_tokens": ["<think>", "</think>"]})
             cut = _TL.stop == "limit"
             sec = time.time() - t0
