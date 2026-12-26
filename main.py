@@ -655,6 +655,9 @@ def _line_tree(lines: list, jo: bool = False) -> tuple:
     now = datetime.date.today()
     now = (now.year, now.month, now.day)
     raw = [0 if jo and "①" <= ln[:1] <= "⑳" else _row_level(ln) for ln in lines]
+    k0 = next((i for i, r in enumerate(raw) if r < 9), 0) if jo else 0
+    if k0 and raw[k0 - 1] == 9:
+        raw[k0 - 1] = -1                                  # "제83조(…) … 다음 각 호 …" 본문은 모든 호의 상위. 빠지면 "적용하지 아니한다" 같은 뜻이 뒤집힘
     lv, ups, old, st, mask = [], [], [], [], []           # st = 지금 열려 있는 상위 줄 [(번호, 지난 기준인지)]
     note, nn, nstyle, boxed = False, 0, 9, False
     for i, ln in enumerate(lines):
@@ -668,9 +671,12 @@ def _line_tree(lines: list, jo: bool = False) -> tuple:
             no = _row_no(ln)
             if nn == 0:
                 nstyle = raw[i]
-            if raw[i] == nstyle and no == nn + 1:
+            # 열린 제목의 다음 번호이고, 문장이 아니며, 바로 아래 표가 오면 비고 항목이 아니라 다음 제목("6. 2009년 1월 1일 이후 제작자동차")
+            head = any(raw[j] == raw[i] and _row_no(lines[j]) + 1 == no for j, _ in st) and not re.search(r"[다함음것][.)]*$", ln.strip()) \
+                and any(re.match(r"\[|\(표 —|│|▶", x) for x in lines[i + 1:i + 3])
+            if raw[i] == nstyle and no == nn + 1 and not head:
                 nn, raw[i] = no, 9
-            elif raw[i] == nstyle or any(raw[j] == raw[i] and _row_no(lines[j]) + 1 == no for j, _ in st):
+            elif head or raw[i] == nstyle or any(raw[j] == raw[i] and _row_no(lines[j]) + 1 == no for j, _ in st):
                 note = False
             else:
                 raw[i] = 9
@@ -678,8 +684,9 @@ def _line_tree(lines: list, jo: bool = False) -> tuple:
         lv.append(raw[i] + 10 * ln.startswith("│"))
         while st and lv[st[-1][0]] >= lv[i]:
             st.pop()
-        m = _UNTIL_RE.search(ln) if len(ln) < 160 and "적용" in ln else None
-        gone = bool(m) and tuple(int(x) for x in m.groups()) < now
+        ds = _UNTIL_RE.findall(ln) if len(ln) < 160 and "적용" in ln else []
+        # 제목 꼴("2019년 12월 31일까지 적용되는 기준")만. "…까지 가목의 기준을 적용한다." 같은 문장이나 "이후" 값이 같이 있는 줄은 현행일 수 있음
+        gone = bool(ds) and all(tuple(int(x) for x in d) < now for d in ds) and "이후" not in ln and not re.search(r"다\.?$", ln.strip())
         ups.append([j for j, _ in st])
         old.append(gone or any(g for _, g in st))
         if raw[i] < 9:
@@ -735,12 +742,17 @@ def _pick_rows(lines: list, keywords, cap: int, skip=()) -> list:
                 break
     if not w:
         return []
-    raw, lv, ups, old, _note = _line_tree(lines)
+    raw, lv, ups, old, note = _line_tree(lines)
     hits = [{k for k in w if k in ln} for ln in sq]
     # 상위 제목에만 있는 낱말도 절반으로 침("2. 생활진동 규제기준" 아래의 주거지역 행이 소음 표의 주거지역 행보다 앞서게)
     sc = [sum(w[k] for k in h) + 0.5 * sum(w[k] for k in set().union(set(), *(hits[j] for j in up)) - h) if h else 0.0 for h, up in zip(hits, ups)]
     if not any(re.match(r"(?:19|20)\d\d", k) for k in keywords or []):
         sc = [x * 0.3 if o else x for x, o in zip(sc, old)]             # "2019년 12월 31일까지 적용되는 기준" 은 뒤로
+    twice: set = set()                                    # 표마다 되풀이되는 같은 비고는 한 번만
+    for i, ln in enumerate(sq):
+        if note[i]:
+            sc[i] = 0.0 if ln[:40] in twice else sc[i] * 0.7
+            twice.add(ln[:40])
     top = max(sc)
     keep, used = set(), 0
     for i in sorted(range(n), key=lambda q: (-sc[q], q)):
@@ -756,6 +768,10 @@ def _pick_rows(lines: list, keywords, cap: int, skip=()) -> list:
                 break
         if raw[i] < 9 and lines[i].rstrip("│").endswith(("경우", "행위", "다음", "같다", "각 호", ":")) or not lines[i].startswith("│"):
             need |= {j for j in range(i + 1, min(n, i + 3)) if lv[j] > lv[i] or raw[j] == 9}      # 바로 아래 하위 항목·이어지는 글
+            if raw[i] < 9 and sc[i] >= 0.9 * top:         # 질문에 꼭 맞는 제목("2. 생활진동 규제기준")이면 그 아래 표까지
+                e = next((j for j in range(i + 1, n) if raw[j] < 9 and lv[j] <= lv[i]), n)
+                if sum(len(lines[j]) + 1 for j in range(i + 1, e) if not note[j]) <= cap * 0.7:
+                    need |= {j for j in range(i + 1, e) if not note[j]}
         need -= keep | set(skip)
         cost = sum(len(lines[j]) + 1 for j in need)
         if used + cost > cap:
@@ -812,7 +828,7 @@ def _key_lines(context: str, text: str) -> str:
         hits = [{k for k in w if k in x} for x in qs]
         for i, h in enumerate(hits):
             up = set().union(set(), *(hits[j] for j in ups[i]))
-            if h and len(h | up) >= 2:
+            if h and len(h | up) >= 2 and not re.fullmatch(r"\([^()]*\)", ls[i]):       # 조 제목만 있는 줄은 뺌
                 cand.append((sum(w[k] for k in h) + 0.8 * sum(w[k] for k in up - h), ui, i, ups[i]) if not old[i] else (0.0, ui, i, ups[i]))
     if not cand:
         return ""
@@ -823,7 +839,7 @@ def _key_lines(context: str, text: str) -> str:
         name, ls = units[ui]
         if (ui, i) in seen or (ui, ls[i][:60]) in seen:
             continue
-        one = f"- {name} — " + " > ".join([_clip_line(ls[j], list(w), 170) for j in up if len(ls[j]) > 12] + [_clip_line(ls[i], list(w), 480)])
+        one = f"- {name} — " + " > ".join([_clip_line(ls[j], list(w), 170) for j in up if len(ls[j]) > 12 and not re.fullmatch(r"\([^()]*\)", ls[j])] + [_clip_line(ls[i], list(w), 480)])
         if used + len(one) > KEY_LINES_CHARS:
             continue
         out.append(one)
@@ -847,8 +863,9 @@ def _lex_lines(f: dict, a: dict) -> tuple:
         bp = a.get("구분") == "별표" or str(a.get("조문제목", "")).startswith("[별표")
         t = _strip_amend(t)
         ls = [x.strip() for x in (_compact_bp(t) if bp else t).split("\n") if x.strip()]
-        _LEX_CACHE[k] = (ls, [re.sub(r"\s+", "", x) for x in ls], _line_tree(ls, not bp))
-    return _LEX_CACHE[k]
+        got = _LEX_CACHE[k] = (ls, [re.sub(r"\s+", "", x) for x in ls], _line_tree(ls, not bp))
+        return got
+    return _LEX_CACHE.get(k) or ([], [], ([], [], [], [], []))
 
 
 def _lex_units(question: str, flat: list) -> list:
@@ -882,8 +899,8 @@ def _lex_units(question: str, flat: list) -> list:
         if best:
             got.append((best, len(got), f, a))
     got.sort(key=lambda x: (-x[0], x[1]))
-    third = got[2][0] if len(got) > 2 else 0.0
-    return [(f, a) for s, _, f, a in got[:2] if s >= 1.25 * third]
+    third = got[2][0] if len(got) > 2 else 0.0            # 비교할 3등이 없으면 1등만
+    return [(f, a) for n_, (s, _, f, a) in enumerate(got[:2 if third else 1]) if s >= 1.25 * third and (n_ == 0 or s >= 0.8 * got[0][0])]
 
 
 def _best_notes_pos(t: str, keywords, default: int) -> int:
@@ -1200,7 +1217,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.79"
+VERSION = "1.80"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -2015,7 +2032,7 @@ def verify_claims(question: str, answered: str, answer: str, laws: list, context
             jo = f"제{no}조" + (f"의{gaji}" if gaji else "")
             hit = [p for p in _penal_items(body) if money & p[0]]
             goal = {g for p in hit for g in p[1]}
-            rest = [(nz(l), f"제{n}조" + (f"의{g}" if g else "")) for l, n, g, _ in _walk_cites("\n".join(x for x in a.split("\n") if jo not in nz(x)))]
+            rest = [(nz(l), f"제{n}조" + (f"의{g}" if g else "")) for l, n, g, _ in _walk_cites("\n".join(re.split(r"제\s*%s\s*조%s" % (no, r"\s*의\s*" + gaji if gaji else r"(?!\s*의)"), x)[0] for x in a.split("\n")))]
             tie = any(nz(law) + g in ks0 or g in nz(user) or (nz(law), g) in rest for g in goal)
             # 벌칙에 적힌 위반 내용이 질문에 나온 말이면 의무 조문을 안 받았어도 맞는 벌칙일 수 있음
             if goal:
@@ -3667,6 +3684,7 @@ class _LoggedSteps(list):
             pass
 
 
+EDIT_FIX = os.getenv("EDIT_FIX", "1") != "0"
 THINK_DEFAULT = os.getenv("THINK_DEFAULT", "off").strip().lower()
 
 
@@ -3689,11 +3707,24 @@ def _answer_live(req: AskRequest, q: str, context: str, steps) -> tuple[str, dic
     return text, {"thinking": info}
 
 
+def _send_laws(steps, keep: list) -> None:
+    """답을 쓰기 전에, 모은 조문을 화면 오른쪽에 먼저 보냅니다(중요한 순서로 최대 16개). 기록·저장본에는 안 들어갑니다."""
+    live = getattr(steps, "live", None)
+    if live is None:
+        return
+    laws: dict = {}
+    for f, a, _t in keep[:16]:
+        d = laws.setdefault(id(f), {**{k: f.get(k) for k in ("name", "level", "kind", "enforced", "promulgation_no", "mst", "id", "target")}, "articles": []})
+        d["articles"].append({k: (str(v)[:6000] if k == "조문내용" else v) for k, v in a.items()
+                              if k in ("조문번호", "조문가지번호", "조문제목", "조문내용", "구분", "파일링크", "조문여부")})
+    live.append(("laws", json.dumps(list(laws.values()), ensure_ascii=False)))
+
+
 def _live_msgs(live: list, sent: int) -> tuple[list, int]:
     """아직 안 보낸 글 조각을 종류별로 이어 붙여 [{"k", "t"}…] 로. 두 번째 값은 다음에 볼 위치."""
     out, n = [], len(live)
     for k, t in live[sent:n]:
-        if out and out[-1]["k"] == k and k != "reset":
+        if out and out[-1]["k"] == k and k not in ("reset", "laws"):
             out[-1]["t"] += t
         else:
             out.append({"k": k, "t": t})
@@ -4724,23 +4755,24 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             #   v1.66 첫 배포에서 묶음 표기를 늘 쓰게 했더니 11-20 평가 '누출검사 다음 기한' 에서 선별이 21개 → 5개로
             #   줄고 답이 틀려 되돌림 — 한도 안이면 줄마다 [법령명] 을 붙인 예전 표기가 더 잘 고름.
             groups, n_form, _form_ask = [], 0, bool(_FORM_ASK_RE.search(req.question))
+            _how = os.getenv("SELECT_LIST", "full").strip().lower()      # full = 줄마다 법령명 / group = 법령명은 묶음 머리에 / title = 묶음 + 제목만
             for i, (f, a_) in enumerate(flat):
                 if not _form_ask and _is_form_article(a_, f):
                     n_form += 1
                     continue
                 if not groups or groups[-1][0] != f["name"]:
                     groups.append((f["name"], []))
-                groups[-1][1].append((i + 1, label_of(a_)))
+                groups[-1][1].append((i + 1, (a_.get("조문제목") or "").strip() or label_of(a_) if _how == "title" else label_of(a_)))
 
             def _cat(gs, compact=True):
                 if not compact:
                     return "\n".join(f"{n}. [{nm}] {lb}" for nm, ls in gs for n, lb in ls)
                 return "\n".join(["(법령명은 묶음 첫 줄 [ ] 에 한 번만 적었다. 그 아래 번호들은 그 법령의 조문이다)"]
                                  + [ln for nm, ls in gs for ln in [f"[{nm}]"] + [f"{n}. {lb}" for n, lb in ls]])
-            cat_sel = _cat(groups, compact=False)
+            cat_sel = _cat(groups, compact=_how in ("group", "title"))
             n_sel = ai_client.count_tokens(ai_client.select_prompt(q_sel, cat_sel))
             n_full = n_sel
-            if n_sel > lim:
+            if n_sel > lim and _how not in ("group", "title"):
                 cat_sel = _cat(groups)
                 n_sel = ai_client.count_tokens(ai_client.select_prompt(q_sel, cat_sel))
             steps.append({"name": "선별 목록",
@@ -5291,6 +5323,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             "detail": f"{n_laws}개 법령 / 조문 {len(keep)}개 / {n_tok:,}토큰 "
                       f"(예산 {budget:,}, 컨텍스트 {ctx_n:,})",
         })
+        _send_laws(steps, keep)
         return context, n_laws, n_tok, keep, dropped, _cut_keys
 
     _shared = None
@@ -5582,8 +5615,13 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             _probs0 = [dict(p) for p in probs]
             if probs:
                 steps.append({"name": "다시 쓰는 중", "detail": " / ".join(f"[{p['kind']}] {p['fix'][:60]}" for p in probs[:3])})
-                text2 = ai_client.answer_revised(q_for_answer, context, probs)
-                _trunc2 = applog.last_finish("answer") == "length"
+                # 판정을 다시 따져야 하는 것(코드 검사·결론 모순·잘림)은 전체를 다시 쓰고, 나머지는 틀린 문장만 고침
+                _only = EDIT_FIX and not _cv and all(p.get("kind") in ("원문불일치", "원문없음", "전제위반") for p in probs)
+                text2 = ai_client.answer_edits(q_for_answer, text, context, probs) if _only else None
+                _edited, _t0 = text2 is not None, text
+                if not _edited:
+                    text2 = ai_client.answer_revised(q_for_answer, context, probs)
+                _trunc2 = not _edited and applog.last_finish("answer") == "length"
                 if _neg and "【결론】" in text2:
                     pre2 = text2[:text2.index("【결론】")]
                     if pre2.strip() and re.search(r"제공된\s*(\[?조문|원문)", pre2):
@@ -5595,7 +5633,9 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                 # 고쳐 쓰다 더 틀린 것(다시 쓴 답 30건 중 8건이 오답이었음). 첫 답이 잘렸거나 판정이 모순이면 새 답이 낫다고 봄
                 _bad1 = bool(_trunc) or any(p.get("kind") in ("결론모순", "숫자비교", "잘림") for p in probs)
                 _worse = {p["kind"] for p in _cv2} if len(_cv2) > len(_cv) and not _bad1 else set()
-                if _worse:
+                if _edited and text2 == text:
+                    pass
+                elif _worse:
                     probs = [dict(p, kind=p["kind"] + "(다시 쓴 답이 " + "·".join(sorted(_worse)) + " 오류라 버림)") for p in probs]
                 elif "【결론】" in text2 and len(text2) > 80 and "【근거】" in text2 and (_c2 >= max(1, _c1 // 2) or not _c1) and _keep_secs:
                     text, _trunc, _rewritten = text2, _trunc2, True
@@ -5607,7 +5647,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                 else:
                     probs = [dict(p, kind=p["kind"] + "(다시 쓴 답 버림)") for p in probs]
                 steps.append({"name": "답변 검토",
-                              "detail": f"오류 {len(probs)}건 → 고쳐 다시 씀: "
+                              "detail": f"지적 {len(probs)}건 → " + ("고쳐 다시 씀: " if not _edited else "원문과 다시 맞춰 보니 고칠 것 없음: " if text2 == _t0 else "틀린 문장만 고침: ")
                                         + " / ".join(f"[{p['kind']}] {p['fix'][:60]}" for p in probs)})
             elif not ai_client.REVIEW_STATS.get("ok", True):
                 steps.append({"name": "답변 검토", "detail": "검토 실패(응답 오류) — 처음 답변을 그대로 씁니다"})

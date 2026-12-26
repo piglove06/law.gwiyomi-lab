@@ -43,7 +43,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FLAG_DIR = flags.FLAG_DIR
 
 LOCK = threading.RLock()                 # ai_client._call_local 도 이 잠금을 씁니다
-PREFIX_STAGES = ("answer", "clarify", "review")
+PREFIX_STAGES = ("answer", "clarify", "review", "edit")
 MIN_PREFIX_CHARS = 1500
 CHAIN_TTL = 900.0
 SLOT_DIR = os.path.join(HERE, "_cache", "slots")      # llm_start.bat 의 --slot-save-path _cache\slots 와 같은 곳
@@ -336,7 +336,7 @@ def _prefix_parts(stage: str, full: str):
             applog.warn(f"KV 조문 묶음 저장·복원 건너뜀(1시간 뒤 다시 — llama-server 를 --slot-save-path 로 띄웠는지 확인): "
                         f"{type(e).__name__}: {e}")
             return [full], False
-    if stage == "review":                                # 예전 순서(prompt_legacy)에서는 검토에 고정 앞부분이 거의 없음
+    if stage in ("review", "edit"):                      # 예전 순서(prompt_legacy)에서는 검토에 고정 앞부분이 거의 없음
         return [full], False
     st = _PFX.setdefault(stage, {"last": "", "text": "", "ids": None, "file": ""})
     last, st["last"] = st["last"], full

@@ -967,6 +967,7 @@ function renderHistory(){
   ).join("") + "</ul>";
   $("hist").querySelectorAll("li").forEach(li => li.onclick = () => {
     const h = history[li.dataset.i];
+    LIVE_MUTE = true;
     $("q").value = h.q;
     // v1.64 — 지금 질문의 되묻기 양식이 남아 있으면 기록과 섞여 보입니다(먼저 답하고 묻기 양식 포함)
     $("clarify").innerHTML = "";
@@ -1081,6 +1082,21 @@ function thinkBox(t){
 
 // 서버가 쓰는 대로 보내는 글(추론 → 답 초안)을 답변 칸에 이어 보여줍니다. 최종 답이 오면 통째로 바뀝니다.
 // 기록·PDF·복사 대상(LAST_RESULT)에는 넣지 않습니다.
+// 모은 조문을 답보다 먼저 오른쪽에 보여줍니다. 답이 나오면 renderLaws 가 인용된 조문으로 바꿉니다.
+function previewLaws(laws){
+  let n = 0;
+  $("laws").innerHTML = '<div class="empty">답을 쓰는 동안 먼저 보여 드리는 조문입니다. 답이 나오면 인용된 조문으로 바뀝니다.</div>'
+    + laws.map(l => `<div class="law"><div class="law-head"><strong>${esc(l.name)}${l.level ? `<span class="lvl">${esc(l.level)}</span>` : ""}</strong>`
+      + `<span class="seal">${l.enforced ? "시행 " + esc(l.enforced) : ""}</span></div><div class="law-body">`
+      + (l.articles || []).map(a => {
+          const body = articleView(a);
+          const no = a.조문번호 ? `제${a.조문번호}조${a.조문가지번호 ? "의" + a.조문가지번호 : ""} ` : "";
+          return !body ? "" : n++ < 2 ? body : `<details class="more"><summary>${esc(no + (a.조문제목 || ""))}</summary>${body}</details>`;
+        }).join("") + "</div></div>").join("");
+}
+
+let LIVE_MUTE = false;      // 답을 받는 중에 기록을 열면, 쓰는 중인 글이 그 위를 덮지 않게 멈춤
+
 function liveWriter(){
   const box = $("answer"), t0 = {t: 0};
   let think = "", ans = "", bar = "", opened = null, shown = false;
@@ -1103,6 +1119,8 @@ function liveWriter(){
   }
   return {
     add(m){
+      if(LIVE_MUTE) return;
+      if(m.k === "laws"){ try{ previewLaws(JSON.parse(m.t)); }catch(_){} return; }
       if(!t0.t) t0.t = Date.now();
       if(m.k === "reset"){
         think = ans = ""; t0.t = 0; box.className = "";
@@ -1119,6 +1137,7 @@ function liveWriter(){
       draw();
     },
     step(p){
+      if(LIVE_MUTE) return;
       if(p.draft){
         ans = p.draft; bar = "초안입니다. 조문 원문과 대조하는 중이라 내용이 바뀔 수 있습니다";
         box.className = "answer draft"; draw();
@@ -1132,7 +1151,8 @@ function liveWriter(){
 
 async function ask(skipClarify, extra, round){
   const base = $("q").value.trim();
-  if(!base) return;
+  if(!base || $("go").disabled) return;      // 답을 받는 중이면 겹쳐 묻지 않음(Ctrl+Enter)
+  LIVE_MUTE = false;
 
   // 진행 중이던 질문과 다르면 새 질문입니다. 이전 상태를 모두 버립니다.
   // v1.33 — 참고할 법령이 바뀌어도 새 질문으로 봅니다.
@@ -1578,7 +1598,7 @@ $("clearhist").onclick = () => {
 // ★ v1.64 — 화면 판 번호. 서버가 지금 디스크의 index.html 에서 이 값을 읽어 돌려주므로(api_version 의 ui),
 //   다르면 브라우저가 예전 화면을 들고 있는 것입니다. 예전에는 서버 버전(VERSION)과 비교해 v1.50 부터
 //   늘 "파이썬 파일도 교체하세요" 가 빨갛게 떴습니다. index.html 을 바꾸면 이 값을 올리세요.
-const UI_VERSION = "1.79";
+const UI_VERSION = "1.80";
 fetch("/api/version").then(r => r.json()).then(d => {
   if(d.ui && d.ui !== UI_VERSION){
     $("vbadge").innerHTML =

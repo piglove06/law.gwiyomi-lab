@@ -1521,6 +1521,98 @@ def answer_revised(question: str, context: str, problems: list) -> str:
     return _strip_revision_notes(answer(q, context))
 
 
+EDIT_PROMPT = """너는 법령 답변 교정자다. [답변]에서 [지적]이 가리키는 문장만 [조문 원문]에 맞게 고친다.
+
+규칙
+1. 먼저 지적이 맞는지 [조문 원문]으로 확인한다. 지적이 틀렸거나, 고쳐도 뜻이 달라지지 않거나, 답에 없는 말을 문제 삼은 것이면 고치지 않는다.
+2. edits — 고칠 문장마다 find 에 [답변]의 그 문장(한 줄 안)을 **글자 그대로** 복사하고, replace 에 고친 문장을 쓴다. 지워야 하는 문장이면 replace 는 빈칸.
+3. 같은 잘못이 【결론】·【계산】·【설명】에 되풀이되면 모두 고친다. 고친 뒤 【결론】과 나머지의 판정·수치가 같아야 한다.
+4. 지적과 상관없는 문장은 건드리지 않는다. 【 】 머리표는 find 에 넣지 않는다.
+5. 고칠 것이 없으면 edits 를 빈 목록으로 둔다.
+JSON 하나만 출력한다: {{"edits": [{{"find": "...", "replace": "..."}}]}}
+
+[질문]
+{question}
+
+[답변]
+{answer}
+
+[지적]
+{notes}
+
+[조문 원문]
+{context}
+"""
+EDIT_SCHEMA = {
+    "type": "object",
+    "properties": {"edits": {"type": "array", "maxItems": 6, "items": {
+        "type": "object",
+        "properties": {"find": {"type": "string", "maxLength": 400}, "replace": {"type": "string", "maxLength": 500}},
+        "required": ["find", "replace"]}}},
+    "required": ["edits"],
+}
+
+
+def apply_edits(text: str, edits: list) -> tuple:
+    """
+    고칠 문장들을 답에 반영합니다. (새 답, 반영한 수, 못 찾은 수). 굵게·밑줄 표시와 띄어쓰기 차이는 무시하고 찾습니다.
+    같은 문장이 【결론】과 【설명】에 있으면 모두 바꿉니다. 낱말 중간이거나 여러 줄에 걸치거나, 짧은 말이 여러 곳에 나오면 못 찾은 것으로 봅니다.
+    """
+    done, miss, seen = 0, 0, set()
+    for e in edits or []:
+        f, r = str((e or {}).get("find") or "").strip(), str((e or {}).get("replace") or "").strip()
+        key = re.sub(r"[\s*_]+", "", f)
+        if len(key) < 6 or "【" in f or "【" in r or key == re.sub(r"[\s*_]+", "", r) or key in seen:
+            continue
+        seen.add(key)
+        at = [n for n, ch in enumerate(text) if not re.match(r"[\s*_]", ch)]
+        spans = [(at[m.start()], at[m.end() - 1] + 1) for m in re.finditer(re.escape(key), "".join(text[n] for n in at))]
+        whole = [(i, j) for i, j in spans if "\n" not in text[i:j] and not re.search(r"[가-힣A-Za-z0-9」)]$", re.sub(r"[*_]+$", "", text[:i]))]
+        if not whole or "\n" in r or (len(spans) > 1 and not re.search(r"[.다요음함]$", f)):
+            miss += 1
+            continue
+        for i, j in reversed(whole):
+            for mk in ("**", "__"):                       # 짝이 안 맞는 표시만 함께 뺌
+                if text[i:j].count(mk) % 2:
+                    if text[:i].endswith(mk):
+                        i -= 2
+                    elif text[j:j + 2] == mk:
+                        j += 2
+                    else:
+                        q, eol = text.find(mk, j), (text + "\n").find("\n", j)
+                        text = text[:q] + text[q + 2:] if 0 <= q < eol else text
+            a, b = text.rfind("\n", 0, i) + 1, (text + "\n").find("\n", j)
+            if not r and re.fullmatch(r"[ \t]*(?:[-·•]|\d{1,2}\.)?[ \t]*", text[a:i] + text[j:b]):
+                i, j = a, min(len(text), b + 1)           # 항목이 통째로 지워지면 글머리까지
+            text = text[:i] + r + text[j:]
+        done += 1
+    return re.sub(r"\n{3,}", "\n\n", text).strip(), done, miss
+
+
+def answer_edits(question: str, answer_text: str, context: str, problems: list):
+    """
+    검토 지적이 가리키는 문장만 고칩니다. 반환: 고친 답(고칠 것이 없으면 받은 답 그대로), 쓸 수 없으면 None(→ 전체 다시 쓰기).
+    답 전체를 다시 쓰면 12초쯤 더 걸리고, 멀쩡하던 곳이 틀리게 바뀌는 일이 있음(다시 쓴 답 30건 중 8건이 오답이었음).
+    """
+    notes = "\n".join(f"- [{p['kind']}] \"{p['quote']}\" → {p['fix']}" for p in problems)
+    if ctx_first():
+        prompt = ctx_block(context) + _instr_only(EDIT_PROMPT, "[조문 원문]\n{context}").format(question=question, answer=answer_text, notes=notes)
+    else:
+        prompt = EDIT_PROMPT.format(question=question, answer=answer_text, notes=notes, context=context)
+    try:
+        obj, _raw = call_json(prompt, EDIT_SCHEMA, temperature=0, max_tokens=1200, stage="edit")
+    except AiError:
+        return None
+    if not isinstance(obj, dict) or not isinstance(obj.get("edits"), list):
+        return None
+    text, done, miss = apply_edits(answer_text, obj["edits"])
+    concl = lambda t: re.sub(r"\s+", "", (re.search(r"【결론】(.*?)(?=【|\Z)", t, re.S) or [""] * 2)[1])
+    # 결론이 비었거나, 일부만 반영돼 결론과 본문이 어긋날 수 있으면 쓰지 않음
+    if (miss and (not done or concl(text) != concl(answer_text))) or (concl(answer_text) and len(concl(text)) < 10):
+        return None
+    return _tidy_answer(text) if done else answer_text
+
+
 CONCLUSION_FIX_PROMPT = """아래 [답변]에는 【결론】이 빠져 있다. [답변]의 【계산】·【설명】이 내린 판정 그대로 【결론】 블록만 쓴다.
 
 규칙

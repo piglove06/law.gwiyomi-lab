@@ -5,6 +5,7 @@
 
 사고 경위는 CODE_NOTES.md 4장의 같은 함수 항목에 있습니다.
 """
+import json
 import os
 import re
 import subprocess
@@ -1989,6 +1990,75 @@ class V177(unittest.TestCase):
         self.assertNotIn("재활용시설", got["ctx"])         # 정의 조문이 끌어오는 것은 질문 낱말이 든 2개까지
 
 
+class V180Edits(unittest.TestCase):
+    """v1.80 — 검토 지적은 틀린 문장만 고침."""
+    A = ("【결론】\n폐유는 **60일**까지 보관할 수 있습니다. 배출자는 __신고해야 합니다__.\n\n【근거】\n- 「폐기물관리법 시행규칙」 별표 5 | 보관 기한\n\n"
+         "【설명】\n1. 폐유는 보관이 시작된 날부터 **60일**을 넘겨 보관할 수 없습니다.\n2. 장부는 5년간 보존합니다.")
+
+    def test_apply(self):
+        t, d, m = ai_client.apply_edits(self.A, [{"find": "폐유는 60일까지 보관할 수 있습니다.", "replace": "폐유는 **45일**까지 보관할 수 있습니다."},
+                                                 {"find": "폐유는 보관이 시작된 날부터 **60일**을 넘겨 보관할 수 없습니다.", "replace": "폐유는 보관이 시작된 날부터 **45일**을 넘겨 보관할 수 없습니다."},
+                                                 {"find": "장부는 5년간 보존합니다.", "replace": ""}, {"find": "없는 문장입니다. 정말로", "replace": "x"}])
+        self.assertEqual((d, m), (3, 1))
+        self.assertNotIn("60일", t)
+        self.assertEqual(t.count("**45일**"), 2)
+        self.assertNotIn("2.", t)                           # 빈 글머리는 지움
+        self.assertIn("__신고해야 합니다__", t)
+
+    def test_markers_stay_paired(self):
+        t, d, _ = ai_client.apply_edits("기한은 **60일 이내**입니다.", [{"find": "60일 이내입니다.", "replace": "**45일 이내**입니다."}])
+        self.assertEqual((t, d), ("기한은 **45일 이내**입니다.", 1))
+
+    def test_same_sentence_everywhere(self):
+        t = "【결론】\n200만원 이하의 과태료 대상입니다.\n\n【설명】\n- 200만원 이하의 과태료 대상입니다."
+        e = {"find": "200만원 이하의 과태료 대상입니다.", "replace": "300만원 이하의 과태료 대상입니다."}
+        self.assertNotIn("200만원", ai_client.apply_edits(t, [e])[0])
+        r = {"find": "변경신고를 해야 합니다.", "replace": "14일 이내에 변경신고를 해야 합니다."}
+        self.assertEqual(ai_client.apply_edits("변경신고를 해야 합니다.\n- 변경신고를 해야 합니다.", [r, r])[0].count("14일"), 2)      # 두 번 붙지 않음
+
+    def test_not_inside_a_word(self):
+        t = "- 특정토양오염관리대상시설 신고 의무가 없습니다.\n- 관리대상시설 신고 의무가 없습니다."
+        got = ai_client.apply_edits(t, [{"find": "관리대상시설 신고 의무가 없습니다.", "replace": "관리대상시설 신고 의무가 있습니다."}])[0]
+        self.assertEqual(got, "- 특정토양오염관리대상시설 신고 의무가 없습니다.\n- 관리대상시설 신고 의무가 있습니다.")
+        t = "- 「토양환경보전법」 제13조제1항\n- 「물환경보전법」 제13조제1항"                  # 어느 줄인지 모르면 안 고침
+        self.assertEqual(ai_client.apply_edits(t, [{"find": "제13조제1항", "replace": "제14조"}])[1:], (0, 1))
+
+    def test_unsafe_edits_fall_back(self):
+        import unittest.mock as um
+        A = "【결론】\n변경신고 의무가 없습니다.\n\n【근거】\n- 「토양환경보전법」 제12조\n\n【설명】\n- 신고하지 않으면 200만원 이하의 과태료가 부과됩니다."
+        for e in ([{"find": "변경신고 의무가 없습니다.", "replace": ""}],                                   # 결론이 빔
+                  [{"find": "변경신고 의무가 없습니다.", "replace": "신고해야 하며 어기면 300만원 이하의 과태료입니다."}, {"find": "어기면 200만원을 냅니다.", "replace": "x"}]):      # 결론만 바뀜
+            with um.patch.object(ai_client, "call_json", lambda p, s, **k: ({"edits": e}, "")):
+                self.assertIsNone(ai_client.answer_edits("q", A, "c", [{"kind": "원문불일치", "quote": "a", "fix": "b"}]))
+
+    def test_nothing_to_fix(self):
+        for e in ([], [{"find": "장부는 5년간 보존합니다.", "replace": "장부는 **5년간** 보존합니다."}], [{"find": "【결론】", "replace": "x"}], [{"find": "짧다", "replace": "y"}]):
+            self.assertEqual(ai_client.apply_edits(self.A, e)[1:], (0, 0))
+            self.assertEqual(ai_client.apply_edits(self.A, e)[0], self.A)
+
+    def test_answer_edits(self):
+        import unittest.mock as um
+        P = [{"kind": "원문불일치", "quote": "45일을 초과", "fix": "60일 → 45일"}]
+        run = lambda obj: ai_client.answer_edits("질문", self.A, "조문", P)
+        with um.patch.object(ai_client, "call_json", lambda p, s, **k: ({"edits": [{"find": "폐유는 **60일**까지 보관할 수 있습니다.", "replace": "폐유는 **45일**까지 보관할 수 있습니다."}]}, "")):
+            self.assertIn("**45일**까지", run(0))
+        with um.patch.object(ai_client, "call_json", lambda p, s, **k: ({"edits": []}, "")):
+            self.assertEqual(run(0), self.A)
+        for bad in ((None, "x"), ({"edits": [{"find": "답에 없는 문장을 고치라고 함", "replace": "z"}]}, "")):
+            with um.patch.object(ai_client, "call_json", lambda p, s, **k: bad):
+                self.assertIsNone(run(0))                   # → 전체 다시 쓰기
+
+    def test_prompt_shares_context(self):
+        import unittest.mock as um
+        got = {}
+        with um.patch.object(ai_client, "call_json", lambda p, s, **k: (got.update(p=p, stage=k["stage"]), ({"edits": []}, ""))[1]), \
+                um.patch.object(ai_client, "ctx_first", lambda: True):
+            ai_client.answer_edits("질문", self.A, "조문 묶음", [{"kind": "원문없음", "quote": "a", "fix": "b"}])
+        self.assertTrue(got["p"].startswith(ai_client.ctx_block("조문 묶음")[:40]))
+        self.assertIn(got["stage"], kv_reuse.PREFIX_STAGES)
+        self.assertNotIn("{{", got["p"])
+
+
 class V179(unittest.TestCase):
     """v1.79 — 다른 의무의 벌칙, 별표 발췌(지난 기준·비고 순서·묶음 이름), 핵심 줄 다시 적기."""
     A = staticmethod(lambda n, t, c, g="": {"조문번호": n, "조문가지번호": g, "조문제목": t, "조문여부": "조문", "조문내용": f"제{n}조" + (f"의{g}" if g else "") + f"({t}) {c}"})
@@ -2040,6 +2110,27 @@ class V179(unittest.TestCase):
         got = main._fit_keep_notes(t, 700, ["시설7"])
         self.assertIn("2. 희석한 뒤 잰다.", got)
         self.assertNotIn("품목30", got)
+
+    def test_next_heading_after_notes(self):
+        ls = ["1. 공장소음 배출허용기준", "[단위 : dB(A)]", "│지역│낮│", "비고", "1. 소음의 측정은 시험방법에 따른다.", "2. 공장진동 배출허용기준", "[단위 : dB(V)]", "│지역│낮│", "│주거│60│"]
+        ups = main._line_tree(ls)[2]
+        self.assertEqual(ups[-1], [5])
+
+    def test_until_sentence_is_not_a_period_heading(self):
+        old = main._line_tree(["9. 인증을 받은 자동차는 2000년 9월 30일까지 가목의 기준을 적용한다.", "다. 2002년 1월 1일 이후에 제작되는 자동차", "│경자동차│74│",
+                               "│2002년 12월 31일까지 적용│2003년 1월 1일 이후 적용│"])[3]
+        self.assertEqual(old, [False] * 4)
+
+    def test_items_carry_their_lead_sentence(self):
+        for head in (["도시지역에 대하여는 다음 각 호의 법률 규정을 적용하지 아니한다."], ["(적용 배제)", "도시지역에 대하여는 다음 각 호의 법률 규정을 적용하지 아니한다."]):
+            ls = head + ["1. 「도로법」 제40조", "3. 「농지법」 제8조에 따른 농지취득자격증명"]
+            self.assertEqual(main._line_tree(ls, True)[2][-1], [len(head) - 1])
+
+    def test_penalty_on_the_same_line(self):
+        A = self.A
+        soil = {"name": "토양환경보전법", "articles": [A("15", "명령", "③ 명할 수 있다."), A("29", "벌칙", "제15조제3항에 따른 명령을 이행하지 아니한 자는 2년 이하의 징역 또는 2천만원 이하의 벌금에 처한다.")]}
+        c = "과태료와 별개로 2년 이하의 징역 또는 2천만원 이하의 벌금에 처합니다."
+        self.assertEqual(self._kinds("흙을 치우라는데 버티면?", c, ["「토양환경보전법」 제15조제3항, 제29조제3호"], [soil], ["토양환경보전법 제29조"]), [])
 
     def test_group_label_kept(self):
         t = "\n".join(["▶ 공업연구"] + [f"│기계{i:03d}│기사│" for i in range(80)] + ["▶ 농업연구"] + [f"│작물{i:03d}│유기농업│" if i == 40 else f"│작물{i:03d}│기사│" for i in range(80)])
@@ -2163,6 +2254,18 @@ class V178Think(unittest.TestCase):
         msgs, n = main._live_msgs(buf, 0)
         self.assertEqual([(m["k"], m["t"]) for m in msgs], [("think", "가나"), ("answer", "다"), ("reset", ""), ("reset", ""), ("answer", "라")])
         self.assertEqual(main._live_msgs(buf, n), ([], 6))
+
+    def test_laws_preview(self):
+        st = main._LoggedSteps()
+        f = {"name": "폐기물관리법", "level": "법률", "enforced": "20260101", "articles": [1, 2], "delegated": {}}
+        main._send_laws(st, [(f, {"조문번호": str(i), "조문제목": "t", "조문내용": "가" * 9000, "별표전문": "x"}, "") for i in range(20)])
+        k, t = st.live[0]
+        d = json.loads(t)
+        self.assertEqual((k, len(d), len(d[0]["articles"]), len(d[0]["articles"][0]["조문내용"])), ("laws", 1, 16, 6000))
+        self.assertNotIn("별표전문", t)
+        self.assertEqual(list(st), [])                      # 단계 기록에는 안 남음
+        main._send_laws([], [(f, {}, "")])                   # live 가 없는 보통 목록이면 아무것도 안 함
+        self.assertEqual(len(main._live_msgs([("laws", "[]"), ("laws", "[]")], 0)[0]), 2)
 
     def test_level(self):
         import unittest.mock as um
