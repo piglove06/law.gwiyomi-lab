@@ -839,7 +839,71 @@ _UNIT_HEAD_RE = re.compile(r"^\[([^\]\n]{2,60})\]\s*(제\s*\d+\s*조(?:\s*의\s*
 
 
 _PUBLIC_LAND_RE = re.compile(r"(?<![가-힣])[시도군구]유(?:지|재산)(?![가-힣]*(?:하|되|관리))")
+_COUNCILOR_RE = re.compile(r"(?<![가-힣])(?:[시도군구]|지방)의원(?:들)?(?=[은는이가을를의에도과와]|\s|[,.?]|으로|에게|$)")
+# 일상말 → 그 말을 다루는 법(용어 변환이 엉뚱한 법을 고르던 것만). (찾을 말, 검색 문장에 덧붙일 법률 용어, 맨 앞에 둘 법)
+_PLAIN_LAWS = ((_PUBLIC_LAND_RE, "공유재산", "공유재산 및 물품 관리법"),                 # "시유지" → 국유재산법
+               (_COUNCILOR_RE, "지방의회의원", "지방자치법"))                             # "군의원" → 병역법·도서관법
 _OVERRIDE_RE = re.compile(r"^[│\s]*(?:\d{1,2}\s*[.)]|[가-후]\s*[.)]|[①-⑳])?\s*(?:제?\s*\d+\s*(?:항|호)|[가-하]목|위\s*표|제\d+호[가-하]목)[^.]{0,30}에도\s*불구하고")
+
+
+_NOT_LAW_WORDS = {"방법", "불법", "위법", "합법", "편법", "적법", "입법", "사법", "문법", "수법", "해법", "공법", "시공법", "처리방법", "계산방법", "측정방법", "신고방법"}
+
+
+def _laws_named(question: str, limit: int = 3) -> list:
+    """질문에 이름으로 적힌 법의 정식 이름들. "지방계약법 시행령 제25조" → 지방자치단체를 당사자로 하는 계약에 관한 법률.
+    공식 약칭표에 있거나 법제처 체계도에 똑같은 이름이 있는 것만."""
+    out = []
+    for w in dict.fromkeys(re.findall(r"(?<![가-힣ㆍ·])([가-힣ㆍ·]{2,}?(?:법률|법))(?=[^가-힣]|시행|상|의|에|은|는|이|을|를|과|와|도|만|으로|령|$)", str(question or ""))):
+        if len(out) >= limit:
+            break
+        if w in _NOT_LAW_WORDS or re.search(r"(방법|불법|위법)$", w):
+            continue
+        try:
+            full = law_client.resolve_abbrev(w)
+            if full == w and not any(_law_key(law_client.row_name("lsStmd", r)) == _law_key(w) for r in _stmd_rows(w)):
+                continue
+        except Exception:                                 # noqa: BLE001
+            continue
+        if not any(_law_key(full) == _law_key(x) for x in out):
+            out.append(full)
+    return out
+
+
+def _stale_case_note(c: dict, found: list) -> str:
+    """
+    참고 해석례가 다룬 항이 그 해석 뒤에 개정됐고, 해석이 인용한 문구 바로 뒤가 지금 조문에서 달라졌으면 알려 주는 줄. 없으면 "".
+    (농지법 제42조: 해석은 "그 행위를 한 자"에게 → 지금은 "그 행위를 한 자, 해당 농지의 소유자ㆍ점유자 또는 관리자에게")
+    개정됐다는 사실만으로는 적지 않습니다. 해석 14건 중 13건은 개정이 결론과 상관없었습니다.
+    """
+    day = re.sub(r"\D", "", str(c.get("date") or ""))
+    if len(day) != 8:
+        return ""
+    nz = lambda x: re.sub(r"[\s·ㆍ]+", "", str(x or ""))
+    text = f"{c.get('title', '')}\n{c.get('q', '')}"
+    title = _walk_cites(str(c.get("title") or ""))
+    for law, jo, gj, hang in title or _walk_cites(text)[:4]:
+        for f in found or []:
+            if nz(f.get("name")) != nz(law):
+                continue
+            a = next((x for x in f.get("articles") or [] if x.get("조문여부") != "전문" and str(x.get("조문번호") or "").lstrip("0") == jo
+                      and str(x.get("조문가지번호") or "").lstrip("0") == (gj or "")), None)
+            body = extract_hang(str((a or {}).get("조문내용") or ""), hang) if a else ""
+            dates = [f"{int(y):04d}{int(m):02d}{int(d):02d}" for y, m, d in re.findall(r"((?:19|20)\d\d)\s*\.\s*(\d{1,2})\s*\.\s*(\d{1,2})", " ".join(re.findall(r"<(?:개정|신설|전문개정)[^>]*>", body)))]
+            new = max([d for d in dates if d > day] or [""])
+            if not new:
+                continue
+            now = re.sub(r"\s+", " ", _strip_amend(body))
+            shown = ""
+            for q, aft in re.findall(r"[“\"]([^”\"\n]{4,60})[”\"](에게|에서|으로|을|를|이|가|은|는|에|의|로)", text):
+                i = now.find(q.strip())
+                if i >= 0 and not now[i + len(q.strip()):].lstrip().startswith(aft):
+                    shown = f" 해석 당시 문구 \"{q.strip()}{aft}\" — 지금 문구 \"…{now[max(0, i - 20):i + len(q) + 60].strip()}…\"."
+                    break
+            if not shown:
+                continue
+            return (f"   ★ 이 해석 뒤인 {int(new[:4])}. {int(new[4:6])}. {int(new[6:])}.에 「{f['name']}」 제{jo}조{'의' + gj if gj else ''}{'제' + hang + '항' if hang else ''}의 문구가 바뀌었다.{shown} "
+                    "지금 문구로 결론이 달라지면 위 회답을 따르지 말고 현행 조문대로 결론 낸다.")
+    return ""
 
 
 def _key_lines(context: str, text: str) -> str:
@@ -1287,7 +1351,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.82"
+VERSION = "1.83"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -2097,10 +2161,12 @@ def verify_claims(question: str, answered: str, answer: str, laws: list, context
         h = lambda ap, x: int(x) % 12 + (12 if ap == "오후" else 0)
         t0, dur, t1 = h(m8[1], m8[2]), int(m8[3]), h(m8[4], m8[5])
         good8 = {t0 + dur} | ({t0 + dur + 1} if t0 < 13 < t0 + dur + 1 else set())
+        if len(good8) > 1 and re.search(r"점심[^.\n]{0,20}(?:제외|빼고|뺀)", question):
+            good8 = {t0 + dur + 1}                        # 질문이 점심시간을 빼라고 했으면 그 1시간을 반드시 더함
         if dur <= 12 and t1 not in good8:
             say = lambda x: f"{'오전' if x < 12 else '오후'} {(x - 1) % 12 + 1}시"
             out.append({"kind": "시각계산", "quote": m8[0], "warn": f"시각 계산이 맞지 않습니다: {m8[0]}",
-                        "fix": f"{say(t0)} 에서 {dur}시간 뒤는 {say(t0 + dur)} 이다" + (f"(낮 12~1시를 빼고 세면 {say(t0 + dur + 1)})" if len(good8) > 1 else "")
+                        "fix": f"{say(t0)} 에서 {dur}시간 뒤는 " + (f"낮 12~1시를 빼고 세므로 {say(t0 + dur + 1)} 이다" if good8 == {t0 + dur + 1} else f"{say(t0 + dur)} 이다" + (f"(낮 12~1시를 빼고 세면 {say(t0 + dur + 1)})" if len(good8) > 1 else ""))
                                + ". 근무시간이 끊기는 때를 구간별로 나눠 다시 세고 【결론】의 시각을 고친다"})
             break
 
@@ -4002,8 +4068,9 @@ def _ask_sync(req: AskRequest, progress: list):
 
     _ai_first = None
     ai_q = _ai_query(req.question, req.prev_question)
-    if _PUBLIC_LAND_RE.search(req.question) and "공유재산" not in ai_q:
-        ai_q = _PUBLIC_LAND_RE.sub(lambda m: m[0] + "(공유재산)", ai_q, count=1)
+    for _rx, _tm, _ in _PLAIN_LAWS:
+        if _rx.search(req.question) and _tm not in ai_q:
+            ai_q = _rx.sub(lambda m, t=_tm: f"{m[0]}({t})", ai_q, count=1)
     if req.target in ("auto", "law"):
         # ★ v1.62 — 지능형 검색 첫 시도는 질문 원문만 쓰므로 검색어 변환(LLM)을 기다릴 필요가 없습니다. 미리 보내 둡니다.
         from concurrent.futures import ThreadPoolExecutor
@@ -4019,9 +4086,10 @@ def _ask_sync(req: AskRequest, progress: list):
 
     names = terms.get("법령명", [])
     words = terms.get("용어", [])
-    if _PUBLIC_LAND_RE.search(req.question):              # "시유지" 는 국유재산이 아니라 공유재산(용어 변환이 국유재산법을 고름)
-        names = terms["법령명"] = ["공유재산 및 물품 관리법"] + [n for n in names if "공유재산" not in n]
-        words = terms["용어"] = ["공유재산"] + [w for w in words if w != "공유재산"]
+    for _rx, _tm, _law in _PLAIN_LAWS:
+        if _rx.search(req.question):
+            names = terms["법령명"] = [_law] + [n for n in names if _law_key(n) != _law_key(_law)]
+            words = terms["용어"] = [_tm] + [w for w in words if w != _tm]
 
     ai_hits, ai_laws, ai_score = [], [], {}
     _main_keys: set = set()      # ★ v1.66 — 주 법령군(선별 목록이 넘칠 때 끝까지 남길 법령, `_main` 표시로 전달)
@@ -4519,6 +4587,12 @@ def _ask_sync(req: AskRequest, progress: list):
                     steps.append({"name": "주 법령 확실",
                                   "detail": f"'{top}' 비중 {_share_top:.0%}, AI 추측과 같음 — 빼는 후보: {', '.join(_cut_l[:3])}"})
 
+        _named_q = [] if user_resolved else _laws_named(req.question)
+        _named_new = [x for x in _named_q if not any(_law_key(x) == _law_key(c) for c in cand[:_sure_n or LAW_CANDIDATES])][:2]
+        if _named_new:                                    # 질문이 이름으로 가리킨 법은 꼭 받음(해석35: 지방계약법 시행령 제25조를 못 받아 "확인할 수 없다" 고 답함)
+            cand = cand[:1] + _named_new + [c for c in cand[1:] if not any(_law_key(c) == _law_key(x) for x in _named_new)]
+            _sure_n = _sure_n and _sure_n + len(_named_new)
+            steps.append({"name": "질문에 적힌 법령 추가", "detail": ", ".join(_named_new)})
         extra_pick = [] if user_resolved else [
             x for x in law_pick if not any(_law_key(x) == _law_key(c) for c in cand)][:1]
         if extra_pick:
@@ -4533,7 +4607,7 @@ def _ask_sync(req: AskRequest, progress: list):
                                           if not any(_law_key(c) == _law_key(u) for u in user_resolved)]
             cand_limit = max(LAW_CANDIDATES, len(user_resolved) + 1)
         else:
-            cand_limit = _sure_n or max(LAW_CANDIDATES, len(asp_plan)) + len(extra_pick)
+            cand_limit = _sure_n or max(LAW_CANDIDATES, len(asp_plan), 1 + len(_named_new)) + len(extra_pick)
         if user_resolved and ai_hits:
             # ★ v1.65 (A1) — 사용자가 고른(또는 앞 답에서 이어 받은) 법령이 있으면, 지능형 검색 조문 중 그 법령군 것만
             #   '맨 앞·보호' 대상으로 둡니다. 11-17 [R18] 이어 묻기: "그럼 그 검사를 안 받으면?" 만으로 검색해
@@ -5585,7 +5659,11 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                           "\"(참고: ○○ 해석은 개정 전 조문 기준)\" 이라고 밝힌다. 문구가 같고 같은 쟁점이면 그 해석 결론과 어긋나게 답하지 말고 "
                           "\"(참고: 기관 해석 날짜)\" 처럼 밝힌다. 질문과 사실관계가 다르면 쓰지 않는다]\n"
                           + "\n".join(f"{k + 1}) [{c['kind']}] {c['title'][:90]} ({c.get('org', '')} {c.get('date', '')})\n"
-                                      f"   질의: {c['q'][:220]}\n   회답: {c['a'][:480]}" for k, c in enumerate(_ci[:2])))
+                                      f"   질의: {c['q'][:220]}\n   회답: {c['a'][:480]}" + (f"\n{_sn}" if (_sn := _stale_case_note(c, found)) else "")
+                                      for k, c in enumerate(_ci[:2])))
+                _st = [c for c in _ci[:2] if _stale_case_note(c, found)]
+                if _st:
+                    steps.append({"name": "해석례 뒤 개정", "detail": " / ".join(_stale_case_note(c, found).strip()[:140] for c in _st)})
         except Exception as e:                            # noqa: BLE001
             applog.warn(f"참고 해석례(답변 전) 실패 — 건너뜁니다: {e}")
             _pre_cases = None

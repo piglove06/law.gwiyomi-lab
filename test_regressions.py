@@ -1835,7 +1835,13 @@ class V177(unittest.TestCase):
         import applog
         import kv_reuse
         g = ai_client.NO_CJK_GRAMMAR
-        ban = re.compile("[" + g[g.index("^") + 1:g.rindex("]")] + "]")          # 문법과 같은 범위
+        ban = re.compile("[" + ai_client._CJK_RANGE + "]")          # 문법과 같은 범위
+        self.assertIn(ai_client._CJK_RANGE, g)
+        word = re.compile(r"[a-z]{5,}")                             # n·r 규칙이 막는 것: 소문자 5개 이상
+        self.assertTrue(g.endswith("r ::= [a-z] [a-z]? [a-z]? [a-z]?"))
+        for t in ("counted됩니다", "경작 purposes로"):
+            self.assertTrue(word.search(t))
+        self.assertFalse(word.search("10 mg/L, 5 kg, 3 ppm, 65 dB(A), CCTV, pH 7.5, 2.5 kW, 619000 kcal/hr"))
         for t in ("显", "排", "を", "飛"):
             self.assertTrue(ban.search(t), t)
         self.assertFalse(ban.search("65㏈ 100㎡ ① 「소음ㆍ진동관리법」 제21조 【결론】 ×"))
@@ -2020,10 +2026,68 @@ class V182(unittest.TestCase):
         self.assertEqual(ai_client.apply_edits(t, [{"find": "「하수도법」 제80조 | 80만원 부과 대상", "replace": "「하수도법」 제80조 | 40만원 부과 대상"}])[1:], (1, 0))
         self.assertEqual(ai_client.apply_edits("앞줄 의무\n80만원 부과 대상입니다.", [{"find": "80만원 부과 대상입니다.", "replace": "40만원 부과 대상입니다."}])[1:], (1, 0))
 
+    def test_laws_named_in_question(self):
+        import unittest.mock as um
+        real = {"폐기물관리법", "농지법", "건축법"}
+        ab = {"지방계약법": "지방자치단체를 당사자로 하는 계약에 관한 법률"}
+        with um.patch.object(main.law_client, "resolve_abbrev", lambda n: ab.get(n, n)), \
+                um.patch.object(main, "_stmd_rows", lambda n, errs=None: [{"법령명": n}] if n in real else []), um.patch.object(main.law_client, "row_name", lambda t, r: r["법령명"]):
+            f = main._laws_named
+            self.assertEqual(f("폐기물관리법상 대행할 수 있으니 지방계약법 시행령 제25조제1항제8호사목에 따라 수의계약으로 해도 되나요?"), ["폐기물관리법", ab["지방계약법"]])
+            self.assertEqual(f("농지법에 따른 원상회복 방법과 불법 전용, 측정방법을 알려 주세요."), ["농지법"])
+            self.assertEqual(f("세차장을 하려면 무슨 신고를 하나요?"), [])
+
+    def test_interpretation_older_than_the_article(self):
+        art = {"조문번호": "42", "조문가지번호": "", "조문여부": "조문", "조문내용": "제42조(원상회복 등)\n①시장ㆍ군수는 다음 각 호의 어느 하나에 해당하면 그 행위를 한 자, 해당 농지의 소유자ㆍ점유자 또는 관리자에게 "
+               "원상회복을 명할 수 있다. <개정 2008.2.29, 2024.1.2>\n1. 농지를 전용한 경우\n②대집행을 할 수 있다. <개정 2013.3.23>"}
+        found = [{"name": "농지법", "articles": [art]}]
+        c = {"title": "양수인에게 「농지법」 제42조제1항에 따른 원상회복을 명할 수 있는지", "date": "2022.12.06", "q": "농지를 전용한 경우 “그 행위를 한 자”에게 명할 수 있는바", "a": "명할 수 없습니다."}
+        got = main._stale_case_note(c, found)
+        self.assertIn("2024. 1. 2.", got)
+        self.assertIn("해당 농지의 소유자", got)
+        self.assertEqual(main._stale_case_note({**c, "date": "2024.05.01"}, found), "")
+        self.assertEqual(main._stale_case_note({**c, "title": "「농지법」 제42조제2항의 대집행"}, found), "")      # 다른 항의 개정은 상관없음
+
+    def test_terms_without_hanja(self):
+        import unittest.mock as um
+        pat = re.compile(ai_client._TERM_ITEM["pattern"])
+        self.assertTrue(all(pat.match(t) for t in ("지방계약법", "소음ㆍ진동관리법", "CCTV 설치", "가축분뇨의 관리 및 이용에 관한 법률(가축분뇨법)")))
+        self.assertFalse(any(pat.match(t) for t in ("地方계약법", "부동산소유trad에관한법률")))
+        seen = []
+
+        def cj(p, s, **k):
+            seen.append("pattern" in s["properties"]["laws"]["items"])
+            if len(seen) == 1:
+                raise ai_client.AiError("HTTP 400")
+            return {"laws": ["농지법"], "terms": ["원상회복"], "aspects": []}, ""
+        with um.patch.object(ai_client, "call_json", cj):
+            self.assertEqual(ai_client.extract_terms("농지")["법령명"], ["농지법"])
+        self.assertEqual(seen, [True, False])
+        self.assertIn("pattern", ai_client.TERM_SCHEMA["properties"]["laws"]["items"])
+
     def test_public_land(self):
         yes = lambda t: bool(main._PUBLIC_LAND_RE.search(t))
         self.assertTrue(all(map(yes, ("시유지를 허가 없이 썼습니다", "군유지에 창고를", "구유재산 임대"))))
         self.assertFalse(any(map(yes, ("온도유지 기준", "시설 유지 의무", "공유지분 매각", "국유지 점유"))))
+
+    def test_local_councilor(self):
+        yes = lambda t: bool(main._COUNCILOR_RE.search(t))
+        self.assertTrue(all(map(yes, ("군의원이 도서관 관장을", "현직 시의원 임기 중", "지방의원의 겸직", "구의원에게"))))
+        self.assertFalse(any(map(yes, ("국회의원이", "동네 의원에서 진료", "피부과 의원입니다", "입원실 없는 의원", "대도시의원활한 교통"))))
+
+    def test_lunch_hour_must_be_skipped_when_asked(self):
+        ans = "【결론】\n수요일 오후 2시까지입니다.\n\n【계산】\n- 수요일: 오전 9시 + 5시간 = 오후 2시"
+        got = main.verify_claims("근무시간은 9시부터 6시까지(점심 12~1시 제외, 하루 8시간)입니다. 언제까지인가요?", "", ans, [], "", [])
+        self.assertEqual([x["kind"] for x in got], ["시각계산"])
+        self.assertIn("오후 3시", got[0]["fix"])
+
+    def test_confirm_shows_the_actual_question(self):
+        import unittest.mock as um
+        seen = []
+        with um.patch.object(ai_client, "call_json", lambda p, s, **k: (seen.append(p), ({"keep": [1]}, ""))[1]):
+            self.assertEqual(ai_client.confirm_cases("등기일인가요?", [{"title": "민원인 - " + "가" * 100 + " 변경사실이 발생한 날의 의미", "q": "「물환경보전법」에서는 " + "나" * 400 + " 등기한 날인지?", "a": "실제 변경된 날입니다."}]), [0])
+        self.assertIn("변경사실이 발생한 날의 의미", seen[0])
+        self.assertIn("등기한 날인지?", seen[0])
 
     def test_clock_arithmetic(self):
         ans = "【결론】\n수요일 {0}까지 처리해야 합니다.\n\n【계산】\n- 수요일: 오전 9시 + 5시간 = **{0}**"

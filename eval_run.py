@@ -310,6 +310,10 @@ def grade(case: dict, data: dict) -> dict:
         hit = _has(bad, concl, flat_c)
         ck(f"결론에 없어야: {bad}", not hit, concl[:160] if hit else "")
     for bad in case.get("forbid_text", []):
+        if bad.startswith("re:"):
+            m_ = re.search(bad[3:], answer)
+            ck(f"본문 없어야: {bad}", not m_, m_[0] if m_ else "")
+            continue
         if bad not in answer:
             ck(f"본문 없어야: {bad}", True)
             continue

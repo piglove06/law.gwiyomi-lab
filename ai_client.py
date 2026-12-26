@@ -184,11 +184,13 @@ _TERM_RULES_JSON = """JSON 하나만 출력한다.
   law 는 그 측면을 직접 규율하는 법(범죄는 형법보다 특별법)을 쓴다.
   하위 질문에는 원래 질문의 상황(누가·무엇을)을 그대로 담는다."""
 
+# 검색어에 한자·영어가 섞이면("地方계약법", "부동산소유trad에관한법률") 법제처 검색이 0건 → 글자를 제한(약어 CCTV 등은 대문자라 됨)
+_TERM_ITEM = {"type": "string", "pattern": "^[가-힣A-Z0-9ㆍ·() -]{1,40}$"}
 TERM_SCHEMA = {
     "type": "object",
     "properties": {
-        "laws": {"type": "array", "items": {"type": "string"}, "maxItems": 3},
-        "terms": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 6},
+        "laws": {"type": "array", "items": _TERM_ITEM, "maxItems": 3},
+        "terms": {"type": "array", "items": _TERM_ITEM, "minItems": 1, "maxItems": 6},
         "aspects": {"type": "array", "maxItems": 3, "items": {
             "type": "object",
             "properties": {"q": {"type": "string", "maxLength": 120}, "law": {"type": "string", "maxLength": 40}},
@@ -513,7 +515,9 @@ def json_enabled() -> bool:
 # v1.77 — 답변에 한자·가나가 섞이지 않게 함("폐수를排出하는", "사업장显眼한", "누출검사を受け"). 최근 6번 평가의 답 95개 중 6개, Qwen4 는 14개 중 3개.
 #   지시문으로는 안 막혀서 출력 문법으로 막습니다. 한자를 고르려는 순간에만 그 글자를 빼고 다시 고르므로 느려지지 않습니다.
 _NO_CJK = {"ok": os.getenv("NO_CJK", "1") not in ("0", "false", "False", "")}
-NO_CJK_GRAMMAR = "root ::= [^\\u3040-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff]*"
+#   v1.83 — 영어 낱말("counted됩니다", "경작 purposes로", "received day" — 답 428개 중 16개)도 막음. 소문자가 5개 이상 이어지지 못하게 해서 단위(mg, ppm, dB, kcal)는 그대로 쓰임.
+_CJK_RANGE = "\\u3040-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff"
+NO_CJK_GRAMMAR = f"root ::= (n | r n)* r?\nn ::= [^a-z{_CJK_RANGE}]\nr ::= [a-z] [a-z]? [a-z]? [a-z]?"
 
 
 def free_grammar(stage: str) -> str:
@@ -1023,7 +1027,9 @@ def confirm_cases(question: str, items: list):
     ★ v1.45 (C-20261028-27) — 호출·형식 실패면 None (예전: [] — '0건' 과 구분이 안 돼 화면 참고사례까지 사라짐)."""
     if not items:
         return []
-    cands = "\n\n".join(f"{i + 1}. {c.get('title', '')[:90]}\n   질의: {str(c.get('q', ''))[:300]}\n"
+    # 법령해석의 질의는 앞부분이 조문 설명이고 묻는 말은 끝에 있음 → 제목은 넉넉히, 질의는 뒷부분을 보여 줌(앞 300자만 보고 같은 사건 27건 중 7건을 버렸음)
+    tail = lambda t, n=300: t if len(t) <= n else "…" + t[-n:]
+    cands = "\n\n".join(f"{i + 1}. {str(c.get('title', ''))[:240]}\n   질의: {tail(str(c.get('q', '')))}\n"
                          f"   회답: {str(c.get('a', ''))[:300]}" for i, c in enumerate(items))
     try:
         obj, _ = call_json(CASE_CONFIRM_PROMPT.format(question=str(question or "")[:500], cands=cands),
@@ -1165,8 +1171,14 @@ def extract_terms(question: str) -> dict:
     """
     out = {"법령명": [], "용어": [], "측면": []}
 
-    obj, _ = call_json(TERM_PROMPT.format(question=question, output_rules=_TERM_RULES_JSON),
-                       TERM_SCHEMA, temperature=0, max_tokens=MAXTOK_TERMS, stage="terms")
+    ask = TERM_PROMPT.format(question=question, output_rules=_TERM_RULES_JSON)
+    try:
+        obj, _ = call_json(ask, TERM_SCHEMA, temperature=0, max_tokens=MAXTOK_TERMS, stage="terms")
+    except AiError:                                       # 글자 제한(pattern)을 못 받는 서버면 제한 없이 한 번 더
+        plain = json.loads(json.dumps(TERM_SCHEMA))
+        for k in ("laws", "terms"):
+            plain["properties"][k]["items"].pop("pattern")
+        obj, _ = call_json(ask, plain, temperature=0, max_tokens=MAXTOK_TERMS, stage="terms")
     if isinstance(obj, dict):
         raw = ("법령명: " + ", ".join(str(x) for x in (obj.get("laws") or []) if x) + "\n"
                + "용어: " + ", ".join(str(x) for x in (obj.get("terms") or []) if x))
@@ -1650,7 +1662,7 @@ REVIEW_FIX_PROMPT = """너는 법령 답변 검토자다. [답변]의 【결론�
    quote 에는 그 주장을 확인하거나 반박하는 원문 문구를 **40자 안으로 그대로** 복사하고(원문에 없으면 빈칸), verdict 를 정한다: 일치 / 불일치 / 원문없음. 확실하지 않으면 일치로 본다.
 2. edits — 원문과 어긋나는 문장마다 find 에 [답변]의 그 문장(한 줄 안)을 **글자 그대로** 복사하고, replace 에 원문대로 고친 문장을 쓴다. 지워야 하는 문장이면 replace 는 빈칸.
    고치는 것: 수치·기한·대상·요건이 원문과 다름, 단서("다만 …")·괄호 예외·비고 보정을 빠뜨리거나 거꾸로 적용함, 원문에 없는 의무나 벌칙을 있다고 함, [질문]·(확인된 조건)의 사실과 반대로 씀, 【결론】과 【계산】·【설명】의 판정이 다름.
-   고치지 않는 것: 말 바꿔 쓰기, 띄어쓰기, 더 자세히 쓰면 좋은 것, 원문 문구로 보여줄 수 없는 의심.
+   고치지 않는 것: 말 바꿔 쓰기, 띄어쓰기, 더 자세히 쓰면 좋은 것, 원문 문구로 보여줄 수 없는 의심. 일요일은 공휴일이다(그렇게 쓴 답은 맞다).
    같은 잘못이 여러 곳에 있으면 모두 고친다. 【 】 머리표는 find 에 넣지 않는다. 고칠 것이 없으면 빈 목록으로 둔다.
 JSON 하나만 줄바꿈 없이 출력한다: {{"claims": [{{"claim": "...", "quote": "...", "verdict": "일치"}}], "edits": [{{"find": "...", "replace": "..."}}]}}
 
@@ -1682,7 +1694,7 @@ def _usable_edits(edits: list, known: str) -> list:
     have, out = nums(known), []
     for e in edits or []:
         f, r = str((e or {}).get("find") or ""), str((e or {}).get("replace") or "")
-        if nums(r) - nums(f) - have or re.search(r"아님,|아니,|…\s*아님|\.\.\.", r) and not re.search(r"아님,|\.\.\.", f):
+        if nums(r) - nums(f) - have or re.search(r"[\u3040-\u30ff\u3400-\u9fff]", r) or re.search(r"아님,|아니,|…\s*아님|\.\.\.", r) and not re.search(r"아님,|\.\.\.", f):
             _dbg(f"[review] 버린 고침: {f[:50]} → {r[:80]}")
             continue
         out.append(e)
