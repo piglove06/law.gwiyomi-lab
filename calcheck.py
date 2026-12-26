@@ -409,7 +409,10 @@ def range_hint(question: str, context: str, near: str = "") -> str:
                 continue
             edge = lambda s: min(abs((x if x is not None else v * 9) - v) for x in (s[1], s[3]))
             no_ = sorted(no_, key=edge)[:2]
-            say = f"「{name}」 {no} 의 구간 중 " + "·".join(f"\"{s[0]}\"" for s in yes) + " 에 든다(" + "·".join(f"\"{s[0]}\"" for s in no_) + " 은 아님)."
+            # "예정하수처리구역에 설치된 … 에는 50㎥ 미만인 시설의 기준을 적용한다"(비고 7) — 다른 구간의 기준을 쓰라는 줄이 있으면 함께 알림
+            swap = next((ln.strip() for ln in body.split("\n") if not ln.lstrip().startswith("│") and re.search(r"기준[을를]?\s*적용", ln)
+                         and any(re.sub(r"\s+", "", s[0]) in re.sub(r"\s+", "", ln) for s in no_) and not any(re.sub(r"\s+", "", s[0]) in re.sub(r"\s+", "", ln) for s in yes)), "")
+            say = f"「{name}」 {no} 의 구간 중 " + "·".join(f"\"{s[0]}\"" for s in yes) + " 에 든다(" + "·".join(f"\"{s[0]}\"" for s in no_) + " 은 아님)." + (f" ★ 단, 같은 별표에 \"{swap[:170]}\" 는 줄이 있다. 이 사안이 거기 해당하면 그 줄이 가리키는 구간의 기준을 쓴다." if swap else "")
             same = next((x for x in out if x[1] == say), None)
             if same:
                 same[0].append(lab)

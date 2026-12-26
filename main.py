@@ -1168,6 +1168,21 @@ def _stale_case_note(c: dict, found: list) -> str:
     return ""
 
 
+def _fix_first_word(question: str, text: str) -> str:
+    """ "…취소할 수 있나요?" 에 "아니요, 취소할 수 있습니다" 처럼 첫말이 바로 뒤 문장과 반대면 첫말만 바꿈. 물음과 답이 같은 "수 있다" 꼴일 때만."""
+    q = re.sub(r"[\s?？.!]+$", "", str(question or ""))
+    m = re.search(r"(【결론】\s*(?:\*\*|__)?)(아니요|아니오|아뇨|네|예)((?:\*\*|__)?\s*[,.]\s*)([^\n]*)", text or "")
+    if not m or not re.search(r"수\s*있(?:나요|습니까|을까요|는지요?|는가요)$", q):
+        return text
+    first = re.sub(r"\*\*|__", "", re.split(r"(?<=[.다])\s", m[4], maxsplit=1)[0]).rstrip(" .")
+    no = m[2] in ("아니요", "아니오", "아뇨")
+    if no and re.search(r"수\s*있습니다$", first) and not re.search(r"없|않|못|아니|제한|금지|거부|취소될|부과", first):
+        return text[:m.start(2)] + "네" + text[m.end(2):]
+    if not no and re.search(r"(?:수\s*없습니다|안\s*됩니다|불가능합니다)$", first):
+        return text[:m.start(2)] + "아니요" + text[m.end(2):]
+    return text
+
+
 def _undated_note(c: dict) -> str:
     """날짜가 없는 부처 회신은 오래된 것이 많아 수치·기한이 지금과 다를 수 있음."""
     return "" if re.search(r"\d{4}", str(c.get("date") or "")) else "   ※ 회신 날짜를 모른다. 회답의 수치·기한·요건은 지금 [조문 원문]과 같을 때만 따른다."
@@ -1766,7 +1781,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.90"
+VERSION = "1.91"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -6724,6 +6739,10 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         except Exception as e:                            # noqa: BLE001
             applog.warn(f"답변 검토 실패 — 처음 답변을 씁니다: {type(e).__name__}: {e}")
 
+    _t_first = _fix_first_word(req.question, text)
+    if _t_first != text:
+        text = _t_first
+        steps.append({"name": "첫말 고침", "detail": "결론의 '네/아니요' 가 바로 뒤 문장과 반대라 첫말만 바꿈"})
     warnings = []
     _vc_final = _concl_conflict(text)
     if _vc_final and CONCL_FIX:

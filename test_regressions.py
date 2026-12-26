@@ -2493,6 +2493,14 @@ class V184(unittest.TestCase):
         self.assertEqual(f("2026년 11월 24일까지입니다."), [])                     # 어느 기간으로 센 것인지 모름
         self.assertEqual(f("14일과 30일을 더해 2026년 12월 24일까지입니다."), [])
 
+    def test_first_word_matches_the_verdict(self):
+        f = lambda q, a: main._fix_first_word(q, "【결론】\n" + a + "\n\n【근거】\n- x").split("\n")[1]
+        self.assertEqual(f("지금 취소하고 돈을 돌려받을 수 있나요?", "아니요, 취소할 수 있습니다. 14일 이내입니다."), "네, 취소할 수 있습니다. 14일 이내입니다.")
+        self.assertEqual(f("영업신고를 할 수 있나요?", "예, 이 장소에는 신고할 수 없습니다. 다만 예외가 있습니다."), "아니요, 이 장소에는 신고할 수 없습니다. 다만 예외가 있습니다.")
+        for q, a in (("실업급여를 받을 수 있나요?", "예, 수급자격이 제한되지 않습니다."), ("무급이면 괜찮은가요?", "아니요, 무급이라도 겸직이 제한될 수 있습니다."), ("해지할 수 있나요?", "아니요, 해지할 수 없습니다."),
+                     ("받을 수 있나요?", "아니요, 과태료가 부과될 수 있습니다."), ("받을 수 있나요?", "취소할 수 있습니다.")):
+            self.assertEqual(f(q, a), a, a)
+
     def test_missing_law_is_fetched_and_answered_again(self):
         """답이 스스로 "「질서위반행위규제법」에 있으나 제공된 조문에 없다" 고 하면 그 법을 받아 다시 답함."""
         import unittest.mock as um
@@ -2576,6 +2584,8 @@ class V184(unittest.TestCase):
         self.assertNotIn("별표 7", h)
         h = c.range_hint("총중량이 48톤으로 나와 제한 기준 40톤을 넘겨 걸렸습니다", cx, "「도로법 시행령」 별표 7")
         self.assertRegex(h, r'8톤\(48톤 − 40톤, 넘은 양\).*"5톤\s*이상 15톤\s*미만" 에 든다')
+        self.assertIn("★ 단", c.range_hint("하루 80톤을 처리하는 오수처리시설", cx.replace("[도로법 시행령]", "7. 예정하수처리구역에 설치된 시설에는 1일 처리용량 50㎥ 미만인 오수처리시설의 방류수수질기준을 적용한다.\n[도로법 시행령]"), "「하수도법 시행규칙」 별표 3"))
+        self.assertNotIn("★", c.range_hint("하루 80톤을 처리하는 오수처리시설", cx, "「하수도법 시행규칙」 별표 3"))
         self.assertEqual(c.range_hint("한우 250㎡ 축사", "[가축법] [별표 1] 표\n│200㎡ 이상 한우│\n│450㎡ 이상 젖소│\n", ""), "")      # 서로 다른 것을 정한 숫자
         self.assertEqual(c.unit_hint("납이 1킬로그램에 300밀리그램 나왔습니다"), '- 질문의 "1킬로그램에 300밀리그램" 은 300 mg/kg 이다.')
         self.assertEqual(c.range_hint("BOD는 1리터에 38밀리그램", cx, ""), "")
