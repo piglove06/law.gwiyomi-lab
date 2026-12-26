@@ -10,7 +10,7 @@
 | 항목 | 값 |
 |---|---|
 | 서버 | llama.cpp `llama-server` (포트 8080, `start.bat` 이 같이 띄움) |
-| 모델 | Qwen3.6-35B-A3B (Q4_K_M, MoE — 12GB VRAM 에서 약 55 토큰/초) |
+| 모델 | Qwen4-35B-A3B (Q4_K_M, MoE — 12GB VRAM 에서 약 90 토큰/초). `llm_start.bat` 의 `LLM_PROFILE` 로 Qwen3.6 으로 바꿀 수 있음 |
 | 컨텍스트 | 16,384 토큰 (`start.bat` 의 `-c`). 코드가 서버에서 읽어 조문 분량을 자동 조절 |
 
 설정은 `settings.env` 의 `LOCAL_*` 항목입니다(비밀이 아닌 값 — 주석에 설명이 있습니다). 키·비밀번호·토큰만 `.env` 에 둡니다(`.env.example` 참고).

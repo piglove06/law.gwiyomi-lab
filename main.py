@@ -4872,7 +4872,8 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
 
         if LEX_ADD and not flags.has("lex_add_off"):
             try:
-                _lx = _lex_units(req.question, flat)
+                _fams = Counter(_law_key(f["name"]) for f, _ in picked)      # 선별된 조문이 없는 법에서는 더하지 않음
+                _lx = [u for u in _lex_units(req.question, flat) if _fams[_law_key(u[0]["name"])] >= 2]
             except Exception as e:                        # noqa: BLE001
                 applog.warn(f"본문 낱말 대조 실패 — 건너뜁니다: {type(e).__name__}: {e}")
                 _lx = []
