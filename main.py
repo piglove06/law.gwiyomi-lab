@@ -372,8 +372,10 @@ def _linearize_tables(text: str) -> str:
 
 
 _BOX_ANY = "│┃─━═┌┐└┘├┤┬┴┼┏┓┗┛┣┫┳┻╋┍┑┕┙┝┥┯┷┿┎┒┖┚┠┨┰┸╂║╔╗╚╝╠╣╦╩╬╒╕╘╛╞╡╤╧╪"
-_ROW_MARK = re.compile(r"^\s*(?:[ⅠⅡⅢⅣⅤⅥⅦ]+\s*[.)]?|\d{1,2}(?:의\s*\d+)?\s*[.)](?!\d)|[가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허](?:의\s*\d+)?\s*[.)]"
-                       r"|\(\s*(?:\d{1,2}|[가-하])\s*\)|[①-⑳㉠-㉻○◦●■□▪▶※*]|[-·oOㅇ]\s|\d{2}(?:-\d{2})+\s|제\s*\d+\s*(?:호|종)\s*$|삭\s*제)")
+# 목 번호는 하 다음에 거·너…허, 고·노…호, 구·누…후 로 이어짐(하수도법 시행령 별표 8). [가-하] 는 음절 범위라 허·호·후 가 빠짐
+_HANGUL_NO = "가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허고노도로모보소오조초코토포호구누두루무부수우주추쿠투푸후"
+_ROW_MARK = re.compile(r"^\s*(?:[ⅠⅡⅢⅣⅤⅥⅦ]+\s*[.)]?|\d{1,2}(?:의\s*\d+)?\s*[.)](?!\d)|[" + _HANGUL_NO + r"](?:의\s*\d+)?\s*[.)]"
+                       r"|\(\s*(?:\d{1,2}|[가-후])\s*\)|[①-⑳㉠-㉻○◦●■□▪▶※*]|[-·oOㅇ]\s|\d{2}(?:-\d{2})+\s|제\s*\d+\s*(?:호|종)\s*$|삭\s*제)")
 
 
 _VERB_TAIL = re.compile(r"(?:[한된될할있없않같인친진린른낸준둔운온난든건킨긴신힌간본는은]|아니|이)$")
@@ -584,7 +586,12 @@ _KW_STOP = {"경우", "받아야", "하나요", "합니까", "인가요", "입�
 def _bp_keywords(text: str) -> list:
     """긴 별표에서 질문과 관련된 줄을 고를 때 쓸 낱말(조사·어미를 뗀 2글자 이상)."""
     out = []
-    for w in re.findall(r"[가-힣A-Za-z0-9]{2,}", str(text or "")):
+    for w in re.findall(r"[가-힣A-Za-z0-9]{2,}", re.sub(r"(?<=\d),(?=\d{3})", "", str(text or ""))):
+        if re.search(r"[가-힣](?:니다|는데|은데|인데|했다가?|[았었였했]다가?|려고|면서|지만|라서|해서|되나|나요|까요|가요|어요|아요|세요)$", w):
+            q8 = re.match(_QTY, w)                         # "6000제곱미터인데" 는 수량만 남김
+            if q8 and q8[0] not in out:
+                out.append(q8[0])
+            continue                                      # 서술어("받았습니다")는 줄을 고르는 데 도움이 안 되고 낱말 자리만 차지함
         m = re.match(r"(.+?)(으로|에서|에게|까지|부터|이나|이고|이며|입니까|합니까|하나요|인가요|"
                      r"은|는|이|가|을|를|에|의|로|와|과|도|만|야|요|고)$", w)
         if m and len(m.group(1)) >= 2:
@@ -595,7 +602,17 @@ def _bp_keywords(text: str) -> list:
         if len(w) >= 2 and w not in _KW_STOP and not w.isdigit() and w not in out \
                 and not re.match(r"^(받아|하나|무엇|모르|어느|어디|언제|그런|이런|저런|되는|하려|지으)", w):
             out.append(w)
-    return out[:20]
+    return out[:30]
+
+
+class _Hint(str):
+    """검색어 변환이 만든 법률 용어("주류 판매 금지" → 주류). 질문에 직접 적힌 낱말보다 약하게 침."""
+
+
+def _term_keywords(kw: list, terms) -> list:
+    """질문 낱말 + 검색어 변환이 만든 법률 용어 속 낱말("술" → 주류). 별표의 행을 고를 때만 씀."""
+    have = set(kw)
+    return kw + [_Hint(w) for w in _bp_keywords(" ".join(str(t) for t in terms or [])) if w not in have][:16]
 
 
 _NOTES_HEAD = re.compile(r"^[ \t┃│|]*비\s*고", re.M)
@@ -619,8 +636,8 @@ def _kw_lines(lines: list, keywords) -> list:
     return out
 
 
-_LV_RES = [re.compile(r) for r in (r"[ⅠⅡⅢⅣⅤⅥⅦ]", r"\d{1,2}(?:의\s*\d+)?\s*\.(?!\d)", r"[가-하](?:의\s*\d+)?\s*\.", r"\d{1,2}\s*\)", r"[가-하거-허]\s*\)",
-                                   r"\(\s*\d{1,2}\s*\)", r"\(\s*[가-하]\s*\)|[①-⑳]", r"[○◦●■□▪※*·-]")]
+_LV_RES = [re.compile(r) for r in (r"[ⅠⅡⅢⅣⅤⅥⅦ]", r"\d{1,2}(?:의\s*\d+)?\s*\.(?!\d)", rf"[{_HANGUL_NO}](?:의\s*\d+)?\s*\.", r"\d{1,2}\s*\)", rf"[{_HANGUL_NO}]\s*\)",
+                                   r"\(\s*\d{1,2}\s*\)", rf"\(\s*[{_HANGUL_NO}]\s*\)|[①-⑳]", r"[○◦●■□▪※*·-]")]
 _TBL_HEAD_RE = re.compile(r"1\s*차[^\n]{0,30}2\s*차|위반\s*(?:사항|행위|내용)\s*│|│\s*근거\s*(?:법|규정|조문)")
 
 
@@ -635,8 +652,7 @@ def _row_level(line: str) -> int:
 _UNTIL_RE = re.compile(r"((?:19|20)\d\d)\s*[년.]\s*(\d{1,2})\s*[월.]\s*(\d{1,2})\s*(?:일|\.)?\s*까지")
 
 
-_ROWNO_RE = re.compile(r"[│ ]*(?:비\s*고\s*[:：]?\s*)?\(?\s*(\d{1,2}|[가-하])\s*[.)]")
-_HANGUL_NO = "가나다라마바사아자차카타파하"
+_ROWNO_RE = re.compile(rf"[│ ]*(?:비\s*고\s*[:：]?\s*)?\(?\s*(\d{{1,2}}|[{_HANGUL_NO}])\s*[.)]")
 
 
 def _row_no(line: str) -> int:
@@ -705,7 +721,7 @@ def _clip_line(line: str, keywords, maxlen: int) -> str:
         if rest < maxlen * 0.7:
             cells[k] = _clip_line(cells[k], keywords, maxlen - rest)
             return "│".join(cells)
-    parts = re.split(r"(?<=[다음함][.])\s+|(?<=[;:])\s+|\s(?=(?:[가-하]|\d{1,2})\)\s|[①-⑳]|○)", line)
+    parts = re.split(r"(?<=[다음함][.])\s+|(?<=[;:])\s+|\s(?=(?:[가-후]|\d{1,2})\)\s|[①-⑳]|○)", line)
     words = [re.sub(r"\s+", "", k) for k in keywords or []]
     words = [k[:max(2, len(k) - 1)] for k in words]
     bare = [re.sub(r"\s+", "", x) for x in parts]
@@ -724,6 +740,34 @@ def _clip_line(line: str, keywords, maxlen: int) -> str:
     return t if len(t) <= maxlen * 1.2 else t[:maxlen] + "…" + ("│" if line.endswith("│") else "")
 
 
+_QTY_UNITS = {"명": "명", "인": "명", "제곱미터": "㎡", "㎡": "㎡", "평방미터": "㎡", "세제곱미터": "㎥", "㎥": "㎥", "톤": "톤", "킬로그램": "kg", "kg": "kg", "㎏": "kg", "리터": "L", "ℓ": "L", "l": "L", "L": "L",
+              "대": "대", "개소": "개소", "층": "층", "세대": "세대", "마리": "마리", "두": "마리", "시간": "시간", "개월": "개월", "마력": "마력", "킬로와트": "kW", "kW": "kW", "ppm": "ppm", "퍼센트": "%", "%": "%"}
+_QTY = r"(\d+(?:\.\d+)?)(만|천|백)?(" + "|".join(sorted(_QTY_UNITS, key=len, reverse=True)) + r")"
+_QTY_LO, _QTY_HI = re.compile(_QTY + r"(?:이상|초과)"), re.compile(_QTY + r"(?:이하|미만)")
+_QTY_RE = re.compile(_QTY)
+
+
+def _qty(m) -> tuple:
+    return float(m[1]) * {"만": 10000, "천": 1000, "백": 100}.get(m[2] or "", 1), _QTY_UNITS[m[3]]
+
+
+def _qty_of(text: str) -> set:
+    """질문에 적힌 수량들 {(값, 단위)}. "40명" → (40, "명"), "6,000제곱미터" → (6000, "㎡")."""
+    return {_qty(m) for m in _QTY_RE.finditer(re.sub(r"[\s,]+", "", str(text or "")))}
+
+
+def _in_range(sq: str, qty: set) -> bool:
+    """줄(공백 뺀 것)에 적힌 "30명이상50명미만" 같은 범위 안에 질문의 수량이 드는가. 위·아래 끝이 다 있는 범위만 봄."""
+    sq = sq.replace(",", "")
+    for lo in _QTY_LO.finditer(sq):
+        hi = _QTY_HI.match(sq, lo.end()) or _QTY_HI.match(sq, lo.end() + 1)          # "이상~", "이상,"
+        if hi:
+            (a, u), (b, u2) = _qty(lo), _qty(hi)
+            if u == u2 and any(q == u and (a < v or v == a and lo[0].endswith("이상")) and (v < b or v == b and hi[0].endswith("이하")) for v, q in qty):
+                return True
+    return False
+
+
 def _pick_rows(lines: list, keywords, cap: int, skip=()) -> list:
     """
     긴 별표에서 질문과 가장 관련 있는 줄 번호들(합계 cap 자 이하). 줄의 점수 = 질문 낱말들의 드문 정도(그 낱말이 든 줄이 적을수록 큼)의 합.
@@ -738,14 +782,20 @@ def _pick_rows(lines: list, keywords, cap: int, skip=()) -> list:
             df = sum(1 for x in sq if k[:v] in x)
             if df:
                 if df <= max(3, n * 0.25):
-                    w[k[:v]] = max(w.get(k[:v], 0.0), math.log(1 + n / df) * (1.0 if v == len(k) else 0.7 if v > 2 or len(k) <= 3 else 0.45))
+                    w[k[:v]] = max(w.get(k[:v], 0.0), math.log(1 + n / df) * (1.0 if v == len(k) else 0.7 if v > 2 or len(k) <= 3 else 0.45) * (0.6 if isinstance(k, _Hint) else 1.0))
                 break
-    if not w:
+    qty = {q for k in keywords or [] for q in _qty_of(k)}
+    inr = {i for i, x in enumerate(sq) if qty and _in_range(x, qty)}
+    if len(inr) > n * 0.25:
+        inr = set()
+    if not w and not inr:
         return []
     raw, lv, ups, old, note = _line_tree(lines)
     hits = [{k for k in w if k in ln} for ln in sq]
     # 상위 제목에만 있는 낱말도 절반으로 침("2. 생활진동 규제기준" 아래의 주거지역 행이 소음 표의 주거지역 행보다 앞서게)
     sc = [sum(w[k] for k in h) + 0.5 * sum(w[k] for k in set().union(set(), *(hits[j] for j in up)) - h) if h else 0.0 for h, up in zip(hits, ups)]
+    if inr:                                               # "40명" → "30명 이상 50명 미만" 행. 어느 위반·시설의 행인지는 상위 제목의 낱말이 가름
+        sc = [x + math.log(1 + n / len(inr)) * (0.7 if x else 0.35) if i in inr else x for i, x in enumerate(sc)]
     if not any(re.match(r"(?:19|20)\d\d", k) for k in keywords or []):
         sc = [x * 0.3 if o else x for x, o in zip(sc, old)]             # "2019년 12월 31일까지 적용되는 기준" 은 뒤로
     twice: set = set()                                    # 표마다 되풀이되는 같은 비고는 한 번만
@@ -936,17 +986,30 @@ def _fit_keep_notes(text: str, limit: int, keywords=None) -> str:
         i = _best_notes_pos(t, keywords, i)
     lines = t.split("\n")
     _r, _l, _u, gone, is_note = _line_tree(lines)
-    notes = ""
+    notes, nl = "", {}                                    # nl = 넣을 비고 줄 번호 → 글
     if i > limit * 0.4:                                   # 비고는 비고가 끝나는 줄까지만(뒤에 이어지는 다른 표·항목은 비고가 아님)
         q0 = t.count("\n", 0, i)
         q1 = next((q for q in range(q0 + 1, len(lines)) if not is_note[q]), len(lines))
-        notes = "\n".join(lines[q0:q1])[:int(limit * (0.35 if long_ else 0.5))]
+        cap_n = int(limit * (0.35 if long_ else 0.5))
+        block = "\n".join(lines[q0:q1])
+        if len(block) > cap_n and keywords:               # 비고가 길면 앞 항목만 남기지 말고 질문과 관련 있는 항목부터(환경영향평가법 시행령 별표 4 비고 9)
+            sub = [_clip_line(x, keywords, max(300, int(cap_n * 0.5))) for x in lines[q0:q1]]
+            pick_n = set(_pick_rows(sub, keywords, int(cap_n * 0.6))) | {0}
+            used_n = sum(len(sub[q]) + 1 for q in pick_n)
+            for q in range(len(sub)):
+                if q not in pick_n:
+                    if used_n + len(sub[q]) + 1 > cap_n:
+                        break
+                    pick_n.add(q)
+                    used_n += len(sub[q]) + 1
+            nl = {q0 + q: sub[q] for q in pick_n}
+        else:
+            nl = {q0 + q: x for q, x in enumerate(block[:cap_n].split("\n"))}
+        notes = "\n".join(nl[q] for q in sorted(nl))
     room = max(200, limit - len(notes) - 40) if notes else limit
     if keywords:
         lines = [_clip_line(x, keywords, max(500, int(limit * 0.3))) for x in lines]
-    ni = t.count("\n", 0, i) if notes else len(lines)
-    nend = ni + notes.count("\n") + 1 if notes else ni
-    in_notes = set(range(ni, nend))
+    in_notes = set(nl)
     picks = _pick_rows(lines, keywords, int(room * (0.6 if long_ else 0.45)), in_notes) if keywords else []
     if not picks and (not notes or len(lines[0]) > room):
         return t[:max(200, room)] + "\n…(이하 생략)"
@@ -960,12 +1023,11 @@ def _fit_keep_notes(text: str, limit: int, keywords=None) -> str:
         keep.add(q)
         used += len(lines[q]) + 1
     # 비고도 원문 순서대로 끼워 넣음 — 따로 뒤에 붙이면, 비고보다 뒤에 있는 표의 행이 앞 표의 제목 아래에 놓임(물환경 시행규칙 별표 10)
-    nl = notes.split("\n") if notes else []
     out, prev = [], -1
     for q in sorted(keep | in_notes):
         if q != prev + 1:
             out.append("…")
-        out.append(nl[q - ni] if q in in_notes else lines[q])
+        out.append(nl[q] if q in in_notes else lines[q])
         prev = q
     return "\n".join(out) + ("\n…(이하 생략)" if (notes or not picks) and prev < len(lines) - 1 else "\n…(앞부분과 질문 관련 줄만 발췌)")
 
@@ -1217,7 +1279,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.80"
+VERSION = "1.81"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -1984,7 +2046,8 @@ def verify_claims(question: str, answered: str, answer: str, laws: list, context
         extra = sorted({t for t, x in told if len(t) >= 4 and nz(t) not in qn
                         and not any(t[-4:] == k[-4:] for k in asked)
                         and not _CLM_NEG_RE.search(c[x.end():x.end() + 20])
-                        and not re.search(r"(면|거나|하여|하고|로|경우|대상|또는|추가|별도|는|은|를|을|시|해야|방지시설)$", t)})
+                        # "폐수배출시설로서 설치신고", "장관에게 설치신고" 는 다른 신고가 아님 → 시설·사업 이름으로 끝나는 것만
+                        and re.search(r"(시설|오염원|사업장?|공사|업|설비|기구|기계|관로|저장소)$", t) and not t.endswith("방지시설")})
         no = [bool(_CLM_NEG_RE.search(c[x.end():x.end() + 20])) for t, x in told if any(t == k or t.endswith(k) for k in asked)]
         # "물은 신고 대상은 아니지만 다른 신고 대상" 이라는 답과, 다른 신고가 더 있는지 물은 질문은 보지 않음
         if extra and not (no and all(no)) and not re.search(r"외에|또\s*(?:다른|필요|해야)|다른\s*신고|추가로", question):
@@ -4726,6 +4789,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         it = intent_mod.classify(req.question)
     MAX_ROUNDS = CLARIFY_ROUNDS
     bp_kw = _bp_keywords(req.question + " " + (answered or ""))
+    row_kw = _term_keywords(bp_kw, next((s_.get("detail", {}).get("용어", []) for s_ in steps if s_.get("name") == "검색어 변환" and isinstance(s_.get("detail"), dict)), []))
 
     def _akey(f, a):
         return (f["name"], str(a.get("조문번호", "")), str(a.get("조문가지번호", "")),
@@ -5110,9 +5174,9 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                             if (r.get("no", "") + (f"의{r['gaji']}" if r.get("gaji") else "")) == no
                             and (r.get("kind") or "별표") == kind), None)
                 link = (row or {}).get("link", "")
-                title = (row or {}).get("title", "")
+                title, _long = (row or {}).get("title", ""), ""
                 if row and row.get("body"):
-                    body = row["body"][:BP_FETCH_CHARS]
+                    body, _long = row["body"][:BP_FETCH_CHARS], row["body"]
                     fetched.append(f"{law_name} {kind} {no}")
                 elif kind == "별지":
                     body = (f"[{kind} {no}] {title}\n"
@@ -5130,7 +5194,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                     "조문번호": "", "조문가지번호": "",
                     "조문제목": f"[{kind} {no}] {title}".strip(),
                     "조문여부": "조문", "시행일자": "", "구분": kind,
-                    "조문내용": body, "파일링크": link,
+                    "조문내용": body, "파일링크": link, **({"별표전문": _long} if len(_long) > BP_FETCH_CHARS else {}),
                 }
                 arts = f.setdefault("articles", [])
                 if not any(x.get("조문제목") == art["조문제목"] for x in arts):
@@ -5164,7 +5228,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                 lim = min(BP_CTX_CHARS, 1600)
             _form = a.get("구분") in ("별지", "서식") or str(a.get("조문제목", "")).startswith(("[별지", "[서식"))
             _full = _compact_bp(body, records=not _form)
-            body = _fit_keep_notes(_full, lim, bp_kw)
+            body = _fit_keep_notes(_full, lim, row_kw)
             full_bp[id(a)] = (body, _full)
 
         dele = (f.get("delegated") or {}).get(
@@ -5255,9 +5319,9 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                 u = keep[j]
                 b0, b1 = full_bp.get(id(u[1]), ("", ""))
                 if b0 and b0 in u[2]:
-                    short = u[2].replace(b0, _fit_keep_notes(b1, max(800, BP_SHRINK_CHARS - len(u[2]) + len(b0)), bp_kw or None), 1)
+                    short = u[2].replace(b0, _fit_keep_notes(b1, max(800, BP_SHRINK_CHARS - len(u[2]) + len(b0)), row_kw or None), 1)
                 else:
-                    short = _fit_keep_notes(u[2], BP_SHRINK_CHARS, bp_kw or None)
+                    short = _fit_keep_notes(u[2], BP_SHRINK_CHARS, row_kw or None)
                 est -= ai_client.count_tokens(u[2]) - ai_client.count_tokens(short)
                 keep[j] = (u[0], u[1], short)
                 n += 1
@@ -5356,7 +5420,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             parts, used = [], 0
             for f, a, txt in order:
                 piece = _fit_keep_notes(txt, CLARIFY_BP_CHARS if _is_bp((f, a, txt)) else CLARIFY_ART_CHARS,
-                                        bp_kw if _is_bp((f, a, txt)) else None)
+                                        row_kw if _is_bp((f, a, txt)) else None)
                 if used + len(piece) > CLARIFY_CTX_TOKENS * 2 and parts:
                     break
                 parts.append(piece)

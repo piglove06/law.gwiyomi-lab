@@ -77,6 +77,12 @@ def _good(d) -> bool:
         return any(a.get("조문번호") for a in arts) or sum(len(a.get("조문내용", "")) for a in arts) >= 200
 
 
+def _cut_annex(d) -> bool:
+    """예전 상한(8만 자)에서 잘린 별표가 들어 있는 저장본인지. 이런 파일만 한 번 새로 받습니다(v1.81)."""
+    import law_client
+    return law_client.BP_FULL_CHARS > 80000 and any(len(a.get("별표전문") or "") == 80000 for a in d["articles"])
+
+
 def _digits(s) -> str:
     return re.sub(r"\D", "", str(s or ""))[:8]
 
@@ -110,22 +116,32 @@ def get_detail(target: str, law_id: str, mst: str, enforced: str, fetch):
     if not enabled() or not law_id or not mst:
         STATS["skip"] += 1
         return fetch()
-    path = _path(target, law_id, mst, enforced)
+    path, old = _path(target, law_id, mst, enforced), None
     try:
         if os.path.exists(path):
             with open(path, encoding="utf-8") as fp:
                 d = json.load(fp)
-            if _good(d):
+            if _good(d) and not _cut_annex(d):
                 STATS["hit"] += 1
                 return d
-            os.remove(path)
+            if _good(d):
+                old = d
+            else:
+                os.remove(path)
     except Exception:                       # noqa: BLE001
         STATS["error"] += 1
         try:
             os.remove(path)
         except OSError:
             pass
-    d = fetch()
+    try:
+        d = fetch()
+    except Exception:
+        if old is None:
+            raise
+        d = None
+    if old is not None and not _good(d):    # 새로 받지 못하면(법제처 장애) 잘린 저장본이라도 씀
+        return old
     STATS["miss"] += 1
     if _good(d) and _version_ok(d, enforced):
         try:

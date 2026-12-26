@@ -1231,6 +1231,35 @@ def extract_terms(question: str) -> dict:
     return out
 
 
+_BEFORE_RE = re.compile(r"(?:(\d{4})\s*년\s*)?(\d{1,2})\s*월\s*(\d{1,2})\s*일([^\d\n]{0,24}?)(\d{1,3})\s*(일|개월)[ *_]*전[ *_]*까지[*_]*")
+
+
+def _date_before(text: str) -> str:
+    """"2027년 3월 31일(만료일) 7일 전까지" 처럼 날짜를 계산하지 않고 적은 기한 뒤에 계산한 날짜를 붙입니다(그 날짜가 답에 이미 있으면 그대로)."""
+    import datetime
+
+    def put(m):
+        y, mo, d, n = m[1], int(m[2]), int(m[3]), int(m[5])
+        if re.search(r"부터|이후|또는|다만", m[4]) or not n:
+            return m[0]
+        try:
+            day = datetime.date(int(y or 2001), mo, d)      # 연도를 안 적었으면 2월 말만 어긋날 수 있어 아래에서 거름
+            if m[6] == "일":
+                got = day - datetime.timedelta(days=n)
+            else:
+                k = day.year * 12 + day.month - 1 - n
+                last = (datetime.date(k // 12 + (k % 12 == 11), (k % 12 + 1) % 12 + 1, 1) - datetime.timedelta(days=1)).day
+                got = datetime.date(k // 12, k % 12 + 1, min(day.day, last))
+        except ValueError:
+            return m[0]
+        if not y and (got.year != day.year or got.month <= 2 < day.month):
+            return m[0]
+        if re.search(rf"(?<!\d){got.month}\s*(?:월|[-./])\s*0?{got.day}(?!\d)", text):
+            return m[0]
+        return m[0] + "(" + (f"{got.year}년 " if y else "") + f"**{got.month}월 {got.day}일**까지)"
+    return _BEFORE_RE.sub(put, text)
+
+
 def _tidy_answer(text: str) -> str:
     """
     v1.32 — 답변 마무리 손질 (내용은 바꾸지 않습니다).
@@ -1256,7 +1285,7 @@ def _tidy_answer(text: str) -> str:
                 t = t[:m.start(1)] + new_body + t[m.end(1):]
             else:
                 t = t[:m.start()] + t[m.end():].lstrip("\n")
-    return t
+    return _date_before(t)
 
 
 # 추론(답을 쓰기 전에 생각을 먼저 쓰게 함). 화면의 세기 → (생각 길이 상한 토큰, Qwen4 의 reasoning effort)

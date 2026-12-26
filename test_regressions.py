@@ -1993,6 +1993,78 @@ class V177(unittest.TestCase):
         self.assertNotIn("재활용시설", got["ctx"])         # 정의 조문이 끌어오는 것은 질문 낱말이 든 2개까지
 
 
+class V181(unittest.TestCase):
+    """v1.81 — 긴 별표에서 정답 줄이 빠지던 것."""
+    def test_item_letters_after_ha(self):
+        ls = ["2. 개별기준", "│퍼. 설치를 맡긴 경우│100│", "│허. 유지·관리한 경우│││", "│1) 30명 이상 50명 미만의 정화조│40│", "│고. 운영기구를 두지 않은 경우│50│", "│후. 그 밖│10│"]
+        raw, lv, ups, old, note = main._line_tree(ls)
+        self.assertEqual(raw, [1, 2, 2, 3, 2, 2])
+        self.assertEqual(ups[3], [0, 2])
+
+    def test_quantity_ranges(self):
+        self.assertEqual(main._qty_of("인원이 40명인 정화조, 6,000제곱미터, 1만㎡"), {(40.0, "명"), (6000.0, "㎡"), (10000.0, "㎡")})
+        hit = lambda t, q: main._in_range(t.replace(" ", ""), main._qty_of(q))
+        self.assertTrue(hit("처리대상 인원 30명 이상 50명 미만", "40명"))
+        self.assertTrue(hit("30명 이상 50명 미만", "30명"))
+        self.assertFalse(hit("30명 이상 50명 미만", "50명"))
+        self.assertFalse(hit("10명 초과 20명 미만", "10명"))
+        self.assertFalse(hit("30대 이상 50대 미만", "40명"))
+        self.assertFalse(hit("500명 이상", "600명"))                  # 한쪽 끝만 있는 기준은 안 봄
+
+    def test_range_row_with_parent(self):
+        ls = ["과태료의 부과기준"] + [f"│{x}. 법 제{n}조를 위반하여 신고하지 않은 경우│{n}│" for n, x in enumerate("가나다라마바사아자차카타파하거너더러머버서어저처커터퍼", 10)]
+        ls += ["│허. 개인하수처리시설을 기준에 맞지 않게 유지·관리한 경우│││"] + [f"│{i}) 처리대상 인원 {a}명 이상 {b}명 미만의 정화조│{a}│" for i, (a, b) in enumerate(((10, 20), (20, 30), (30, 50), (50, 100)), 1)]
+        ls += [f"│{x}. 법 제{n}조를 위반하여 보고하지 않은 경우│{n}│" for n, x in enumerate("고노도로모보소오조초", 50)]
+        got = main._fit_keep_notes("\n".join(ls), 700, main._bp_keywords("처리대상 인원이 40명인 정화조를 청소하지 않으면 과태료가 얼마인가요?"))
+        self.assertIn("30명 이상 50명 미만", got)
+        self.assertIn("허. 개인하수처리시설", got)
+
+    def test_relevant_note_item(self):
+        """비고가 길면 앞 항목만 남기지 않고 질문과 관련 있는 항목을 남김."""
+        t = "\n".join([f"│{i}. 지역 {i}│{i}00제곱미터 이상│" for i in range(1, 30)] + ["비고"] + [f"{i}. 산지에서 하는 제{i}호 사업은 따로 정하는 바에 따라 이 표를 적용하지 않는다." for i in range(1, 20)]
+                       + ["20. 둘 이상의 용도지역에 걸쳐 있는 경우에는 비율의 합이 1 이상이면 대상에 포함한다."])
+        got = main._fit_keep_notes(t, 900, main._bp_keywords("계획관리지역과 보전관리지역에 걸쳐 있는 땅인데 대상인가요?"))
+        self.assertIn("20. 둘 이상의 용도지역에 걸쳐", got)
+        self.assertIn("비고", got)
+
+    def test_keywords_skip_predicates(self):
+        kw = main._bp_keywords("정화조가 묻힌 상가 건물의 주인입니다. 청소를 안 했다가 적발됐습니다. 면적은 6,000제곱미터인데 과태료가 얼마인가요?")
+        self.assertIn("과태료", kw)
+        self.assertIn("6000제곱미터", [k for k in kw if k.startswith("6000")] or [""])
+        self.assertFalse([k for k in kw if k.endswith("니다")])
+
+    def test_term_hints_are_weaker(self):
+        kw = main._term_keywords(["미성년자", "영업정지"], ["미성년자에게 주류 판매 금지", "영업정지"])
+        self.assertIn("주류", kw)
+        self.assertEqual([k for k in kw if isinstance(k, main._Hint)], [k for k in kw[2:]])
+
+    def test_cut_annex_is_fetched_again(self):
+        import tempfile
+        import unittest.mock as um
+        import law_cache
+        doc = lambda n: {"meta": {"시행일자": "20260101"}, "articles": [{"조문번호": "1", "조문내용": "가" * 300}, {"조문번호": "", "조문제목": "[별표 1]", "조문내용": "x", "별표전문": "가" * n}]}
+        size = lambda d: len(d["articles"][1]["별표전문"])
+        with um.patch.object(law_cache, "CACHE_DIR", tempfile.mkdtemp()), um.patch.object(law_cache, "enabled", lambda: True):
+            get = lambda f: law_cache.get_detail("eflaw", "1", "2", "20260101", f)
+            get(lambda: doc(80000))
+            self.assertEqual(size(get(lambda: {})), 80000)            # 새로 못 받으면 있던 것
+            self.assertEqual(size(get(lambda: 1 / 0)), 80000)
+            self.assertEqual(size(get(lambda: doc(90000))), 90000)
+            self.assertEqual(size(get(lambda: 1 / 0)), 90000)         # 다시 받은 뒤로는 저장본
+
+    def test_filing_phrase_is_not_another_filing(self):
+        q = "세차장을 하려는데 폐수배출시설 설치신고를 해야 하나요?"
+        for c in ("폐수배출시설로서 설치허가를 받거나 설치신고를 해야 합니다. 폐수배출시설 설치신고 대상입니다.", "폐수배출시설은 기후에너지환경부장관에게 설치신고를 해야 하는 폐수배출시설 설치신고 대상입니다."):
+            got = main.verify_claims(q, "", f"【결론】\n{c}\n\n【근거】\n- 「물환경보전법」 제33조 | 신고", [], "", [])
+            self.assertNotIn("다른신고", [x["kind"] for x in got])
+
+    def test_date_before_deadline(self):
+        f = ai_client._date_before
+        self.assertIn("2027년 **3월 24일**까지", f("늦어도 2027년 3월 31일(만료일) 7일 전까지 해야 합니다."))
+        for t in ("2027년 3월 31일 7일 전까지(2027년 3월 24일)", "1월 5일 10일 전까지", "30일 전까지 신고", "2027년 3월 31일부터 7일 전까지"):
+            self.assertEqual(f(t), t)
+
+
 class V180Edits(unittest.TestCase):
     """v1.80 — 검토 지적은 틀린 문장만 고침."""
     A = ("【결론】\n폐유는 **60일**까지 보관할 수 있습니다. 배출자는 __신고해야 합니다__.\n\n【근거】\n- 「폐기물관리법 시행규칙」 별표 5 | 보관 기한\n\n"
