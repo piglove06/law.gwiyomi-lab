@@ -2105,6 +2105,114 @@ class V182(unittest.TestCase):
         self.assertIn("'…에도 불구하고' 로 시작하는 줄은", got)
 
 
+class V185(unittest.TestCase):
+    """v1.85 — 별표 행·핵심 줄 고르기, 검색 1위 법령, 정의 조문, 표 값 검사."""
+
+    def test_dates_and_fillers_do_not_pick_rows(self):
+        kw = main._bp_keywords("올해 2월 10일에 영업정지 7일 처분을 받았는데 10월 24일에 또 적발됐습니다. 이번 영업정지 기간은 얼마인가요?")
+        self.assertIn("7일", kw)
+        self.assertFalse({"10일", "2월", "10월", "24일", "이번", "올해"} & set(kw), kw)
+        rows = ["3. 식품접객업", "│위반사항│근거 법령│행정처분기준│", "│││1차 위반│2차 위반│3차 위반│"] + \
+               [f"│{i}) 별표 17 제{i}호를 위반하여 검사기간 내에 확인하지 않은 경우││영업정지 10일│영업정지 20일│영업정지 1개월│" for i in range(1, 80)] + \
+               ["│라. 청소년에게 주류를 제공하는 행위를 한 경우││영업정지 7일│영업정지 1개월│영업정지 2개월│"]
+        q = "미성년자에게 술을 팔아 2월 10일에 영업정지 7일 처분을 받았습니다. 10월 24일에 또 적발됐는데 기간은?"
+        got = main._fit_keep_notes("\n".join(rows), 1500, main._term_keywords(main._bp_keywords(q), []))
+        self.assertIn("청소년에게 주류를", got)
+
+    def test_one_letter_object_is_joined_to_verb(self):
+        self.assertIn("점빼", main._bp_keywords("손님 얼굴의 점을 빼 준 사실"))
+
+    def test_verb_endings(self):
+        kw = main._bp_keywords("고시한 구역에서 신고한 업소와 유효기한, 토지분할")
+        self.assertTrue({"고시", "신고", "유효기한", "토지분할"} <= set(kw), kw)
+
+    def test_ruled_out_things_weigh_less(self):
+        kw = main._mark_neg(main._bp_keywords("골프장이나 스키장은 아닙니다. 오수처리시설입니다"), "골프장이나 스키장은 아닙니다. 오수처리시설입니다")
+        w = {str(k): main._kw_scale(k) for k in kw}
+        self.assertEqual((w["골프장"], w["스키장"]), (0.5, 0.5))
+        self.assertEqual(w.get("오수처리시설", 1.0), 1.0)
+
+    def test_other_business_sections_go_down(self):
+        t = lambda n: [f"{n}. " + {1: "숙박업", 2: "이용업", 3: "미용업"}[n], "│위반행위│근거│행정처분기준│", "│││1차 위반│2차 위반│"] + \
+            [f"│{c}. 공무원의 장부 열람을 거부한 경우 {n}{c}││영업정지 10일│영업정지 20일│" for c in "가나다라마바사아자차"]
+        ls = t(1) + t(2) + t(3)
+        raw, _, ups, _, _ = main._line_tree(ls)
+        off = main._other_sections(ls, raw, ups, {"미용업": 1.0, "장부": 1.0})
+        self.assertTrue(any("1가" in ls[i] for i in off) and any("2가" in ls[i] for i in off))
+        self.assertFalse(any("3가" in ls[i] for i in off))
+        self.assertEqual(main._other_sections(ls, raw, ups, {"장부": 1.0}), set())
+
+    def test_supplier_business_does_not_push_ours_down(self):
+        ls = ["1. 식품제조·가공업 등", "│위반사항│근거│기준│", "│││1차 위반│2차 위반│", "│가. 자가품질검사 기록서를 보관하지 않은 경우││영업정지 5일│영업정지 10일│",
+              "3. 식품접객업", "│위반사항│근거│기준│", "│││1차 위반│2차 위반│", "│나. 소비기한이 경과된 식품을 보관한 경우││영업정지 15일│영업정지 1개월│"]
+        raw, _, ups, _, _ = main._line_tree(ls)
+        self.assertNotIn(7, main._other_sections(ls, raw, ups, {"식품제조": 1.0, "소비기한": 1.0, "보관": 1.0}))
+
+    def test_old_year_keeps_old_table(self):
+        kw = main._bp_keywords("2016년 4월 8일에 등록했습니다. 기술인력은?")
+        self.assertTrue(any(isinstance(k, main._Year) and k.startswith("2016") for k in kw), kw)
+        self.assertFalse({"4월", "8일"} & set(kw))
+
+    def test_missing_person_is_a_fact(self):
+        t = "제조업 사업장에 안전관리자가 없습니다."
+        self.assertEqual({main._kw_scale(k) for k in main._mark_neg(main._bp_keywords(t), t) if k == "안전관리자"}, {1.0})
+
+    def test_reduced_amount_is_not_a_misread(self):
+        self.assertIsNone(main._bad_row("30명 이상 50명 미만 정화조의 1차 위반 과태료를 절반 감경하면 20만원입니다.", self.CTX))
+
+    def test_units_match(self):
+        rows = [f"│{i}) 바닥면적 {i}제곱미터 이상│{i}만원│" for i in range(400, 440)] + ["│가) 바닥면적 500제곱미터 이상│700만원│"]
+        self.assertIn("500제곱미터", main._fit_keep_notes("\n".join(["1. 기준"] + rows * 3), 600, main._bp_keywords("바닥면적 500㎡ 인 매장입니다")))
+
+    def test_interpretation_question_keeps_its_end(self):
+        q = "「지방자치법」 제43조에서는 " + "설명 " * 400 + "겸한 직을 사임해야 하는지?"
+        self.assertTrue(main._head_tail(q, 160, 440).endswith("사임해야 하는지?"))
+        self.assertLess(len(main._head_tail(q, 160, 440)), 620)
+
+    def test_note_sub_items_keep_their_note(self):
+        ls = ["│구분│공업지역│기타 지역│", "│부지경계선│20 이하│15 이하│", "비고", "1. 측정은 복합악취로 한다.", "2. “공업지역”이란 다음 각 호의 지역을 말한다.",
+              "가. 전용공업지역", "나. 일반공업지역(자유무역지역만 해당한다)", "3. 그 밖의 사항은 고시로 정한다."]
+        ups = main._line_tree(ls)[2]
+        self.assertIn(4, ups[6])
+        self.assertNotIn(4, ups[7])
+        self.assertEqual(main._row_level("■ 하수도법 시행규칙 [별표 3]"), 9)
+
+    CTX = "\n".join(["[하수도법 시행령] [별표 8] 과태료의 부과기준(제43조 관련)", "2. 개별기준", "│위반행위│근거 법조문│과태료 금액│", "│││1차 위반│2차 위반│3차 이상 위반│",
+                     "│허. 정화조를 기준에 맞지 않게 관리한 경우│법 제80조││││",
+                     "│3) 처리대상 인원 20명 이상 30명 미만의 정화조││30│40│50│", "│4) 처리대상 인원 30명 이상 50명 미만의 정화조││40│50│60│"]
+                    + [f"│{n}. 그 밖의 의무 {i}를 위반한 경우│법 제80조│100│150│200│" for i, n in enumerate("거너더러머버서어저처커터퍼")] * 2)
+
+    def test_cells_are_named(self):
+        ls = self.CTX.split("\n")
+        self.assertIn("1차 위반: 40 | 2차 위반: 50", main._named_cells(ls, 6))
+        kl = main._key_lines(self.CTX, "처리대상 인원이 40명인 정화조 내부청소를 안 해 처음 적발됐습니다. 과태료는 얼마인가요?")
+        self.assertIn("별표 8(과태료의 부과기준)", kl)
+        self.assertIn("30명 이상 50명 미만의 정화조 | 1차 위반: 40", kl)
+
+    def test_next_row_value_is_caught(self):
+        b = main._bad_row("처리대상 인원 30명 이상 50명 미만 정화조에 대한 1차 위반 과태료는 30만원입니다.", self.CTX)
+        self.assertIn("40만원", b["fix"])
+        self.assertIsNone(main._bad_row("처리대상 인원 30명 이상 50명 미만 정화조의 1차 위반 과태료는 40만원, 2차 위반은 50만원입니다.", self.CTX))
+        self.assertIsNone(main._bad_row("인원 20명 이상 30명 미만은 1차 30만원, 30명 이상 50명 미만은 1차 40만원입니다.", self.CTX))
+
+    def test_definition_items(self):
+        body = ('제2조(정의) 이 법에서 사용하는 용어의 뜻은 다음과 같다.\n1. "청소년"이란 19세 미만인 사람을 말한다.\n5. "청소년유해업소"란 다음 각 목의 업소를 말한다.\n  가. 청소년 출입ㆍ고용금지업소\n'
+                ' 1) 무도학원업 및 무도장업\n  나. 청소년고용금지업소\n 6) 만화대여업\n 8) 「음악산업진흥에 관한 법률」에 따른 노래연습장업\n6. "유통"이란 판매하는 행위를 말한다.')
+        used = "청소년유해업소의업주는청소년을고용하여서는아니된다."
+        txt, why = main._def_excerpt(body, used, ["노래연습장", "운영", "고등학생"])
+        self.assertEqual(why, ["청소년유해업소"])
+        self.assertTrue("나. 청소년고용금지업소" in txt and "노래연습장업" in txt)
+        self.assertFalse("만화대여업" in txt or "유통" in txt)
+        self.assertEqual(main._def_excerpt(body, "다른글", ["노래연습장"]), ("", []))
+        self.assertEqual(main._def_excerpt(body, used, ["편의점"]), ("", []))
+
+    def test_sunday_counted_as_workday(self):
+        a = "【결론】\n화요일 오후 3시까지입니다.\n【계산】\n- 일요일: 공휴일·토요일이 아니나, 일요일도 산입 대상\n【설명】\n1. 계산은 위와 같습니다."
+        self.assertIn("공휴일", [b["kind"] for b in main.verify_claims("공휴일을 빼면 언제까지?", "", a, [])])
+        ok = "【결론】\n수요일 오후 3시까지입니다.\n【계산】\n- 일요일은 공휴일이므로 산입하지 않음\n【설명】\n1. 계산은 위와 같습니다."
+        self.assertNotIn("공휴일", [b["kind"] for b in main.verify_claims("공휴일을 빼면 언제까지?", "", ok, [])])
+
+
 class V184(unittest.TestCase):
     """v1.84 — 괘선 표 읽기(bp_grid), 3차 검토에서 나온 것."""
     T1 = """┌──────┬──────────┬──────────┐
@@ -2479,7 +2587,7 @@ class V179(unittest.TestCase):
                         + ["", "[토양환경보전법 시행규칙] [별표 4] 토양오염검사주기(제12조제2항 관련)", "1. 방지시설을 설치한 경우 5년마다", "3. 제1호에도 불구하고 다음 각 목의 지역에 설치된 시설은 매년 토양오염도검사를 받아야 한다.",
                            "가. 자연환경보전지역", "다. 「수도법」 제7조에 따른 상수원보호구역"])
         got = main._key_lines(ctx, "주유소가 상수원보호구역 안에 있습니다. 토양오염도검사를 얼마나 자주 받아야 하나요?")
-        self.assertIn("별표 4 — 3. 제1호에도 불구하고", got)
+        self.assertIn("별표 4(토양오염검사주기) — 3. 제1호에도 불구하고", got)
         self.assertRegex(got, r"매년[^\n]*> 다\. 「수도법」 제7조에 따른 상수원보호구역")
         self.assertEqual(main._key_lines("짧은 글", "토양오염도검사 상수원보호구역"), "")
 
