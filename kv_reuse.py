@@ -91,10 +91,23 @@ def _post(url: str, **kw):
     return ai_client.HTTP.post(url, **kw)
 
 
+def set_effort(effort: str = "") -> None:
+    """
+    이 질문(스레드)의 추론 세기. Qwen4 는 맨 앞에 "Reasoning effort is set to …" 가 들어가는데, 답변만 다르게 쓰면 조문 묶음을 처음부터
+    다시 읽어야 해서(1만 토큰, 5~7초) 되묻기·답변·검토가 모두 같은 앞부분을 쓰게 합니다. 생각을 안 하는 단계는 <think></think> 로 닫아 보냄.
+    """
+    _TL.effort = effort
+
+
+def _with_effort(head: str, effort: str) -> str:
+    return re.sub(r"Reasoning effort is set to \w+\.", f"Reasoning effort is set to {effort}.", head, count=1) if effort else head
+
+
 def template():
     """(head, tail, eot) — 사용자 메시지 하나를 서버 채팅 템플릿으로 감쌀 때의 앞·뒤 글자. 실패하면 None."""
     if _STATE["tpl"]:
-        return _STATE["tpl"]
+        head, tail, eot = _STATE["tpl"]
+        return _with_effort(head, getattr(_TL, "effort", "")), tail, eot
     if time.time() - _STATE["tpl_fail_t"] < 600:
         return None
     s = "␟KVSENTINEL␟"
@@ -114,7 +127,7 @@ def template():
         if not eot.strip():
             raise ValueError("턴 끝 표시가 없음")
         _STATE["tpl"] = (head, tail, eot)
-        return _STATE["tpl"]
+        return _with_effort(head, getattr(_TL, "effort", "")), tail, eot
     except Exception as e:                               # noqa: BLE001
         _STATE["tpl_fail_t"] = time.time()
         applog.warn(f"KV 재사용 건너뜀(채팅 템플릿 확인 실패, 10분 뒤 다시): {type(e).__name__}: {e}")
@@ -148,6 +161,18 @@ def _as_prompt(parts: list):
     return parts
 
 
+def _sse_lines(r):
+    """줄바꿈(\\n)으로만 나눔. httpx 의 iter_lines 는 글 속의 U+2028 같은 글자에서도 나눠 JSON 이 깨짐."""
+    buf = b""
+    for chunk in r.iter_bytes():
+        buf += chunk
+        *lines, buf = buf.split(b"\n")
+        for x in lines:
+            yield x.decode("utf-8", "replace").rstrip("\r")
+    if buf:
+        yield buf.decode("utf-8", "replace")
+
+
 def _stream(url: str, body: dict, on_text) -> dict:
     """/completion 을 stream 으로 받아 조각마다 on_text(글) 을 부르고, 한 번에 받은 것과 같은 모양의 dict 로 돌려줍니다."""
     import ai_client
@@ -156,7 +181,7 @@ def _stream(url: str, body: dict, on_text) -> dict:
         if r.status_code >= 400:
             r.read()
             return {"_status": r.status_code, "_body": r.text[:300]}
-        for line in r.iter_lines():
+        for line in _sse_lines(r):
             if line.startswith("error:"):
                 raise RuntimeError(line[:200])
             if not line.startswith("data:"):
@@ -399,8 +424,7 @@ def think_tags(head: str, tail: str, effort: str):
         return None
     i += len("<think>")
     nl = "\n" if tail[i:j].startswith("\n") else ""
-    h = re.sub(r"Reasoning effort is set to \w+\.", f"Reasoning effort is set to {effort}.", head, count=1)
-    return h, tail[:i] + nl, nl + tail[j:]
+    return _with_effort(head, effort), tail[:i] + nl, nl + tail[j:]
 
 
 def think_call(prompt: str, temperature: float, max_tokens: int, budget: int, effort: str, on_text=None):
@@ -462,6 +486,11 @@ def answer_call(prompt: str, temperature: float, max_tokens: int, stage: str = "
             applog.warn(f"KV 답변 호출 실패 — 예전 방식으로: {type(e).__name__}: {e}")
             return None
     eog = _eog_id()
+    if on_text is not None and _chain_enabled():          # 스트림이 준 토큰은 빠진 것이 있음
+        try:
+            toks = _stream_ids(text)
+        except Exception:                                 # noqa: BLE001
+            toks = []
     toks = [int(t) for t in toks if isinstance(t, (int, float))]
     if toks and toks[-1] == eog:
         toks = toks[:-1]

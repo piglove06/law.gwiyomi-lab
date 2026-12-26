@@ -448,6 +448,7 @@ def server_ctx() -> int:
         d = HTTP.get(f"{_server_root()}/props", timeout=5).json()
         g = d.get("default_generation_settings") or {}
         n = int(g.get("n_ctx") or d.get("n_ctx") or 0)
+        _ctx_cache["file"] = re.split(r"[\\/]", str(d.get("model_path") or ""))[-1]
     except Exception:                                    # noqa: BLE001
         n = 0
     if n > 0:
@@ -455,6 +456,25 @@ def server_ctx() -> int:
         return n
     _ctx_cache["fail_t"] = now
     return LOCAL_CTX_FALLBACK
+
+
+def model_name() -> str:
+    """지금 떠 있는 모델 이름(gguf 파일 이름에서). 아직 모르면 설정값 LOCAL_MODEL."""
+    m = re.match(r"(.+?)(?:-UD)?-(Q\d\w*|IQ\d\w*|BF16|F16)?(?:-\d{5}-of-\d{5})?\.gguf$", str(_ctx_cache.get("file") or ""))
+    return f"{m.group(1)} {m.group(2) or ''}".strip() if m else LOCAL_MODEL
+
+
+# v1.79 — Qwen4 는 지시문의 분량 규칙을 두고도 답을 두 배로 길게 써서(평균 1,427토큰, 3.6 은 453), 쓰는 시간이 늘고 부수 내용에서 틀림
+ANSWER_BRIEF_TEXT = ("\n\n[분량 — 꼭 지킨다] 질문이 물은 것만 답한다. 묻지 않은 다른 의무·절차(장부, 위탁, 변경신고 등)는 쓰지 않는다. "
+                     "【근거】는 결론에 실제로 쓴 조문만 최대 6줄, 【설명】은 최대 4개 항목이고 항목마다 두 문장 안쪽, 【결론】은 3문장 안쪽이다. "
+                     "다만 판정이나 수치가 달라지는 예외(직렬·지역·업종·시설별로 다른 값)는 【결론】에 반드시 넣는다.")
+
+
+def answer_brief() -> str:
+    """답변 질문 뒤에 붙일 분량 지시. ANSWER_BRIEF=1 이면 늘, 0 이면 안 붙임, 비우면(auto) Qwen4 일 때만."""
+    v = os.getenv("ANSWER_BRIEF", "auto").strip().lower()
+    on = v in ("1", "true") or (v not in ("0", "false") and "qwen4" in model_name().lower())
+    return ANSWER_BRIEF_TEXT if on else ""
 
 
 def count_tokens(text: str) -> int:
@@ -1221,6 +1241,7 @@ def _tidy_answer(text: str) -> str:
     t = re.sub(r"(?<=[가-힣\s])への", "에 대한", t)
     t = re.sub(r"(?<=[가-힣])での(?=[\s가-힣])", "에서의", t)
     t = re.sub(r"(?<=[가-힣])の(?=[\s가-힣])", "의", t)
+    t = re.sub(r"[ \t]*\((?:답변|지시|지시문|작성)\s*규칙[^()\n]{0,20}\)", "", t)      # "일요일 = 공휴일 (답변 규칙)" 처럼 지시문을 근거로 든 것
     if re.search(r"[぀-ヿ]", t):
         _dbg("[answer] 일본어 문자가 남아 있습니다: "
              + ", ".join(sorted(set(re.findall(r"[぀-ヿ]+", t))))[:60])
@@ -1243,6 +1264,13 @@ THINK_NAMES = {"low": "낮음", "mid": "보통", "high": "높음"}
 _THINK_TOK = [int(x) for x in re.findall(r"\d+", os.getenv("THINK_TOKENS", "600,1500,4000"))]
 _THINK_TOK = _THINK_TOK if len(_THINK_TOK) == 3 else [600, 1500, 4000]
 THINK_LEVELS = {k: (n, e) for k, n, e in zip(THINK_NAMES, _THINK_TOK, ("low", "high", "xhigh"))}
+
+
+def set_think(level: str) -> None:
+    """이 질문의 추론 세기를 KV 앞부분에도 알립니다(모든 단계가 같은 앞부분을 쓰게). 질문마다 처음에 부릅니다."""
+    kv_reuse.set_effort(THINK_LEVELS.get(level, (0, ""))[1])
+
+
 THINK_MIN = 200                     # 자리가 이보다 적게 남으면 추론 없이 답함
 
 
@@ -1252,7 +1280,7 @@ def answer(question: str, context: str, think: str = "", on_text=None, info: dic
     think: "low"/"mid"/"high" 면 생각을 먼저 쓰게 합니다. on_text(종류, 글): 쓰는 대로 넘겨 받을 함수(종류 think/answer/reset).
     info 를 주면 생각한 글·시간·토큰 수를 담아 돌려줍니다.
     """
-    prompt = answer_prompt(question, context)
+    prompt = answer_prompt(question + answer_brief(), context)
     if LOCAL_SERVER == "llamacpp" and kv_reuse.enabled():
         try:
             _room = server_ctx() - (count_tokens(prompt) + 32) - 16

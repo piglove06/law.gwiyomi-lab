@@ -1989,6 +1989,112 @@ class V177(unittest.TestCase):
         self.assertNotIn("재활용시설", got["ctx"])         # 정의 조문이 끌어오는 것은 질문 낱말이 든 2개까지
 
 
+class V179(unittest.TestCase):
+    """v1.79 — 다른 의무의 벌칙, 별표 발췌(지난 기준·비고 순서·묶음 이름), 핵심 줄 다시 적기."""
+    A = staticmethod(lambda n, t, c, g="": {"조문번호": n, "조문가지번호": g, "조문제목": t, "조문여부": "조문", "조문내용": f"제{n}조" + (f"의{g}" if g else "") + f"({t}) {c}"})
+
+    def _kinds(self, q, concl, cites, laws, keys):
+        return [p["kind"] for p in main.verify_claims(q, "", f"【결론】\n{concl}\n\n【근거】\n" + "\n".join(f"{c} | x" for c in cites), laws, "", keys)]
+
+    def test_penalty_of_another_duty(self):
+        A = self.A
+        soil = {"name": "토양환경보전법", "articles": [A("13", "토양오염검사", "검사를 받아야 한다."), A("19", "오염토양 개선사업", "실시를 명할 수 있다."),
+                A("28", "벌칙", "제19조제1항에 따른 실시명령을 이행하지 아니한 자는 5년 이하의 징역 또는 5천만원 이하의 벌금에 처한다."),
+                A("29", "벌칙", "제15조의4제1호를 위반하여 오염토양을 버리거나 매립한 자는 2년 이하의 징역 또는 2천만원 이하의 벌금에 처한다.")]}
+        q, c = "그럼 그 검사를 안 받으면 어떻게 돼?", "200만원 이하의 과태료가 부과됩니다. 명령을 이행하지 않으면 5년 이하의 징역 또는 5천만원 이하의 벌금을 받습니다."
+        self.assertEqual(self._kinds(q, c, ["「토양환경보전법」 제28조"], [soil], ["토양환경보전법 제13조", "토양환경보전법 제28조"]), ["다른벌칙"])
+        self.assertEqual(self._kinds(q, c, ["「토양환경보전법」 제28조"], [soil], ["토양환경보전법 제19조"]), [])          # 의무 조문을 받았음
+        c2 = "과태료와 별개로 2년 이하의 징역 또는 2천만원 이하의 벌금에 처합니다."
+        self.assertEqual(self._kinds("기름에 전 흙을 몰래 파묻으면?", c2, ["「토양환경보전법」 제29조"], [soil], ["토양환경보전법 제15조의4"]), [])   # 가지번호
+        self.assertEqual(self._kinds("맥주 두 잔 마시고 운전하면?", "1년 이하의 징역이나 500만원 이하의 벌금입니다.", ["「도로교통법」 제148조의2"],
+                                     [{"name": "도로교통법", "articles": [A("148", "벌칙", "제44조제1항을 위반한 사람은 1년 이하의 징역이나 500만원 이하의 벌금에 처한다.", "2")]}],
+                                     ["도로교통법 제148조의2"]), [])                                                       # 과태료 답이 아니면 안 봄
+
+    def test_penal_items(self):
+        g = lambda t: main._penal_items(t)[0][1]
+        self.assertEqual(g("제110조(벌칙) 제10조, 제78조부터 제80조까지, 제76조의3제6항을 위반한 자는 2천만원 이하의 벌금"), ["제10조", "제78조", "제79조", "제80조", "제76조의3"])
+        self.assertEqual(g("제94조(벌칙) 제8조(제88조에서 준용하는 경우를 포함한다)를 위반한 자는 1억원 이하의 벌금"), ["제8조", "제88조"])
+
+    def test_expired_period_goes_last(self):
+        rows = lambda v: [f"│({i}) 수성{i:02d}│{v + i} 이하│" for i in range(1, 60)]
+        t = "\n".join(["함유기준", "가. 2019년 12월 31일까지 적용되는 기준", "│종류│기준│"] + rows(700) + ["비고", "1. 측정은 고시에 따른다.", "2. 희석한 뒤 잰다.",
+                       "나. 2020년 1월 1일부터 적용되는 기준", "│종류│기준│"] + rows(300))
+        got = main._fit_keep_notes(t, 700, ["수성07", "함유기준"])
+        self.assertIn("307 이하", got)
+        self.assertNotIn("707 이하", got)
+        i = got.index("307 이하")
+        self.assertGreater(got[:i].rfind("나. 2020년"), got[:i].rfind("가. 2019년"))      # 현행 제목 아래에 있음
+        self.assertIn("707 이하", main._fit_keep_notes(t, 700, ["2019년", "수성07"]))     # 지난 해를 물으면 그대로
+
+    def test_notes_are_not_headings(self):
+        ls = ["나. 페놀류 등", "1) 2007년 12월 31일까지 적용되는 기준", "│총인│8│", "비고", "1. 색도는", "2. 생태독성은", "가. 바다로", "3. 공장은", "2) 2008년 1월 1일부터 적용되는 기준", "│총인│4│"]
+        raw, _lv, ups, old, note = main._line_tree(ls)
+        self.assertEqual([i for i, x in enumerate(note) if x], [3, 4, 5, 6, 7])
+        self.assertEqual(ups[-1], [0, 8])
+        self.assertEqual((old[2], old[-1]), (True, False))
+        self.assertEqual(raw[4:8], [9, 9, 9, 9])
+        self.assertEqual(main._line_tree(["① 다음 각 호와 같다.", "5. 다섯째", "② 신고는"], jo=True)[2], [[], [0], []])        # 조문은 항이 호보다 위
+
+    def test_notes_end_at_next_table(self):
+        t = "\n".join([f"│시설{i}│{i} 이하│" for i in range(60)] + ["비고", "1. 측정은 고시에 따른다.", "2. 희석한 뒤 잰다.", "│다른 표│값│"] + [f"│품목{i}│{i} 이하│" for i in range(60)])
+        got = main._fit_keep_notes(t, 700, ["시설7"])
+        self.assertIn("2. 희석한 뒤 잰다.", got)
+        self.assertNotIn("품목30", got)
+
+    def test_group_label_kept(self):
+        t = "\n".join(["▶ 공업연구"] + [f"│기계{i:03d}│기사│" for i in range(80)] + ["▶ 농업연구"] + [f"│작물{i:03d}│유기농업│" if i == 40 else f"│작물{i:03d}│기사│" for i in range(80)])
+        got = main._fit_keep_notes(t, 600, ["유기농업"])
+        self.assertLess(got.index("▶ 농업연구"), got.index("유기농업"))
+
+    def test_value_rows_without_lines(self):
+        b = ["│1) 소각시설          │카드뮴      │0.1 이하      │", "│                     │납          │0.5 이하      │", "│2) 소성시설          │수은        │0.2 이하      │",
+             "│3) 용해시설          │비소        │0.3 이하      │", "│4) 건조시설          │크롬        │0.4 이하      │"]
+        self.assertFalse(any("카드뮴 납" in x for x in main._join_rows(b) or []))
+
+    def test_long_row_keeps_value_cells(self):
+        row = "│가) " + "보관시설의 바닥을 시멘트로 포장하지 아니한 경우. " * 30 + "│영업정지 1개월│영업정지 3개월│허가취소│"
+        self.assertTrue(main._clip_line(row, ["보관시설"], 500).endswith("│영업정지 1개월│영업정지 3개월│허가취소│"))
+
+    def test_key_lines(self):
+        ctx = "\n".join(["=== 여기부터는 「토양환경보전법 시행규칙」 조문입니다 (시행 20261120) ===", "[토양환경보전법 시행규칙] 제12조(검사)"] + [f"{i}. 그 밖의 서류 {i}" for i in range(1, 30)]
+                        + ["", "[토양환경보전법 시행규칙] [별표 4] 토양오염검사주기(제12조제2항 관련)", "1. 방지시설을 설치한 경우 5년마다", "3. 제1호에도 불구하고 다음 각 목의 지역에 설치된 시설은 매년 토양오염도검사를 받아야 한다.",
+                           "가. 자연환경보전지역", "다. 「수도법」 제7조에 따른 상수원보호구역"])
+        got = main._key_lines(ctx, "주유소가 상수원보호구역 안에 있습니다. 토양오염도검사를 얼마나 자주 받아야 하나요?")
+        self.assertIn("별표 4 — 3. 제1호에도 불구하고", got)
+        self.assertRegex(got, r"매년[^\n]*> 다\. 「수도법」 제7조에 따른 상수원보호구역")
+        self.assertEqual(main._key_lines("짧은 글", "토양오염도검사 상수원보호구역"), "")
+
+    def test_model_name_and_brief(self):
+        import unittest.mock as um
+        for f, want in (("Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf", "Qwen4-35B-A3B Q4_K_M"), ("Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", "Qwen3.6-35B-A3B Q4_K_M"), ("", ai_client.LOCAL_MODEL)):
+            with um.patch.dict(ai_client._ctx_cache, {"file": f}), um.patch.dict(os.environ, {"ANSWER_BRIEF": "auto"}):
+                self.assertEqual(ai_client.model_name(), want)
+                self.assertEqual(bool(ai_client.answer_brief()), want.startswith("Qwen4"))
+
+    def test_rule_leak_removed(self):
+        self.assertEqual(ai_client._tidy_answer("- 일요일 = 공휴일 (답변 규칙)\n- 벌칙 규칙(제3조)"), "- 일요일 = 공휴일\n- 벌칙 규칙(제3조)")
+
+    def test_lexical_units(self):
+        A = lambda n, t, c, k="조문": {"조문번호": n, "조문가지번호": "", "조문제목": t, "조문여부": "조문", "구분": k, "조문내용": c}
+        rule = {"name": "폐기물관리법 시행규칙", "articles": [A("14", "폐기물 처리 등의 구체적인 기준·방법", "별표 5와 같다."), A("31", "폐기물처리업자의 폐기물 보관량 및 처리기한", "수집·운반업자는 5일 이내"),
+                A("", "[별표 5] 폐기물의 처리에 관한 구체적 기준 및 방법(제14조 관련)", "4. 지정폐기물의 기준\n나. 보관의 경우\n6) 지정폐기물배출자는 그의 사업장에서 발생하는 폐유는 보관이 시작된 날부터 45일을 초과하여 보관하여서는 아니 된다.", "별표")]
+                + [A(str(100 + i), f"기타 {i}", f"제{i}호에 따른 서류를 내야 한다.") for i in range(80)]}
+        flat = [(rule, a) for a in rule["articles"]]
+        got = main._lex_units("자동차 정비소에서 나온 폐유(지정폐기물)를 사업장에 며칠까지 보관할 수 있나요?", flat)
+        self.assertEqual([a["조문제목"][:6] for _, a in got], ["[별표 5]"])
+        self.assertEqual(main._lex_units("무엇을 내야 하나요", flat), [])
+
+    def test_law_order_by_annex(self):
+        f = [{"name": "자원순환법"}, {"name": "폐기물관리법 시행규칙"}]
+        self.assertEqual(main._laws_by_cites(f, [], ["폐기물관리법 시행규칙|별표 5"])[0]["name"], "폐기물관리법 시행규칙")
+        self.assertEqual(main._laws_by_cites(f, [], []), f)
+
+    def test_sse_lines(self):
+        class R:
+            def iter_bytes(self): yield "data: {\"a\": \"가\u2028나\"}\n\nda".encode(); yield b"ta: x"
+        self.assertEqual(list(kv_reuse._sse_lines(R())), ["data: {\"a\": \"가\u2028나\"}", "", "data: x"])
+
+
 class V178Think(unittest.TestCase):
     """v1.78 — 추론(생각을 먼저 쓰게 하기)과 쓰는 대로 보여주기."""
     T36 = ("<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", "<|im_end|>\n")
@@ -2001,6 +2107,19 @@ class V178Think(unittest.TestCase):
         self.assertIn("Reasoning effort is set to xhigh.", h)
         self.assertTrue(o.endswith("<think>") and c == "</think>")
         self.assertIsNone(kv_reuse.think_tags("a", "<|im_end|>\n<|im_start|>assistant\n", "low"))
+
+    def test_same_head_for_every_stage(self):
+        import unittest.mock as um
+        with um.patch.dict(kv_reuse._STATE, {"tpl": self.T4}):
+            try:
+                ai_client.set_think("low")
+                self.assertIn("set to low.", kv_reuse.template()[0])
+                self.assertEqual(kv_reuse.think_tags(*kv_reuse.template()[:2], "low")[0], kv_reuse.template()[0])
+                self.assertTrue(kv_reuse.template()[1].endswith("<think></think>"))
+                ai_client.set_think("")
+                self.assertEqual(kv_reuse.template(), self.T4)
+            finally:
+                kv_reuse.set_effort("")
 
     def _run(self, stop, think, budget=300, fail=False):
         import unittest.mock as um

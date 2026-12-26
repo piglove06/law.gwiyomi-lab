@@ -84,8 +84,8 @@ def _path_key(answered: str, note: str, think: str = "") -> str:
 
 
 def _think(req) -> str:
-    """추론 세기("off"·빈칸은 ""). 세기가 다르면 다른 답으로 봅니다."""
-    v = str(getattr(req, "think", "") or "").strip().lower()
+    """추론 세기("off" 는 ""). 비우면 서버 기본값(THINK_DEFAULT). 세기가 다르면 다른 답으로 봅니다."""
+    v = str(getattr(req, "think", "") or os.getenv("THINK_DEFAULT", "off")).strip().lower()
     return "" if v == "off" else v
 
 

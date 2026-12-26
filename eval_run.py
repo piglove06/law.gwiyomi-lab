@@ -295,7 +295,7 @@ def grade(case: dict, data: dict) -> dict:
     for group in case.get("expect_any", []):
         alts = group if isinstance(group, list) else [group]
         ck(f"본문 포함(택1): {' | '.join(alts)}",
-           any(re.sub(r"\s+", "", a) in flat for a in alts))
+           any(_has(a, answer, flat) for a in alts))
     concl = _conclusion_block(answer)
     flat_c = re.sub(r"\s+", "", concl)
     ec_ok = None

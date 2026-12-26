@@ -7,7 +7,7 @@ rem  Called by start.bat and by ai_client.restart_local_llm (auto restart).
 rem  The only place for LLM settings. History: CHANGELOG.md, notes: CODE_NOTES.md
 rem ------------------------------------------------------------
 rem  LLM_PROFILE: q36 = Qwen3.6 (fast setting) / q4 = Qwen4 / old = Qwen3.6 with the old llama.cpp (before 2026-12-26)
-set "LLM_PROFILE=q36"
+set "LLM_PROFILE=q4"
 
 rem  --slot-save-path must stay relative: an absolute path with Korean letters stops llama-server from starting.
 set "LLAMA_COMMON=--no-mmproj -np 1 -c 32768 -ctk q8_0 -ctv q8_0 -fa on -t 6 --jinja --slot-save-path _cache\slots --port 8080 -fit off -ngl 99"
