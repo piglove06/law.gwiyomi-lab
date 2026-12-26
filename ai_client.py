@@ -490,6 +490,27 @@ def json_enabled() -> bool:
     return bool(_JSON_MODE["ok"])
 
 
+# v1.77 — 답변에 한자·가나가 섞이지 않게 함("폐수를排出하는", "사업장显眼한", "누출검사を受け"). 최근 6번 평가의 답 95개 중 6개, Qwen4 는 14개 중 3개.
+#   지시문으로는 안 막혀서 출력 문법으로 막습니다. 한자를 고르려는 순간에만 그 글자를 빼고 다시 고르므로 느려지지 않습니다.
+_NO_CJK = {"ok": os.getenv("NO_CJK", "1") not in ("0", "false", "False", "")}
+NO_CJK_GRAMMAR = "root ::= [^\\u3040-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff]*"
+
+
+def free_grammar(stage: str) -> str:
+    """글로 쓰는 단계(답변·결론 다시 쓰기)에 붙일 출력 문법. 껐거나 서버가 거절했으면 ""."""
+    return NO_CJK_GRAMMAR if _NO_CJK["ok"] and LOCAL_SERVER == "llamacpp" and stage in ("answer", "concl_fix") else ""
+
+
+def grammar_rejected(code: int, body: str) -> bool:
+    """서버가 문법 때문에 거절했으면 이후로는 붙이지 않습니다."""
+    if code not in (400, 422, 500) or "grammar" not in str(body or "").lower():
+        return False
+    if _NO_CJK["ok"]:
+        _NO_CJK["ok"] = False
+        applog.warn(f"LLM 서버가 한자 막기 문법을 받지 않아 끕니다 (HTTP {code})")
+    return True                                           # 동시에 거절된 다른 요청도 문법 없이 다시 보냄
+
+
 def _parse_json(text: str):
     """모델 응답에서 JSON 객체 하나를 꺼냅니다. 실패하면 None."""
     t = re.sub(r"<think>[\s\S]*?</think>", "", str(text or ""), flags=re.I)
@@ -643,6 +664,8 @@ def _call_local(prompt: str, temperature: float, model: str,
                 "json_schema": {"name": re.sub(r"\W", "_", stage) or "out",
                                 "schema": schema, "strict": True},
             }
+        elif free_grammar(stage):
+            payload["grammar"] = free_grammar(stage)
         if LOCAL_SERVER == "llamacpp" and stage in kv_reuse.PREFIX_STAGES:
             _kv = kv_reuse.prefix_call(prompt, temperature, max_tokens, stage,
                                        schema if (schema and json_enabled()) else None)
@@ -688,6 +711,8 @@ def _call_local(prompt: str, temperature: float, model: str,
             raise AiError(
                 "프롬프트가 로컬 LLM 컨텍스트 길이를 넘었습니다. "
                 "llama-server 실행 옵션의 -c 값을 늘리세요(예: -c 24576).") from e
+        if payload.get("grammar") and grammar_rejected(code, body):
+            return _call_local(prompt, temperature, model, max_tokens, stage, schema, _wait, _retry)
         if code in (400, 422) and schema and json_enabled():
             _bl = body.lower()
             if any(k in _bl for k in ("response_format", "json_schema", "grammar", "schema")):
@@ -1293,6 +1318,17 @@ def _qnorm(t: str) -> str:
     return re.sub(r"[^가-힣A-Za-z0-9]+", "", str(t or ""))
 
 
+def _salvage_claims(raw: str):
+    """출력 한도에서 잘린 검토 JSON 에서 끝까지 쓰인 주장만 건집니다. 하나도 없으면 None."""
+    out = []
+    for m in re.finditer(r'\{\s*"claim"[^{}]*\}', str(raw or "")):
+        try:
+            out.append(json.loads(m.group(0)))
+        except ValueError:
+            continue
+    return {"claims": out} if out else None
+
+
 def review_answer(question: str, answer_text: str, context: str) -> list:
     """다 쓴 답변의 핵심 주장을 원문과 대조합니다. 근거 글자가 실제로 있는 지적만 돌려줍니다. 실패하면 []."""
     REVIEW_STATS["ok"] = False
@@ -1305,8 +1341,10 @@ def review_answer(question: str, answer_text: str, context: str) -> list:
                 applog.warn(f"LLM review(이어 쓰기): JSON 파싱 실패 — 예전 방식으로. 앞부분: {_raw[:120]}")
     if obj is None:
         try:
-            obj, _ = call_json(review_prompt(question, answer_text, context),
-                               REVIEW_SCHEMA, temperature=0, max_tokens=MAXTOK_REVIEW, stage="review")
+            obj, raw = call_json(review_prompt(question, answer_text, context),
+                                 REVIEW_SCHEMA, temperature=0, max_tokens=MAXTOK_REVIEW, stage="review")
+            if obj is None and raw:
+                obj = _salvage_claims(raw)
         except AiError:
             return []
     if not isinstance(obj, dict):

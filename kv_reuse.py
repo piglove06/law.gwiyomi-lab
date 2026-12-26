@@ -32,6 +32,7 @@ import os
 import re
 import threading
 import time
+from collections import OrderedDict
 
 import applog
 
@@ -41,7 +42,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FLAG_DIR = flags.FLAG_DIR
 
 LOCK = threading.RLock()                 # ai_client._call_local 도 이 잠금을 씁니다
-PREFIX_STAGES = ("answer", "clarify")
+PREFIX_STAGES = ("answer", "clarify", "review")
 MIN_PREFIX_CHARS = 1500
 CHAIN_TTL = 900.0
 SLOT_DIR = os.path.join(HERE, "_cache", "slots")      # llm_start.bat 의 --slot-save-path _cache\slots 와 같은 곳
@@ -49,6 +50,7 @@ SLOT_KEEP = int(os.getenv("KV_SLOT_KEEP", "6"))
 
 _STATE = {"tpl": None, "tpl_fail_t": 0.0, "eog": None, "slots_ok": None, "slots_fail_t": 0.0}
 _PFX: dict = {}
+_CTX: "OrderedDict[str, dict]" = OrderedDict()        # 조문 묶음 해시 → {ids, file}. 단계(되묻기·답변·검토)가 같이 씀
 _TL = threading.local()
 
 
@@ -155,20 +157,65 @@ def complete(parts: list, temperature: float, max_tokens: int, stage: str, schem
         body["id_slot"] = slot
     if schema is not None and ai_client.json_enabled():
         body["json_schema"] = schema
+    elif max_tokens and ai_client.free_grammar(stage):
+        body["grammar"] = ai_client.free_grammar(stage)
     t0 = time.time()
     r = _post(f"{_root()}/completion", json=body, timeout=ai_client.LOCAL_TIMEOUT)
+    if r.status_code >= 400 and body.get("grammar") and ai_client.grammar_rejected(r.status_code, r.text[:300]):
+        body.pop("grammar")
+        r = _post(f"{_root()}/completion", json=body, timeout=ai_client.LOCAL_TIMEOUT)
     r.raise_for_status()
     d = r.json()
     tm = d.get("timings") or {}
     cache_n = int(tm.get("cache_n") or 0)
     prompt_n = int(tm.get("prompt_n") or d.get("tokens_evaluated") or 0)
     pred = int(tm.get("predicted_n") or d.get("tokens_predicted") or 0)
-    finish = "length" if (d.get("stop_type") == "limit" or d.get("truncated")) else "stop"
+    finish = "length" if max_tokens and (d.get("stop_type") == "limit" or d.get("truncated")) else "stop"
     ai_client._llm_health(True)
     applog.llm(stage, prompt_n + cache_n, pred, time.time() - t0, finish=finish,
                tps=tm.get("predicted_per_second"),
                note=(f"KV 재사용 {cache_n:,}토큰 · 새로 읽음 {prompt_n:,}" if cache_n else f"KV 재사용 없음 · {prompt_n:,}"))
     return str(d.get("content") or ""), list(d.get("tokens") or []), cache_n
+
+
+def _save_slot(name: str) -> None:
+    r = _post(f"{_root()}/slots/0?action=save", json={"filename": name}, timeout=60)
+    if r.status_code >= 400:
+        raise RuntimeError(f"slots save HTTP {r.status_code}: {r.text[:120]}")
+    _STATE["slots_ok"] = True
+    _prune_slots(keep_name=name)
+
+
+def _load_slot(name: str) -> bool:
+    return _post(f"{_root()}/slots/0?action=restore", json={"filename": name}, timeout=60).status_code < 400
+
+
+def ctx_prefix(full: str) -> str:
+    """프롬프트가 [머리말 + 조문 원문] 으로 시작하면 그 앞부분(【조문 원문 끝】 까지), 아니면 ""."""
+    import ai_client
+    i = full.find(ai_client.CTX_HEAD)
+    if i < 0 or i > 400:                                 # 앞에는 대화 표시(<|im_start|>user)만 올 수 있음
+        return ""
+    j = full.find(ai_client.CTX_TAIL, i + len(ai_client.CTX_HEAD))
+    k = j + len(ai_client.CTX_TAIL)
+    return full[:k] if j > 0 and k >= MIN_PREFIX_CHARS else ""
+
+
+def _ctx_parts(text: str, rest: str) -> list:
+    """조문 묶음을 읽은 상태를 불러오고(처음이면 읽어서 저장) [묶음 토큰들…, 나머지 글자] 를 돌려줍니다."""
+    key = hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
+    st = _CTX.get(key)
+    if st is None:
+        st = _CTX[key] = {"ids": _tokenize(text), "file": ""}
+    _CTX.move_to_end(key)
+    while len(_CTX) > max(1, SLOT_KEEP):
+        _CTX.popitem(last=False)
+    if not (st["file"] and _load_slot(st["file"])):      # 파일이 지워졌거나 LLM 이 다시 떴으면 새로 읽음
+        st["file"] = ""
+        complete(list(st["ids"]), 0.0, 0, "ctx_pfx", slot=0)
+        _save_slot(f"pfx_ctx_{key}.bin")
+        st["file"] = f"pfx_ctx_{key}.bin"
+    return list(st["ids"]) + [rest]
 
 
 def _prefix_parts(stage: str, full: str):
@@ -178,6 +225,17 @@ def _prefix_parts(stage: str, full: str):
     잠금(LOCK) 안에서 불러야 합니다.
     """
     if stage not in PREFIX_STAGES or not _prefix_enabled():
+        return [full], False
+    ctx = ctx_prefix(full) if not flags.has("kv_ctx_off") else ""
+    if ctx:
+        try:
+            return _ctx_parts(ctx, full[len(ctx):]), True
+        except Exception as e:                           # noqa: BLE001
+            _STATE["slots_ok"], _STATE["slots_fail_t"] = False, time.time()
+            applog.warn(f"KV 조문 묶음 저장·복원 건너뜀(1시간 뒤 다시 — llama-server 를 --slot-save-path 로 띄웠는지 확인): "
+                        f"{type(e).__name__}: {e}")
+            return [full], False
+    if stage == "review":                                # 예전 순서(prompt_legacy)에서는 검토에 고정 앞부분이 거의 없음
         return [full], False
     st = _PFX.setdefault(stage, {"last": "", "text": "", "ids": None, "file": ""})
     last, st["last"] = st["last"], full
@@ -196,12 +254,8 @@ def _prefix_parts(stage: str, full: str):
         name = f"pfx_{stage}_{hashlib.sha1(st['text'].encode('utf-8')).hexdigest()[:12]}.bin"
         if st["file"] != name:
             complete(list(st["ids"]), 0.0, 0, stage + "_pfx", slot=0)
-            r = _post(f"{_root()}/slots/0?action=save", json={"filename": name}, timeout=60)
-            if r.status_code >= 400:
-                raise RuntimeError(f"slots save HTTP {r.status_code}: {r.text[:120]}")
+            _save_slot(name)
             st["file"] = name
-            _STATE["slots_ok"] = True
-            _prune_slots(keep_name=name)
         else:
             r = _post(f"{_root()}/slots/0?action=restore", json={"filename": name}, timeout=60)
             if r.status_code >= 400:
@@ -226,7 +280,7 @@ def _prune_slots(keep_name: str = "") -> None:
     for p in files[max(0, SLOT_KEEP - 1):]:
         try:
             os.remove(p)
-            for st in _PFX.values():
+            for st in list(_PFX.values()) + list(_CTX.values()):
                 if st.get("file") == os.path.basename(p):
                     st["file"] = ""
         except OSError:
@@ -324,13 +378,13 @@ def _restart_once() -> None:
     p = os.path.join(FLAG_DIR, "llm_restart_once")
     if not os.path.exists(p):
         return
-    try:
-        os.remove(p)
-    except OSError:
-        return
 
     def _run():
         time.sleep(5)
+        try:
+            os.remove(p)
+        except OSError:
+            return
         try:
             import ai_client
             ai_client.restart_local_llm("요청 파일(_cache/flags/llm_restart_once) — 바뀐 실행 옵션 반영")

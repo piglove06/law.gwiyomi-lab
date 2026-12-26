@@ -559,8 +559,67 @@ def write_report(results: list, base: str) -> str:
     return md_path
 
 
+def _lab_keep(out: dict, path: str, r: dict, t0: float, i: int, n: int) -> None:
+    r["sec"] = round(time.time() - t0, 1)
+    out["results"].append(r)
+    print(f"[실험 {i}/{n}] {r['id']} {r['sec']}초 {r.get('error', '')}")
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False)
+    os.replace(path + ".tmp", path)
+
+
+def run_lab(path: str) -> int:
+    """
+    프롬프트 비교 실험. path: {"items": [{"id", "prompt" 또는 "head"+"tail"(공용 조각 이름), "schema", "max_tokens", "temperature", "stop_at"}], "parts": {이름: 글}}
+    서버(main)를 거치지 않고 로컬 LLM 에 그대로 보내 답·시간·토큰을 _eval/lab_<시각>.json 에 모읍니다. 하나 끝날 때마다 저장.
+    """
+    with open(path, encoding="utf-8") as f:
+        lab = json.load(f)
+    parts, items = lab.get("parts") or {}, lab.get("items") or []
+    root = re.sub(r"/v1/?$", "", _env_value("LOCAL_BASE_URL") or "http://127.0.0.1:8080").replace("localhost", "127.0.0.1")
+    out_path = os.path.join(OUTDIR, f"lab_{datetime.now():%Y%m%d_%H%M%S}.json")
+    os.makedirs(OUTDIR, exist_ok=True)
+    out = {"name": lab.get("name", ""), "results": []}
+    for i, it in enumerate(items, 1):
+        prompt = "".join(parts.get(k, k) for k in it["use"]) if it.get("use") else it.get("prompt", "")
+        body = {"messages": [{"role": "user", "content": prompt}], "temperature": it.get("temperature", 0), "stream": False,
+                "max_tokens": int(it.get("max_tokens", 400)), "chat_template_kwargs": {"enable_thinking": False}}
+        if it.get("schema"):
+            sc = it["schema"] if isinstance(it["schema"], dict) else lab["schemas"][it["schema"]]
+            body["response_format"] = {"type": "json_schema", "json_schema": {"name": "out", "schema": sc, "strict": True}}
+        t0, r = time.time(), {"id": it.get("id", str(i))}
+        if it.get("stage"):                       # 실제 서비스와 같은 호출 경로(조문 묶음 상태 재사용 포함)
+            try:
+                import settings
+                settings.load()
+                import ai_client
+                sc = lab["schemas"][it["schema"]] if isinstance(it.get("schema"), str) else it.get("schema")
+                r["text"] = ai_client._call_local(prompt, it.get("temperature", 0), ai_client.LOCAL_MODEL,
+                                                  int(it.get("max_tokens", 400)), it["stage"], sc)
+                r["n_out"] = ai_client.count_tokens(r["text"])
+            except Exception as e:                # noqa: BLE001
+                r["error"] = f"{type(e).__name__}: {e}"
+            _lab_keep(out, out_path, r, t0, i, len(items))
+            continue
+        try:
+            req = urllib.request.Request(root + "/v1/chat/completions", data=json.dumps(body).encode("utf-8"),
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=600) as resp:
+                d = json.load(resp)
+            tm = d.get("timings") or {}
+            r.update(text=d["choices"][0]["message"].get("content") or "", finish=d["choices"][0].get("finish_reason"),
+                     n_in=(d.get("usage") or {}).get("prompt_tokens"), n_out=(d.get("usage") or {}).get("completion_tokens"),
+                     read=tm.get("prompt_n"), read_tps=tm.get("prompt_per_second"), gen_tps=tm.get("predicted_per_second"))
+        except Exception as e:                    # noqa: BLE001
+            r["error"] = f"{type(e).__name__}: {e}"
+        _lab_keep(out, out_path, r, t0, i, len(items))
+    print(f"실험 결과: {out_path}")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--lab", default="", help="(개발용) 프롬프트 비교 실험 파일. 결과는 _eval/lab_<시각>.json")
     ap.add_argument("--base", default="http://127.0.0.1:8000")
     ap.add_argument("--only", default="", help="이름에 이 말이 들어간 시나리오만 (| 로 여러 개)")
     ap.add_argument("--cases", default=CASES)
@@ -584,6 +643,9 @@ def main():
             print(f"_eval/ARGS 적용: {' '.join(extra)}")
             argv = argv + extra
     args = ap.parse_args(argv)
+    if args.lab:
+        lf = args.lab.strip('"')
+        return run_lab(lf if os.path.isabs(lf) else os.path.join(OUTDIR, lf))
     case_files = []
     for one in str(args.cases).split(","):
         one = one.strip().strip('"')

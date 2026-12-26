@@ -18,6 +18,10 @@ import xml.etree.ElementTree as ET
 
 import httpx
 
+import law_cache
+
+DAY = 86400.0
+
 # 법제처 주소. ★ v1.62 — https 가 기본입니다. 예전 http 는 인증키(OC)가 주소에 실려 **암호화 없이** 갔습니다.
 #   (2026-11-18 확인: lawSearch.do·lawService.do 모두 https 로 같은 응답. 아래 공용 연결 덕에 암호화 연결은 처음 한 번만 맺음)
 #   예전처럼 http 로 돌리기: .env LAW_HTTPS=0
@@ -352,7 +356,7 @@ def ai_search_byl(query: str, display: int = 8) -> list[tuple]:
             gaji = int(r.get("별표서식가지번호") or "0")
         except ValueError:
             continue
-        if not law or no == "0":
+        if not law:                                       # no == "0": 하나뿐이라 번호 없는 별표
             continue
         key = (law, "별표", no + (f"의{gaji}" if gaji else ""))
         if key not in seen:
@@ -441,22 +445,48 @@ def _get_detail_once(target: str, law_id: str, key: str = "") -> dict:
                 meta[c.tag] = c.text.strip()
 
     articles = _extract_articles(root)
-    return {"meta": meta, "articles": articles}
+    return {"meta": meta, "articles": articles, "addenda": _extract_addenda(root)}
+
+
+def _extract_addenda(root: ET.Element, keep: int = 30) -> list[dict]:
+    """부칙 목록(최근 공포부터 keep 개): [{"date": "20230328", "no": "19310", "text": …}]."""
+    out = []
+    for u in root.findall(".//부칙단위"):
+        el = u.find("부칙내용")
+        if el is None:
+            continue
+        body = _clean_body("\n".join(t.strip() for t in el.itertext() if t and t.strip()))
+        body = re.sub(r"^\s*부\s*칙[^\n]*\n?", "", body, count=1) if re.match(r"\s*부\s*칙\s*(<|$|\n)", body) else body
+        if body.strip():
+            out.append({"date": (u.findtext("부칙공포일자") or "").strip(),
+                        "no": (u.findtext("부칙공포번호") or "").strip().lstrip("0"), "text": body.strip()[:12000]})
+    out.sort(key=lambda x: (x["date"], int(re.sub(r"\D", "", x["no"]) or 0)), reverse=True)
+    return out[:keep]
 
 
 _TITLE_RE = re.compile(r"^\s*제\s*\d+\s*조(?:\s*의\s*\d+)?\s*\(([^)]{1,60})\)")
+
+
+HANG_MARKS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳" + "".join(chr(0x3251 + i) for i in range(15))      # ①~㉟
+
+
+def _hang_mark(m) -> str:
+    n = int(m.group(1))
+    return HANG_MARKS[n - 1] if 16 <= n <= len(HANG_MARKS) else m.group(0)
 
 
 def _clean_body(text: str) -> str:
     """
     조문 본문에서 화면·PDF 에 그대로 나오면 안 되는 것만 걷어냅니다.
       · <img id="163356319"></img>  — 법제처가 표·그림을 이미지로 넣은 자리
+      · <16>·<17> …  — 제16항부터는 동그라미 숫자 대신 이렇게 옴. ⑯ 으로 바꿔 항을 알아보게 함
     담당부서·담당자·전화번호·첨부파일 링크는 법제처가 공개하는 정보이고
     실무에 쓸모가 있으므로 그대로 둡니다.
     """
     t = str(text or "")
     t = re.sub(r"<img[^>]*>(?:\s*</img>)?", "[그림·표 생략]", t, flags=re.I)
     t = re.sub(r"</?img[^>]*>", "", t, flags=re.I)
+    t = re.sub(r"(?m)^[ \t]*<(\d{2})>", _hang_mark, t)
     t = re.sub(r"[ \t]{3,}", " ", t)
     t = re.sub(r"[ \t]*\n[ \t]*\n[\s]*\n", "\n\n", t)
     return t.strip()
@@ -551,7 +581,7 @@ def _extract_articles(root: ET.Element) -> list[dict]:
             return (el.text or "").strip() if el is not None and el.text else ""
         body_el = bp.find("별표내용")
         body = " ".join(t.strip() for t in body_el.itertext() if t and t.strip()) if body_el is not None else ""
-        title = bg("별표제목")
+        title = html.unescape(bg("별표제목"))
         if not (title or body):
             continue
         if not body:
@@ -564,10 +594,10 @@ def _extract_articles(root: ET.Element) -> list[dict]:
             _gj = bg("별표가지번호")
             if _gj.isdigit() and int(_gj):
                 _bgaji = str(int(_gj))
-        _label = (_bno + (f"의{_bgaji}" if _bgaji else "")) or "?"
+        _label = _bno + (f"의{_bgaji}" if _bgaji else "")      # 별표가 하나뿐이면 번호가 없음 → "[별표] 제목"
         articles.append({
             "조문번호": "", "조문가지번호": "",
-            "조문제목": f"[{kind} {_label}] {title}",
+            "조문제목": f"[{kind} {_label}] {title}".replace(" ]", "]", 1),
             "조문여부": "조문", "시행일자": "", "구분": kind,
             "조문내용": body[:BP_SHOW_CHARS],
             **({"별표전문": body[:BP_FULL_CHARS]} if len(body) > BP_SHOW_CHARS and BP_FULL_CHARS > BP_SHOW_CHARS else {}),
@@ -753,7 +783,8 @@ def get_hierarchy(law_mst: str) -> dict:
 
     반환: {"laws": [법률·시행령·시행규칙], "admruls": [위임행정규칙]}
     """
-    xml_text = _get(SERVICE_URL, {"target": "lsStmd", "MST": law_mst})
+    xml_text = law_cache.text("lsStmd", law_mst, DAY, lambda: _get(SERVICE_URL, {"target": "lsStmd", "MST": law_mst}),
+                              good=lambda t: "기본정보" in t)
     try:
         root = ET.fromstring(xml_text)
     except ET.ParseError as e:
@@ -861,7 +892,9 @@ def get_delegated(law_id: str) -> list[dict]:
       실패하거나 결과가 없으면 빈 리스트.
     """
     try:
-        xml_text = _get(SERVICE_URL, {"target": "lsDelegated", "ID": law_id})
+        xml_text = law_cache.text("lsDelegated", law_id, DAY,
+                                  lambda: _get(SERVICE_URL, {"target": "lsDelegated", "ID": law_id}),
+                                  good=lambda t: "위임조문정보" in t)
     except LawApiError:
         return []
     try:

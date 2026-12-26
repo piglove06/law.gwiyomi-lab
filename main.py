@@ -98,6 +98,7 @@ SCOPE_TRIM = os.getenv("SCOPE_TRIM", "1") != "0"
 LAW_CANDIDATES = int(os.getenv("LAW_CANDIDATES", "3"))
 LAW_ASK_SHARE = float(os.getenv("LAW_ASK_SHARE", "0.5"))
 WEAK_AI_SHARE = float(os.getenv("WEAK_AI_SHARE", "0.4"))
+LAW_SURE_SHARE = float(os.getenv("LAW_SURE_SHARE", "0.6"))
 LAW_PICK = os.getenv("LAW_PICK", "1") != "0"
 TREE_MAX_LAWS = int(os.getenv("TREE_MAX_LAWS", "4"))
 FETCH_MAX_LAWS = int(os.getenv("FETCH_MAX_LAWS", "7"))
@@ -110,13 +111,17 @@ _CACHE_TTL = float(os.getenv("SEARCH_CACHE_TTL", "1800"))
 _CACHE_MAX = int(os.getenv("SEARCH_CACHE_MAX", "200"))
 # ── 조문 선별·묶음(컨텍스트) ──
 SELECT_ARTICLES = os.getenv("SELECT_ARTICLES", "1") not in ("0", "false", "False")
-SELECT_CTX_CAP = int(os.getenv("SELECT_CTX_CAP", "16384"))
+SELECT_CTX_CAP = int(os.getenv("SELECT_CTX_CAP", "20480"))
 AI_HIT_PROTECT = int(os.getenv("AI_HIT_PROTECT", "6"))
 NAMED_FIRST = os.getenv("NAMED_FIRST", "1") != "0"
+CHILD_MAX, CHILD_PER = 5, 2          # 위임 조문 자동 포함: 전체 / 법률 조문 하나당
 BYL_AI_HINT = int(os.getenv("BYL_AI_HINT", "0"))
+SAME_LAW_REFS = int(os.getenv("SAME_LAW_REFS", "0"))
 BP_CTX_CHARS = int(os.getenv("BP_CTX_CHARS", "3500"))
 BP_KW_RATIO = float(os.getenv("BP_KW_RATIO", "3"))
+BP_KEEP_FULL = int(os.getenv("BP_KEEP_FULL", "1"))
 TABLE_RECORDS = os.getenv("TABLE_RECORDS", "1") != "0"
+TABLE_JOIN = os.getenv("TABLE_JOIN", "1") != "0"        # 행정처분·과태료 표처럼 위에서 못 읽은 표는 여러 줄로 갈라진 행만 한 줄로 이음
 CTX_BUDGET_MAX = int(os.getenv("CTX_BUDGET_MAX", "20000"))
 MIN_CTX_BUDGET = int(os.getenv("MIN_CTX_BUDGET", "2500"))
 ANSWER_RESERVE = int(os.getenv("ANSWER_RESERVE", "3000"))
@@ -124,6 +129,9 @@ TAIL_RESERVE = int(os.getenv("TAIL_RESERVE", "2500"))
 QUESTION_REPEAT_TOKENS = int(os.getenv("QUESTION_REPEAT_TOKENS", "6000"))
 # ── 답변 확인 ──
 ANSWER_REVIEW = os.getenv("ANSWER_REVIEW", "1") != "0"
+DRAFT_FIRST = os.getenv("DRAFT_FIRST", "1") != "0"
+CLAIM_CHECK = os.getenv("CLAIM_CHECK", "1") != "0"
+SENT_SEARCH = os.getenv("SENT_SEARCH", "1") != "0"      # 질문 전체의 지능형 검색 1위가 뚜렷하지 않으면 문장마다 한 번 더 찾아 후보에 더함
 CONCL_FIX = os.getenv("CONCL_FIX", "1") != "0"
 THRESHOLD_CHECK = os.getenv("THRESHOLD_CHECK", "1") != "0"
 # ── 참고 사례(해석례·판례) ──
@@ -141,7 +149,7 @@ BP_FETCH_CHARS = 12000
 BP_SHRINK_CHARS = 1800
 CLARIFY_BP_CHARS = 2500
 CLARIFY_ART_CHARS = 1500
-_BOX_CHARS = re.compile(r"[─━┌┐└┘├┤┬┴┼┏┓┗┛┣┫┳┻╋═║╔╗╚╝╠╣╦╩╬]+")
+_BOX_CHARS = re.compile(r"[─━┌┐└┘├┤┬┴┼┏┓┗┛┣┫┳┻╋═║╔╗╚╝╠╣╦╩╬┍┑┕┙┝┥┯┷┿┠┨┰┸╂╒╕╘╛╞╡╤╧╪]+")
 _CELL_END = re.compile(r"[│├┼┤]")
 
 
@@ -363,9 +371,194 @@ def _linearize_tables(text: str) -> str:
     return "\n".join(out)
 
 
+_BOX_ANY = "│┃─━═┌┐└┘├┤┬┴┼┏┓┗┛┣┫┳┻╋┍┑┕┙┝┥┯┷┿┎┒┖┚┠┨┰┸╂║╔╗╚╝╠╣╦╩╬╒╕╘╛╞╡╤╧╪"
+_ROW_MARK = re.compile(r"^\s*(?:[ⅠⅡⅢⅣⅤⅥⅦ]+\s*[.)]?|\d{1,2}(?:의\s*\d+)?\s*[.)](?!\d)|[가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허](?:의\s*\d+)?\s*[.)]"
+                       r"|\(\s*(?:\d{1,2}|[가-하])\s*\)|[①-⑳㉠-㉻○◦●■□▪▶※*]|[-·]\s|제\s*\d+\s*(?:호|종)\s*$|삭\s*제)")
+
+
+_VERB_TAIL = re.compile(r"(?:[한된될할있없않같인친진린른낸준둔운온난든건킨긴신힌간본는은]|아니|이)$")
+_JOSA_HEAD = re.compile(r"^(?:[은는이가을를의에로와과도만며고면]|으로|에서|에게|부터|까지|하[는여고며지]|한다|된다|니다|되[어는고며지]|다[.,]|야\s)(?:[\s,.)]|[가-힣]{0,2}\s|$)")
+
+
+def _starts_row(text: str, prev: str = "") -> bool:
+    """번호(가. 1) ① …)로 새 항목이 시작되는지. "…하여서는 아니 된 / 다. 다만, …" 처럼 문장이 갈라져 '다.' 로 시작한 줄은 아님."""
+    if not _ROW_MARK.match(text or ""):
+        return False
+    return not (re.match(r"\s*다\s*\.", text) and _VERB_TAIL.search((prev or "").rstrip()))
+
+
+def _glue_num(a: str, b: str, pad: int, w: int):
+    """
+    숫자로 끝난 줄과 숫자로 시작한 줄 사이에 넣을 글자. None = 한 숫자가 갈라진 것인지 서로 다른 값인지 알 수 없음(잇지 말 것).
+    "25" / "0" 은 250 이지만 "1071" / "1073" 은 다른 값입니다. 잘못 이으면 과태료·기준값이 바뀌므로 확실한 꼴만 정합니다.
+    """
+    if re.search(r"(?:19|20)\d\d\s*\.(?:\s*\d{1,2}\s*\.)?$", a):
+        return " "                                        # 날짜 "2024." / "12. 27."
+    if re.search(r"\d\.$", a) and (w >= 16 or b.startswith("0")):
+        return ""                                         # "0." / "32kg/h"
+    if re.match(r"0(?!\.)", b) or re.search(r"제\s*\d+$", a) and re.match(r"\d+\s*(?:조|항|호|목|장|절|편)", b):
+        return ""                                         # "25" / "0", "제9" / "1조"
+    if re.search(r"[,.]$", a):
+        return " " if a.endswith(",") else None
+    if pad <= 1 and re.search(r"[.\-]\d+$", a):
+        return ""                                         # 칸을 꽉 채운 "0.012" / "5g/km", "CVS-7" / "5 모드"
+    return "" if w >= 60 else None                        # 넓은 칸·표 밖 글에서는 갈라진 숫자뿐
+
+
+def _glue(a: str, b: str, pad: int = 0, w: int = 99):
+    """갈라진 두 줄을 이음(None = 이으면 안 됨). 낱말 중간에서 갈라졌는지는 원문에 표시가 없어, 조사·어미로 시작하거나 '·' 뒤면 붙이고 그 밖에는 한 칸 띄웁니다."""
+    if not a:
+        return b
+    if re.search(r"\d[,.]?$", a) and re.match(r"\d", b):
+        g = _glue_num(a, b, pad, w)
+        return None if g is None else a + g + b
+    if _ROW_MARK.match(b) and not re.match(r"\s*다\s*\.", b):
+        return a + " " + b
+    tight = a[-1] in "·ㆍ(「" or _JOSA_HEAD.match(b) or (a[-1].isdigit() and re.match(r"[가-힣%㎡㎥℃]", b)) or (re.search(r"제$", a) and b[0].isdigit())
+    return a + ("" if tight else " ") + b
+
+
+def _join_prose(text: str) -> str:
+    """
+    별표의 표 밖 글에서 폭에 맞춰 갈라진 줄을 항목(가. 1) …)마다 한 줄로 잇습니다. 다음 줄이 번호로 시작하지 않고, 앞 줄이 폭을 거의 다 채웠을 때만.
+    안 이으면 '6) … 폐유 …' 와 '… 45일을 초과하여 …' 가 다른 줄이 되어, 긴 별표를 줄일 때 정작 기한이 빠집니다(폐기물관리법 시행규칙 별표 5).
+    """
+    lines = str(text or "").split("\n")
+    wid = [0 if not x.strip() or x.strip()[0] in _BOX_ANY else sum(_disp_w(ch) for ch in x.rstrip()) for x in lines]
+    ws = sorted(w for w in wid if w >= 40)
+    if len(ws) < 4:
+        return str(text or "")
+    full = ws[int(len(ws) * 0.8)] - 14
+    out, prev, pw = [], -1, 0                             # prev = 앞 줄(out 의 위치), pw = 그 줄 마지막 조각의 폭
+    for x, w in zip(lines, wid):
+        t = x.strip()
+        if not t:
+            out.append(x)
+            continue
+        if not w or re.match(r"(?:비\s*고|[■\[<(＊※]|\d+\s*[.)]?$)", t) and not re.match(r"\([^)]*$", t):
+            out.append(x)
+            prev, pw = (len(out) - 1, w) if w and not re.match(r"[■\[]", t) else (-1, 0)
+            continue
+        if prev >= 0 and (pw >= full or (pw >= full * 0.75 and _JOSA_HEAD.match(t))) and not _starts_row(t, out[prev]):
+            out[prev], pw = _glue(out[prev].rstrip(), t) or out[prev].rstrip() + " " + t, w
+            continue
+        out.append(x)
+        prev, pw = len(out) - 1, w
+    return "\n".join(out)
+
+
+def _join_rows(block: list):
+    """
+    괘선 표에서 칸이 좁아 여러 줄로 갈라진 행을 한 줄로 잇습니다. 세로로 합친 칸이 있는 표·표가 아닌 것은 None(원문 그대로 둠).
+    행의 시작: 첫 칸이 번호(가. 1) ① …)로 시작 / 빈 줄·가로줄 다음. 이어지는 줄: 바로 윗줄의 같은 칸에 글이 있을 때만. 애매하면 잇지 않습니다.
+    """
+    rows = []                                             # None = 가로줄·빈 줄, 그 밖에는 [(글, 남는 폭, 칸 폭)]
+    full = 0
+    for ln in block:
+        t = ln.strip()
+        if not t:
+            continue
+        if t[0] not in "│┃":
+            rows.append(None)
+            full += t[0] in "├┝┠┣╞╠"
+            continue
+        if any(ch in _BOX_ANY and ch not in "│┃" for ch in t):
+            if full:
+                return None                               # 본문에서 일부 칸만 가로줄 = 세로로 합친 칸(소음 별표 8 등)
+            rows.append(None)
+            rest = [re.sub("[" + _BOX_ANY + "]", "", c).strip() for c in re.split(r"[│┃├┤]", t)]
+            if any(rest):
+                rows += [([(c, 99, 99) for c in rest if c], "│" + "│".join(c for c in rest if c) + "│"), None]
+            continue
+        raw = re.split(r"[│┃]", t)[1:]
+        if raw and not raw[-1].strip():
+            raw = raw[:-1]
+        cells = []
+        for c in raw:
+            w = max(1, sum(_disp_w(ch) for ch in c))
+            cells.append((c.strip(), w - sum(_disp_w(ch) for ch in c.rstrip()), w))
+        rows.append((cells, "│" + "│".join(c for c, _, _ in cells) + "│") if any(c for c, _, _ in cells) else None)
+    data = [r[0] for r in rows if r]
+    marks = sum(1 for r in data if r and _ROW_MARK.match(r[0][0] or "x"))
+    if len(data) < 5 or marks < 3 or marks < 0.12 * sum(1 for r in data if r[0][0]):
+        return None                                       # 번호로 시작하는 행이 거의 없으면 어디서 행이 바뀌는지 알 수 없음
+    out, cur, last, src = [], None, None, []
+
+    def flush():
+        if not cur:
+            return
+        cells, bad = [], False
+        for frs in cur:
+            t, lp, lw = "", 0, 99
+            for f, pad, w in frs:
+                got = _glue(t, f, lp, lw)
+                if got is None:
+                    bad = True
+                    break
+                t, lp, lw = got, pad, w
+            cells.append(re.sub(r"\s{2,}", " ", t))
+        one = "│" + "│".join(cells) + "│"
+        # 다른 값일 수 있는 숫자가 붙거나, 칸 안이 긴 목록이라 한 줄이 너무 길어지면 그 행은 갈라진 그대로
+        out.extend(src if bad or len(one) > 900 else [one])
+    for rr in rows:
+        if rr is None:
+            flush()
+            cur = last = None
+            continue
+        r, line = rr
+        cont = False
+        if last is not None and len(last) == len(r) and not _starts_row(r[0][0] or "x", last[0][0]):
+            c0, _, w0 = r[0]
+            p0, pad0, _ = last[0]
+            above = all(not c or last[k][0] for k, (c, _, _) in enumerate(r) if k)
+            cont = above and (not c0 or (bool(p0) and pad0 <= max(12, 0.35 * w0)))
+        if not cont:
+            flush()
+            cur, src = [[] for _ in r], []
+        src.append(line)
+        for k, (c, pad, w) in enumerate(r):
+            if c:
+                cur[k].append((c, pad, w))
+        last = r
+    flush()
+    return out
+
+
+def _join_tables(text: str) -> str:
+    """별표 안의 괘선 표마다 `_join_rows`. 글자가 하나라도 달라지면 그 표는 원문 그대로 둡니다."""
+    lines, out, i = str(text or "").split("\n"), [], 0
+    while i < len(lines):
+        if not (lines[i].strip() and lines[i].strip()[0] in _BOX_ANY):
+            out.append(lines[i])
+            i += 1
+            continue
+        j = i
+        while j < len(lines) and (not lines[j].strip() or lines[j].strip()[0] in _BOX_ANY):
+            j += 1
+        while j > i and not lines[j - 1].strip():
+            j -= 1
+        block, got = lines[i:j], None
+        try:
+            got = _join_rows(block)
+        except Exception:                                 # noqa: BLE001
+            got = None
+        if got:
+            bare = lambda t: Counter(re.sub("[\\s" + _BOX_ANY + "]", "", t))
+            if bare("\n".join(block)) != bare("\n".join(got)):
+                got = None
+        out.extend(got or block)
+        i = j
+    return "\n".join(out)
+
+
 def _compact_bp(text: str, records: bool = True) -> str:
     """별표 원문에서 표 테두리·정렬 공백·빈 줄을 걷어냅니다. 글자(내용)는 그대로입니다."""
-    t = _BOX_CHARS.sub("", _hoist_row_labels(_linearize_tables(text) if (TABLE_RECORDS and records) else text))
+    join = TABLE_JOIN and records and not flags.has("table_join_off")
+    t = _join_prose(text) if join else text
+    t = _linearize_tables(t) if (TABLE_RECORDS and records) else t
+    t = _join_tables(t) if join else t
+    t = _BOX_CHARS.sub("", _hoist_row_labels(t))
+    t = _HANJA_PAREN_RE.sub("", t) if join else t         # "반응(反應)시설" → "반응시설"
     t = re.sub(r"[ \t　 ]+", " ", t)
     lines = []
     for ln in t.split("\n"):
@@ -401,14 +594,119 @@ def _bp_keywords(text: str) -> list:
 _NOTES_HEAD = re.compile(r"^[ \t┃│|]*비\s*고", re.M)
 
 
+_PLACE_TAIL = re.compile(r"^([가-힣]{2,})(?:장|점|소|업|원|실|기|차)$")
+
+
+def _kw_lines(lines: list, keywords) -> list:
+    """줄에 실제로 나오는 질문 낱말. 한 번도 안 나오면 끝 글자를 뗀 줄기로 봅니다(질문 "세차장" ↔ 별표 "세차시설")."""
+    out = []
+    lim = max(3, len(lines) * 0.25)
+    for k in keywords or []:
+        m = _PLACE_TAIL.match(k)
+        for w in [k] + ([m.group(1)] if m else []):
+            df = sum(1 for ln in lines if w in ln)
+            if df:
+                if df <= lim and w not in out:
+                    out.append(w)
+                break
+    return out
+
+
+_LV_RES = [re.compile(r) for r in (r"[ⅠⅡⅢⅣⅤⅥⅦ]", r"\d{1,2}(?:의\s*\d+)?\s*\.(?!\d)", r"[가-하](?:의\s*\d+)?\s*\.", r"\d{1,2}\s*\)", r"[가-하거-허]\s*\)",
+                                   r"\(\s*\d{1,2}\s*\)", r"\(\s*[가-하]\s*\)|[①-⑳]", r"[○◦●■□▪※*·-]")]
+_TBL_HEAD_RE = re.compile(r"1\s*차[^\n]{0,30}2\s*차|위반\s*(?:사항|행위|내용)\s*│|│\s*근거\s*(?:법|규정|조문)")
+
+
+def _row_level(line: str) -> int:
+    """줄 앞 번호의 단계: Ⅰ. 0 / 1. 1 / 가. 2 / 1) 3 / 가) 4 / (1) 5 / ① 6 / ○ 7 / 번호 없음 9."""
+    t = line.lstrip("│▶ ")
+    return next((n for n, r in enumerate(_LV_RES) if r.match(t)), 9)
+
+
+def _clip_line(line: str, keywords, maxlen: int) -> str:
+    """한 줄로 이은 항목이 너무 길면 앞부분과 질문 낱말 둘레만 남김(문장·하위 항목 단위)."""
+    if len(line) <= maxlen:
+        return line
+    parts = re.split(r"(?<=[다음함][.])\s+|(?<=[;:])\s+|\s(?=(?:[가-하]|\d{1,2})\)\s|[①-⑳]|○)", line)
+    words = [re.sub(r"\s+", "", k) for k in keywords or []]
+    words = [k[:max(2, len(k) - 1)] for k in words]
+    bare = [re.sub(r"\s+", "", x) for x in parts]
+    df = {k: sum(k in x for x in bare) for k in words}
+    sc = [sum(1.0 / df[k] for k in df if k in x) for x in bare]
+    keep, used = {0}, len(parts[0])
+    for n in sorted(range(1, len(parts)), key=lambda q: (-sc[q], q)):
+        if used + len(parts[n]) + 3 <= maxlen:
+            keep.add(n)
+            used += len(parts[n]) + 3
+    out, prev = [], -1
+    for n in sorted(keep):
+        out.append(("… " if n != prev + 1 else "") + parts[n])
+        prev = n
+    t = " ".join(out) + (" …" if prev != len(parts) - 1 else "")
+    return t if len(t) <= maxlen * 1.2 else t[:maxlen] + "…" + ("│" if line.endswith("│") else "")
+
+
+def _pick_rows(lines: list, keywords, cap: int, skip=()) -> list:
+    """
+    긴 별표에서 질문과 가장 관련 있는 줄 번호들(합계 cap 자 이하). 줄의 점수 = 질문 낱말들의 드문 정도(그 낱말이 든 줄이 적을수록 큼)의 합.
+    고른 줄마다 상위 번호(Ⅱ. 개별기준 > 3. 식품접객업 > 10. … > 10) …)와 표 머리(1차│2차│3차)를 같이 넣어 어느 업종·어느 칸인지 알 수 있게 합니다.
+    예전에는 낱말 수만 세어서, 흔한 낱말('위반'·'영업정지')이 많은 앞쪽 줄이 자리를 다 채우고 정작 '소비기한' 줄이 빠졌음(식품위생법 시행규칙 별표 23).
+    """
+    import math
+    sq = [re.sub(r"\s+", "", ln) for ln in lines]
+    n, w = len(lines), {}
+    for k in keywords or []:
+        for v in range(len(k), 1, -1):                    # "보관하던" → "보관", "조리용" → "조리": 줄에 나올 때까지 끝 글자를 뗌
+            df = sum(1 for x in sq if k[:v] in x)
+            if df:
+                if df <= max(3, n * 0.25):
+                    w[k[:v]] = max(w.get(k[:v], 0.0), math.log(1 + n / df) * (1.0 if v == len(k) else 0.7 if v > 2 or len(k) <= 3 else 0.45))
+                break
+    if not w:
+        return []
+    sc = [sum(x for k, x in w.items() if k in ln) for ln in sq]
+    raw = [_row_level(ln) for ln in lines]
+    lv = [r + 10 * ln.startswith("│") for r, ln in zip(raw, lines)]      # 표 안의 번호는 표 밖 제목("3. 식품접객업")보다 아래 단계
+    top = max(sc)
+    keep, used = set(), 0
+    for i in sorted(range(n), key=lambda q: (-sc[q], q)):
+        if sc[i] < max(0.3 * top, 0.01):
+            break
+        need, cur = {i}, lv[i]
+        for j in range(i - 1, max(-1, i - 400), -1):      # 상위 번호
+            if raw[j] < 9 and lv[j] < cur:
+                need.add(j)
+                cur = lv[j]
+                if cur == 0:
+                    break
+        for j in range(i, max(-1, i - 400), -1):          # 표 머리
+            if _TBL_HEAD_RE.search(lines[j]):
+                need |= {j} | ({j - 1} if j and lines[j - 1].startswith("│") and lines[j].startswith("│") else set())
+                break
+            if lines[i].startswith("│") and not lines[j].startswith("│"):          # 표 머리가 "물질│1지역│2지역" 처럼 다른 꼴이면 표의 첫 두 줄
+                need |= {q for q in (j + 1, j + 2) if q < i and raw[q] == 9 and len(lines[q]) < 200}
+                break
+        if raw[i] < 9 and lines[i].rstrip("│").endswith(("경우", "행위", "다음", "같다", "각 호", ":")) or not lines[i].startswith("│"):
+            need |= {j for j in range(i + 1, min(n, i + 3)) if lv[j] > lv[i] or raw[j] == 9}      # 바로 아래 하위 항목·이어지는 글
+        need -= keep | set(skip)
+        cost = sum(len(lines[j]) + 1 for j in need)
+        if used + cost > cap:
+            if used + len(lines[i]) + 1 <= cap and i not in skip:
+                need, cost = {i} - keep, len(lines[i]) + 1
+            else:
+                continue
+        keep |= need
+        used += cost
+    return sorted(keep)
+
+
 def _best_notes_pos(t: str, keywords, default: int) -> int:
     """표가 여러 개라 비고도 여러 개면, 질문 낱말이 가장 많이 걸린 표의 비고 시작 위치(글자). 하나뿐이면 default."""
     lines = t.split("\n")
     heads = [i for i, ln in enumerate(lines) if _NOTES_HEAD.match(ln)]
     if len(heads) < 2:
         return default
-    df = {k: sum(1 for ln in lines if k in ln) for k in keywords}
-    kws = [k for k in keywords if 0 < df[k] <= max(3, len(lines) * 0.25)]
+    kws = _kw_lines(lines, keywords)
     sc = {i: sum(1 for k in kws if k in ln) for i, ln in enumerate(lines)}
 
     def _score(k):
@@ -422,75 +720,51 @@ def _fit_keep_notes(text: str, limit: int, keywords=None) -> str:
     """
     limit 자 안으로 줄이되, 표 뒤의 **비고**(보정·예외·적용 범위)는 남깁니다.
     비고는 표의 숫자를 바꾸는 규정이라 잘리면 답이 틀립니다 (예: 공사장 소음 +5dB).
-    keywords 가 있고 별표가 한도의 BP_KW_RATIO 배보다 길 때만 **질문 낱말이 든 줄 주변**을 먼저 고르고,
-    남는 자리는 앞부분으로 채웁니다. 그보다 짧으면 앞부분 + 비고.
+    keywords 가 있으면 질문과 가장 관련 있는 행(`_pick_rows`, 상위 번호·표 머리 포함)을 먼저 넣고 남는 자리는 앞부분으로 채웁니다.
+    몫: 한도의 BP_KW_RATIO 배보다 긴 별표는 60%, 그보다 짧으면 45%(12-13 측정에서 앞부분을 많이 남기는 쪽이 나았음).
     """
     t = str(text or "")
     if len(t) <= limit:
         return t
-    if keywords and len(t) > limit * BP_KW_RATIO:
-        lines = t.split("\n")
-        df = {k: sum(1 for ln in lines if k in ln) for k in keywords}
-        kws = [k for k in keywords if 0 < df[k] <= max(3, len(lines) * 0.25)]
-        score = [(sum(1 for k in kws if k in ln), i) for i, ln in enumerate(lines)]
-        hit = [i for sc, i in sorted(score, key=lambda x: (-x[0], x[1])) if sc > 0]
-        if hit:
-            keep = set(range(min(8, len(lines))))
-            keep |= {i for i, ln in enumerate(lines[:15]) if re.search(r"(\d\s*지역|구\s*분|항\s*목)", ln)}
-            used0 = sum(len(lines[i]) + 1 for i in keep)
-            for i in hit:
-                win = set(range(max(0, i - 2), min(len(lines), i + 5))) - keep
-                cost = sum(len(lines[j]) + 1 for j in win)
-                if used0 + cost > limit * 0.65:
-                    continue
-                keep |= win
-                used0 += cost
-            _heads = [i for i, ln in enumerate(lines) if _NOTES_HEAD.match(ln)]
-            # ★ v1.60b — 비고가 여러 개면(표마다 따로) 질문 낱말이 가장 많이 걸린 표의 비고를 고릅니다.
-            #   표 = 앞 비고 다음 줄부터 이 비고 전까지, 여기에 비고 자신 25줄을 더해 셉니다.
-            #   전에는 '점수가 가장 높은 줄 뒤의 첫 비고' 를 골라, 별표 전문을 쓰게 된 뒤(v1.60) 소음 별표 8 에서
-            #   진동 표의 비고를 가져오고 소음 비고(공휴일 -5dB)를 놓쳤음(11-17 소음 일요일).
-            _hit_sc = {i: sc for sc, i in score if sc > 0}
-
-            def _note_score(k):
-                lo = _heads[k - 1] + 25 if k else 0
-                return sum(v for i, v in _hit_sc.items() if lo <= i < _heads[k] + 25)
-            ni = _heads[max(range(len(_heads)), key=lambda k: (_note_score(k), -k))] if _heads else None
-            notes = "\n".join(lines[ni:ni + 25]) if ni is not None else ""
-            budget = limit - min(len(notes), int(limit * 0.35)) - 40
-            for i in range(len(lines)):
-                if i in keep or (ni is not None and ni <= i < ni + 25):
-                    continue
-                if used0 + len(lines[i]) + 1 > budget:
-                    break
-                keep.add(i)
-                used0 += len(lines[i]) + 1
-            out, used, prev = [], 0, -1
-            for i in sorted(keep):
-                if ni is not None and ni <= i < ni + 25:
-                    continue
-                ln = lines[i]
-                if used + len(ln) + 1 > budget:
-                    break
-                if prev >= 0 and i != prev + 1:
-                    out.append("…")
-                out.append(ln)
-                used += len(ln) + 1
-                prev = i
-            body = "\n".join(out)
-            if notes:
-                body += "\n…\n" + notes[:int(limit * 0.35)]
-            return body + "\n…(질문과 관련된 줄만 발췌)"
+    long_ = len(t) > limit * BP_KW_RATIO
     mt = _NOTES_HEAD.search(t)
     i = mt.start() if mt else -1
     if keywords and mt:
         i = _best_notes_pos(t, keywords, i)
-    if i > limit * 0.4:
-        notes = t[i:i + int(limit * 0.5)]
-        head = t[:max(200, limit - len(notes) - 30)]
-        tail = "\n…(이하 생략)" if i + len(notes) < len(t) else ""
-        return head + "\n…(표 일부 생략)…\n" + notes + tail
-    return t[:limit] + "\n…(이하 생략)"
+    notes = t[i:i + int(limit * (0.35 if long_ else 0.5))] if i > limit * 0.4 else ""
+    room = max(200, limit - len(notes) - 40) if notes else limit
+    lines = t.split("\n")
+    if keywords:
+        lines = [_clip_line(x, keywords, max(500, int(limit * 0.3))) for x in lines]
+    ni = t.count("\n", 0, i) if notes else len(lines)
+    nend = ni + notes.count("\n") + 1 if notes else ni
+    in_notes = set(range(ni, nend))
+    picks = _pick_rows(lines, keywords, int(room * (0.6 if long_ else 0.45)), in_notes) if keywords else []
+    if not picks:
+        head = t[:max(200, room)]
+        if notes:
+            return head + "\n…(표 일부 생략)…\n" + notes + ("\n…(이하 생략)" if i + len(notes) < len(t) else "")
+        return head + "\n…(이하 생략)"
+    keep = set(picks)
+    used = sum(len(lines[q]) + 1 for q in keep)
+    for q in range(len(lines)):                           # 남는 자리는 앞에서부터
+        if q in keep or q in in_notes:
+            continue
+        if used + len(lines[q]) + 3 > room:
+            break
+        keep.add(q)
+        used += len(lines[q]) + 1
+    out, prev, gap = [], -1, 0
+    for q in sorted(keep):
+        if q != prev + 1:
+            out.append("…")
+            gap += 1
+        out.append(lines[q])
+        prev = q
+    body = "\n".join(out)
+    if notes:
+        return body + "\n…(표 일부 생략)…\n" + notes + ("\n…(이하 생략)" if i + len(notes) < len(t) else "")
+    return body + "\n…(앞부분과 질문 관련 줄만 발췌)"
 
 
 _CONCL_BLOCK_RE = re.compile(r"【결론】[\s\S]*?(?=【|\Z)")
@@ -740,7 +1014,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.72"
+VERSION = "1.77"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -988,7 +1262,7 @@ def _guess_law(prefix: str, laws: list[dict], default: str) -> str:
     return default
 
 
-_HANG_MARKS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
+_HANG_MARKS = law_client.HANG_MARKS
 
 
 def extract_hang(body: str, hang: str = "", ho: str = "") -> str:
@@ -1111,7 +1385,7 @@ def _bp_used_as_basis(text: str) -> set:
     return out
 
 
-_BP_CITE_RE = re.compile(r"「([^」]{2,60})」\s*\[?\s*(별표|별지)\s*(\d+)(?:\s*의\s*(\d+))?")
+_BP_CITE_RE = re.compile(r"「([^」]{2,60})」\s*\[?\s*(별표|별지)(?:\s*(\d+)(?:\s*의\s*(\d+))?)?")
 
 
 def _bp_cited_keys(text: str, laws: list) -> list:
@@ -1125,7 +1399,7 @@ def _bp_cited_keys(text: str, laws: list) -> list:
     for m in _BP_CITE_RE.finditer(str(text or "")):
         nm = names.get(_norm(m.group(1)))
         if nm:
-            k = f"{nm}|{m.group(2)} {m.group(3)}" + (f"의{m.group(4)}" if m.group(4) else "")
+            k = f"{nm}|{m.group(2)}" + (f" {m.group(3)}" if m.group(3) else "") + (f"의{m.group(4)}" if m.group(4) else "")   # 번호 없는 별표는 "법령명|별표"
             if k not in out:
                 out.append(k)
     try:
@@ -1353,17 +1627,334 @@ def verify_calc(answer_text: str, user_text: str) -> list[str]:
     return out
 
 
-def verify_citations(answer_text: str, laws: list[dict]) -> list[dict]:
+_CLM_ANCHOR_RE = re.compile(r"(설치|완공|준공|허가|등록|신고|지정)(?:한|된)?\s*(?:날(?:부터)?)?\s*후\s*(\d+)\s*년이\s*(?:지난|경과한|되는)\s*날부터\s*매\s*(\d+)\s*년")
+_CLM_LASTCHK_RE = re.compile(r"(직전|마지막|최근|첫|이전)\s*(?:누출|정기)?\s*검사(?:일|를?\s*받은\s*날)[^.\n]{0,14}(기준|부터)")
+_CLM_NEG_RE = re.compile(r"아니|아닌|아닙|않|없|관계|무관|상관|대신|말고|안\s*(?:되|됩|된)|잘못|틀[리린립]")
+_CLM_LEAK_RE = re.compile(r"((?:누출|유출|오염)(?:이|된|되|됐|사실|을|를|\s*확인|\s*발견)|기름\S{0,2}\s*(?:새|샜|샌|샐|유출)|새서|샜)(?![^.\n]{0,16}(?:없|않|아니))")
+_CLM_CITE_RE = re.compile(r"「([^」]+)」\s*제\s*(\d+)\s*조(?:의\s*(\d+))?(?:\s*제\s*(\d+)\s*항)?")
+_CLM_WALK_RE = re.compile(r"「(?P<law>[^」]+)」(?P<sfx>\s*시행령|\s*시행규칙)?|(?P<same>(?:같은|동)\s*법)(?P<ssfx>\s*시행령|\s*시행규칙)?"
+                          r"|제\s*(?P<jo>\d+)\s*조(?:의\s*(?P<gj>\d+))?|제\s*(?P<hang>\d+)\s*항")
+_CLM_FILING_RE = re.compile(r"([가-힣]{2,14})\s?(?:의\s)?설치\s?(신고|허가)")
+_CLM_EXCL_RE = re.compile(r"「([^」]+)」\s*제(\d+)조(?:의(\d+))?[^.]{0,40}(?:대상\s*시설|대상)\s*(?:이므로|에\s*해당하므로)[^.]{0,120}제외")
+
+
+def _claim_money(t: str) -> set:
+    """'200만원 이하' 처럼 상한으로 적은 금액(만원). "1천500만원"·"2백만원" 도 읽습니다."""
+    t = _CN_KOR_RE.sub(lambda m: _cn_kor(m.group(0)), t or "")
+    return {round(float(m.group(1).replace(",", "")) / 10000, 4) for m in re.finditer(r"(\d[\d,]*(?:\.\d+)?)\s*원(?:\s*이하|을?\s*(?:초과하지|넘지))", t)}
+
+
+def _won(v) -> str:
+    return (f"{v / 10000:g}억원" if v >= 10000 and v % 1000 == 0 else f"{v:,.0f}만원") + " 이하"
+
+
+def _walk_cites(text: str) -> list:
+    """글 속 인용을 차례로 읽어 (법령명, 조, 가지, 항). "제116조제1항ㆍ제2항", "같은 법 제68조", "같은 조 제4항" 처럼 이어 적은 것까지."""
+    out, law, jo = [], "", None
+    ms = list(_CLM_WALK_RE.finditer(text or ""))
+    for n, m in enumerate(ms):
+        if m.group("law"):
+            law, jo = m.group("law").strip() + (" " + m.group("sfx").strip() if m.group("sfx") else ""), None
+        elif m.group("same"):
+            law, jo = re.sub(r"\s*시행(령|규칙)$", "", law) + (" " + m.group("ssfx").strip() if m.group("ssfx") else ""), None
+        elif m.group("jo"):
+            jo = (m.group("jo"), m.group("gj") or "")
+            nx = ms[n + 1] if n + 1 < len(ms) else None
+            if law and not (nx and nx.group("hang") and not text[m.end():nx.start()].strip()):
+                out.append((law, *jo, ""))
+        elif law and jo:
+            out.append((law, *jo, m.group("hang")))
+    return out
+
+
+def verify_claims(question: str, answered: str, answer: str, laws: list, context: str = "", keys=()) -> list:
+    """
+    결론에서 자주 틀리는 것을 조문 원문과 코드로 맞춰 봅니다(LLM 검토가 여러 번 놓친 것들, 12-26 오답 분석). 반환: [{"kind","quote","fix","warn"}].
+      ① 기산일 — "설치 후 10년이 지난 날부터 매 8년" 인데 검사일을 기준으로 셈
+      ② 과태료 상한 — 결론의 "○만원 이하" 가 인용한 항의 상한이 아님(같은 조 다른 항의 금액이거나, 받은 조문 어디에도 없는 금액)
+      ③ 물은 신고에 **더해** 근거 없는 다른 설치신고를 붙임
+      ④ 질문자가 아니라고 밝힌 대상에만 적용되는 호의 단서 요건으로 결론을 가름
+      ⑤ 원문을 받지 않은 다른 법 조문의 대상이라고 단정해 제외함
+      ⑥ 일요일은 공휴일이 아니라고(또는 토요일이 공휴일이라고) 씀
+      ⑦ 과태료만 있는 위반에 양벌규정의 벌금을 붙임
+    맞는 답을 다시 쓰게 만드는 쪽이 더 해롭습니다. 조금이라도 애매하면 아무 말도 하지 않습니다.
+    """
+    a = re.sub(r"\*\*|__", "", answer or "")
+    m = _CONCL_BLOCK_RE.search(a)
+    c = m.group(0).replace("【결론】", "").strip() if m else ""
+    if not c:
+        return []
+    nz = lambda x: re.sub(r"[\s·ㆍ・]+", "", str(x or ""))
+    by_name = {nz(f.get("name")): f for f in laws or []}
+    question = str(question or "")
+    user = f"{question}\n{answered or ''}"
+    sents = [x.strip() for x in re.split(r"(?<=[다요음])\.|\n", c) if x.strip()]
+
+    def art(law, no, gaji=""):
+        f = by_name.get(nz(law))
+        for x in (f or {}).get("articles") or []:
+            if x.get("조문여부") != "전문" and str(x.get("조문번호") or "").lstrip("0") == no \
+                    and str(x.get("조문가지번호") or "").lstrip("0") == (gaji or ""):
+                return str(x.get("조문내용") or "")
+        return ""
+    out = []
+
+    # ① 기산일 — 누출·오염이 확인돼 따로 받은 검사는 그 검사일이 기준이므로 보지 않음
+    am = _CLM_ANCHOR_RE.search(re.sub(r"[\s│┃|]+", " ", context or ""))
+    if am and not _CLM_LEAK_RE.search(user):
+        ev, n, per = am.group(1), int(am.group(2)), int(am.group(3))
+        base, good = None, set()
+        for d in _DATE_RE.finditer(user):
+            if re.search(ev, user[d.end():d.end() + 12]) or re.search(ev + r"(일|한 날)?\s*[:：]?\s*$", user[max(0, d.start() - 8):d.start()]):
+                g = d.groups()
+                base = (int(g[0] or g[3]), int(g[1] or g[4]), int(g[2] or g[5]))
+                break
+        hit = ""
+        if base:
+            good = {_add_period(*base, n + k * per, "년") for k in range(12)}
+            bad = {_add_period(*d, per, "년") for d in _dates(user) if d != base} - good
+            wrong = sorted(set().union(set(), *(_dates(x) for x in sents if not _CLM_NEG_RE.search(x))) & bad)      # "…이 아니라" 로 부정한 날짜는 뺌
+            if wrong:
+                hit = "{}년 {}월 {}일".format(*wrong[0])
+        if not hit:
+            for sent in sents:
+                lm = _CLM_LASTCHK_RE.search(sent)
+                if lm and ev not in lm.group(0) and not _CLM_NEG_RE.search(sent[lm.start():]) and not ("오염도" in sent and "누출" not in sent):
+                    hit = sent[:80]
+                    break
+        if hit:
+            nxt = ""
+            if base:
+                import datetime as _dt
+                today = _dt.date.today()
+                nxt = next(("{}년 {}월 {}일".format(*d) for d in sorted(good) if d > (today.year, today.month, today.day)), "")
+            out.append({"kind": "기산일", "quote": hit,
+                        "warn": f"주기를 세는 기준일이 조문과 다를 수 있습니다. 조문은 \"{am.group(0)}\" 입니다.",
+                        "fix": f"조문은 \"{am.group(0)}\" 이다. 기준일은 {ev}일 + {n}년이고 검사를 받은 날이 아니다"
+                               + (f". {ev}일이 " + "{}년 {}월 {}일".format(*base) + f" 이므로 다음 주기는 {nxt} 이후다" if nxt else "")
+                               + ". '검사를 받은 날을 기준으로' 는 오염 확인·누출 때문에 따로 받은 검사에만 적용된다. 다시 계산한다"})
+
+    # ② 과태료·벌금 상한 — 결론의 상한이 하나뿐이고, 인용한 조문을 모두 갖고 있을 때만
+    amt = _claim_money(c) - _claim_money(user)
+    cites = _walk_cites(a) if len(amt) == 1 else []
+    bodies = [(ct, art(*ct[:3])) for ct in cites]
+    if bodies and all(b for _, b in bodies):
+        v = next(iter(amt))
+        caps = set().union(*(_claim_money(extract_hang(b, ct[3], "") if ct[3] else b) for ct, b in bodies))
+        same_jo = any(v in _claim_money(b) for _, b in bodies)
+        if caps and v not in caps and (same_jo or not any(v in _claim_money(str(x.get("조문내용") or "") + str(x.get("별표전문") or ""))
+                                                          for f in laws or [] for x in f.get("articles") or [])):
+            caps_t = ", ".join(_won(x) for x in sorted(caps))
+            out.append({"kind": "상한금액", "quote": _won(v),
+                        "warn": f"결론의 금액({_won(v)})이 근거로 든 조문의 상한({caps_t})과 다릅니다.",
+                        "fix": f"인용한 조문 원문의 상한은 {caps_t} 이다. 위반 횟수별 부과금액과 법정 상한을 구분해 다시 쓴다"})
+
+    # ③ 물은 신고에 더해 붙인 다른 설치신고
+    trim = lambda x: re.sub(r"(이|가|의|도|만)$", "", re.sub(r"^(추가로|별도로|또한|다만|및|또는|해당)", "", x))
+    asked = {trim(x.group(1)) for x in _CLM_FILING_RE.finditer(re.sub(r"\s+(?=설치)", " ", question))}
+    asked = {x for x in asked if re.search(r"(시설|오염원)$", x)}
+    told = [(trim(x.group(1)), x) for x in _CLM_FILING_RE.finditer(c)]
+    if asked and any(any(t == k or t.endswith(k) for t, _ in told) or (len(k) >= 6 and nz(k) in nz(c)) for k in asked):      # 물은 신고에는 답했고
+        qn = nz(question)
+        extra = sorted({t for t, x in told if len(t) >= 4 and nz(t) not in qn
+                        and not any(t[-4:] == k[-4:] for k in asked)
+                        and not _CLM_NEG_RE.search(c[x.end():x.end() + 20])
+                        and not re.search(r"(면|거나|하여|하고|로|경우|대상|또는|추가|별도|는|은|를|을|시|해야|방지시설)$", t)})
+        no = [bool(_CLM_NEG_RE.search(c[x.end():x.end() + 20])) for t, x in told if any(t == k or t.endswith(k) for k in asked)]
+        # "물은 신고 대상은 아니지만 다른 신고 대상" 이라는 답과, 다른 신고가 더 있는지 물은 질문은 보지 않음
+        if extra and not (no and all(no)) and not re.search(r"외에|또\s*(?:다른|필요|해야)|다른\s*신고|추가로", question):
+            out.append({"kind": "다른신고", "quote": extra[0] + " 설치신고",
+                        "warn": f"결론의 {extra[0]} 설치신고는 묻지 않은 신고입니다. 대상 업종·규모를 원문으로 확인하세요.",
+                        "fix": f"질문은 {', '.join(sorted(asked))} 신고·허가를 물었다. {', '.join(extra)} 신고는 조문이 정한 대상 업종·규모에 "
+                               "질문의 시설이 들어 있다는 원문 문구가 있을 때만 쓴다. 그 문구가 없으면 【결론】에서 뺀다"})
+
+    # ⑥ 일요일·토요일이 공휴일인지 (Qwen4 가 지시문의 "일요일은 공휴일이다" 를 두고도 반대로 씀, 12-26)
+    if "공휴일" in (context or "") + question:
+        hm = re.search(r"일요일은\s*(?:법정\s*)?공휴일(?:이|에)?\s*(?:아니(?!라)|아닙|아님|해당하지)|토요일(?:은|도|이)\s*공휴일(?:이므로|입니다|이다|에 해당)", a)
+        if hm and not re.search(r"근로기준법|유급|대체공휴일", a + question):
+            out.append({"kind": "공휴일", "quote": hm.group(0)[:60], "warn": "일요일은 공휴일이고 토요일은 공휴일이 아닙니다(「관공서의 공휴일에 관한 규정」 제2조).",
+                        "fix": "「관공서의 공휴일에 관한 규정」 제2조제1호에 따라 일요일은 공휴일이고, 토요일은 공휴일이 아니다. 공휴일에 적용되는 비고·보정을 이에 맞춰 다시 계산한다"})
+
+    # ⑦ 과태료 위반에 양벌규정의 벌금을 붙임 — 양벌규정은 거기 적힌 벌칙 조문(징역·벌금)을 어긴 때에만 적용됨
+    if "벌금" in c and "과태료" in c and "양벌" in a:
+        cited = {(nz(l), n, g) for l, n, g, _ in _walk_cites(a)}
+        for f in laws or []:
+            y = next((x for x in f.get("articles") or [] if "양벌" in str(x.get("조문제목") or "") and x.get("조문여부") != "전문"), None)
+            seg = re.search(r"업무에관하여(.{4,120}?)위반행위", re.sub(r"\s+", "", str(y.get("조문내용") or ""))) if y else None
+            nums = {int(x) for x in re.findall(r"제(\d+)조", seg.group(1))} if seg else set()
+            for r1, r2 in re.findall(r"제(\d+)조(?:의\d+)?(?:부터|내지)제(\d+)조", seg.group(1) if seg else ""):
+                nums |= set(range(int(r1), int(r2) + 1))
+            if not nums or (nz(f.get("name")), str(y.get("조문번호") or "").lstrip("0"), str(y.get("조문가지번호") or "").lstrip("0")) not in cited:
+                continue
+            lo, hi = min(nums), max(nums)
+            if not any(l == nz(f.get("name")) and int(n) in nums for l, n, _ in cited):
+                out.append({"kind": "양벌", "quote": "벌금", "warn": f"「{f['name']}」의 양벌규정은 제{lo}조부터 제{hi}조까지의 벌칙에만 적용되고 과태료에는 적용되지 않습니다.",
+                            "fix": f"「{f['name']}」의 양벌규정은 제{lo}조부터 제{hi}조까지(징역·벌금)를 어긴 때에만 적용된다. 이 위반의 제재는 과태료이므로 【결론】과 【근거】에서 벌금·양벌규정을 뺀다"})
+                break
+
+    # ④ 아니라고 밝힌 대상의 단서
+    neg = _negated_targets(question)
+    if neg:
+        qn, an = nz(question), nz(a)
+        for f in laws or []:
+            if nz(f.get("name")) not in an:
+                continue
+            for x in f.get("articles") or []:
+                body = str(x.get("조문내용") or "")
+                if x.get("조문여부") == "전문" or not str(x.get("조문번호") or "").isdigit() or not any(t in body for t in neg):
+                    continue
+                for _t, where in _neg_items(neg, [(f, x, "")]):
+                    mh = re.search(r"제(\d+)조(?:의(\d+))?(?:제(\d+)항)?제(\d+)호", where)
+                    part = extract_hang(body, mh.group(3) or "", mh.group(4)) if mh else ""
+                    dan = part.split("다만", 1)
+                    if len(dan) < 2:
+                        continue
+                    rest = nz(body.replace(part, ""))
+                    terms = {t for t in re.findall(r"\d+종사업장|[가-힣]{2,}(?:사업장|시설|지역|업종)", nz(dan[1])) if t not in rest and t not in qn}
+                    for sent in sents:
+                        sn = nz(sent)
+                        used = [t for t in terms if t in sn or (re.match(r"\d종", t) and not re.search(r"\d종", qn)
+                                                                and re.search(r"\d종사업장|\d[~∼～-]\d종", sn))]
+                        # 그 요건 바로 뒤에서 허가·신고를 가를 때만("5종사업장이면 신고"). "허가를 받은 뒤 5종사업장은 자가측정을 …" 은 아님
+                        tm = r"(?:" + "|".join(map(re.escape, used)) + r"|\d종(?:사업장)?)" if used else ""
+                        if used and "허가" in sent and (re.search(tm + r"[^,.]{0,25}(?:허가|신고)", sn)
+                                                      or (re.search(r"(허가|신고)대상", sn) and re.search(tm + r"(?:에설치|인경우|이면|이고|에해당)", sn))) and not _CLM_NEG_RE.search(sent) and "라도" not in sent \
+                                and not any(p["kind"] == "단서" for p in out):
+                            out.append({"kind": "단서", "quote": used[0],
+                                        "warn": f"결론의 '{used[0]}' 조건은 {_t}에만 적용되는 단서입니다({where}).",
+                                        "fix": f"{where}는 질문자가 아니라고 밝힌 「{_t}」에만 적용된다. 그 단서의 요건({', '.join(used)})은 이 사안을 "
+                                               "가르는 기준이 아니다. 나머지 호와 항으로만 판정한다"})
+
+    # ⑤ 원문을 받지 않은 조문의 대상이라고 단정 — 질문자가 그 법이나 그 조문을 말했으면 보지 않음
+    ks = {nz(k) for k in keys or ()}
+    if ks:
+        for sent in sents:
+            if re.search(r"다만|경우|이라면|이면|수 있", sent):
+                continue
+            em = _CLM_EXCL_RE.search(sent)
+            if not em:
+                continue
+            jo = f"제{em.group(2)}조" + (f"의{em.group(3)}" if em.group(3) else "")
+            base_l = re.sub(r"시행(령|규칙)$", "", nz(em.group(1)))
+            if nz(f"{em.group(1)} {jo}") not in ks and base_l not in nz(user) and jo not in nz(user):
+                out.append({"kind": "사실단정", "quote": sent[:80],
+                            "warn": f"「{em.group(1)}」 {jo}의 대상이라는 것은 확인되지 않았습니다.",
+                            "fix": f"「{em.group(1)}」 {jo}의 원문은 받지 않았고 질문에도 그 대상이라는 말이 없다. 대상이라고 단정하지 말고 "
+                                   "원칙을 결론으로 쓴 뒤 '다만 그 대상이면 …' 으로 덧붙인다"})
+                break
+    return out
+
+
+_DEEM_RE = re.compile(r"(「[^」]+」[^.\n]{0,200}?(?:허가|신고|등록|승인|인가)[^.\n]{0,80}?경우에는)\s*(제\s*\d+\s*항)(?:\s*전단)?에\s*따른\s*"
+                      r"(신고|허가|등록|승인|변경신고|변경허가)(?:[을를])\s*(한|받은|마친)\s*것으로\s*본다")
+
+
+def _deemed_note(text: str, laws: list, keys) -> tuple:
+    """
+    v1.77 — 다른 법에 따라 허가·등록을 받으면 이 신고를 한 것으로 보는 항(의제)이 근거 조문에 있는데 답에 없으면, 그 문장을 【결론】 끝에 붙입니다.
+    예: 주유소 — "설치신고를 해야 합니다" 라고만 답했지만 토양환경보전법 제12조제4항은 위험물안전관리법 허가를 받으면 신고한 것으로 봄.
+    의제되는 바로 그 신고(제1항)를 하라고 한 답에만: 답이 그 항을 인용했거나, 그 항에서 받은 '신고' 하위 조문을 인용했고, 결론 문장이 설치·대상
+    신고를 말할 때. 변경·폐쇄·누출 신고나 "신고 대상이 아닙니다" 에는 붙이지 않습니다. 문장은 조문 그대로. 반환: (고친 답, 붙인 문장 또는 "").
+    """
+    m = _CONCL_BLOCK_RE.search(text or "")
+    if not m or re.search(r"것으로\s*(?:본다|봅니다|봄|보아|보므로|간주)|의제|갈음|간주|처리됩니다", text):
+        return text, ""
+    concl = re.sub(r"\*\*|__", "", m.group(0))
+    nz = lambda x: re.sub(r"\s+", "", str(x or ""))
+    ks = {nz(k) for k in keys or ()}
+    cited = {(nz(l), n, g, h) for l, n, g, h in _walk_cites(re.sub(r"\*\*|__", "", text))}
+    by = {nz(f.get("name")): f for f in laws or []}
+
+    def child_ok(law, n, g, ref):
+        """인용한 하위 조문이 제목부터 '신고' 이고(변경신고 등은 아님) 그 항을 받은 것인지. 시행규칙 → 영 → 법 으로 한 번 더 이어 봅니다."""
+        for x in (by.get(law) or {}).get("articles") or []:
+            if str(x.get("조문번호") or "").lstrip("0") != n or str(x.get("조문가지번호") or "").lstrip("0") != g or x.get("조문여부") == "전문":
+                continue
+            t, b = str(x.get("조문제목") or ""), nz(x.get("조문내용"))
+            if "신고" not in t and "허가" not in t or re.search(r"변경|폐쇄|수리|승계", t):
+                return False
+            if ref in b:
+                return True
+            up = re.search(r"영제(\d+)조(?:의(\d+))?", b)
+            return bool(up and law.endswith("시행규칙") and child_ok(law[:-4] + "시행령", up.group(1), up.group(2) or "", ref))
+        return False
+    for f in laws or []:
+        name = str(f.get("name") or "")
+        if not name or re.search(r"시행(령|규칙)$", name):
+            continue
+        for a in f.get("articles") or []:
+            jo, gj = str(a.get("조문번호") or "").lstrip("0"), str(a.get("조문가지번호") or "").lstrip("0")
+            if a.get("조문여부") == "전문" or not jo.isdigit() or nz(f"{name} 제{jo}조" + (f"의{gj}" if gj else "")) not in ks:
+                continue
+            body = str(a.get("조문내용") or "")
+            d = _DEEM_RE.search(body)
+            if not d:
+                continue
+            what, hang = d.group(3), re.sub(r"\s+", "", d.group(2))
+            sents = [x for x in re.split(r"(?<=[다요음])\.|\n", concl) if re.search(what + r"(?:서|를|을|해야|하여야|하셔야|\s*대상)", x)
+                     and re.search(r"설치|" + what + r"\s*대상", x) and not _CLM_NEG_RE.search(x)
+                     and not re.search(r"변경\s*" + what + r"|변경하|폐쇄|교체|증설|늘리|바뀌|바뀐|바꾸|대표자|인수|양도|종료|끝내|오염이|유출|누출된|새는|샌|발견|지체\s*없이|즉시", x)]
+            if not sents:
+                continue
+            art_id = f"제{jo}조" + (f"의{gj}" if gj else "")
+            here = any((nz(name), jo, gj, h) in cited for h in (hang[1:-1], ""))
+            fam = (nz(name) + "시행령", nz(name) + "시행규칙")
+            if not here and not any(l in fam and child_ok(l, n, g, "법" + art_id + hang) for l, n, g, _ in cited):
+                continue
+            hm = re.findall(r"[①-⑳]", body[:d.start()])
+            dh = f"제{ord(hm[-1]) - 0x2460 + 1}항" if hm else ""
+            sent = (re.sub(r"\s+", " ", d.group(1)).strip() + f" {art_id}{hang}에 따른 {what}{'를' if what[-1] in '고가' else '을'} "
+                    f"{'받은' if d.group(4) == '받은' else '한'} 것으로 봅니다(「{name}」 {art_id}{dh}).")
+            return text[:m.end()].rstrip() + "\n다만, " + sent + "\n\n" + text[m.end():], sent
+    return text, ""
+
+
+_ADD_CITE_RE = re.compile(r"부칙\s*(?:[<〈(][^>〉)\n]{0,45}[>〉)]\s*)?(?:제\s*\d+\s*호\s*)?제\s*$")
+
+
+def _hangho_bad(body: str, hang: str, ho: str) -> str:
+    """조문 본문에 그 항·호가 없으면 "항"/"호", 항이 없는 조문의 제N호를 '제N항' 으로 적었으면 "항→호", 있거나 알 수 없으면 ""."""
+    marks = {i + 1 for i, c in enumerate(_HANG_MARKS) if c in body}
+    if hang:
+        n = int(hang)
+        if n > len(_HANG_MARKS) or (n == 1 and not marks):
+            pass
+        elif n not in marks:
+            return "항→호" if not marks and not ho and re.search(r"(?m)^\s*" + str(n) + r"\s*\.", body) else "항"
+    if ho:
+        part = extract_hang(body, hang) if hang and marks else body
+        if not re.search(r"(?:^|\s)" + str(int(ho)) + r"(?:의\d+)?\s*\.", part):
+            return "호"
+    return ""
+
+
+def _cut_bad_hangho(text: str, laws: list) -> tuple:
+    """답변이 든 항·호가 그 조문에 없으면 확인되는 단위(조 또는 항)까지만 남깁니다. 반환: (고친 글, 고친 인용 목록)."""
+    cuts: list = []
+    verify_citations(text, laws, cuts)
+    done = []
+    for a, b, label, new in sorted(cuts, reverse=True):
+        text = text[:a] + new + text[b:]
+        if label not in done:
+            done.append(label)
+    return text, done[::-1]
+
+
+def verify_citations(answer_text: str, laws: list[dict], cuts: list | None = None) -> list[dict]:
     """
     AI 답변에 나온 조문 번호가 실제로 존재하는지 대조합니다.
 
     ★ 조문 번호만으로 찾으면 안 됩니다.
       법률 제3조와 시행령 제3조가 둘 다 있으므로, 인용문 앞의 법령명까지 봐야
       "시행령 제3조"를 법률 제3조로 오인하지 않습니다.
+    cuts 를 주면 조문에 없는 항·호의 (시작, 끝, 인용, 바꿀 글) 자리를 거기에 담습니다.
     """
+    bad_of: dict = {}
     index = {}
     for law in laws:
         for art in law.get("articles", []):
+            if art.get("조문여부") == "전문":              # 장·절 제목 줄도 그 장 첫 조문과 같은 번호로 옴 — 본문이 아님
+                continue
             key = (law.get("name", ""), art.get("조문번호", ""), art.get("조문가지번호", ""))
             if key not in index:
                 index[key] = (art.get("조문제목", ""), art.get("조문내용", ""),
@@ -1383,12 +1974,31 @@ def verify_citations(answer_text: str, laws: list[dict]) -> list[dict]:
     seen = set()
     out = []
     ctx_law = ""
-    for prefix, jo, gaji, hang, ho in CITE_RE.findall(answer_text):
-        gaji = gaji or ""
+    named_at = set()                                      # 답변이 법령명을 붙여 인용한 (법령, 조)
+    for _cm in CITE_RE.finditer(answer_text):
+        _nl = _named_law(_cm.group(1) or "", laws)
+        if _nl:
+            named_at.add((_norm(_nl), _cm.group(2), _cm.group(3) or ""))
+
+    def _by_hangho(guess, jo, gaji, hang, ho):
+        """법령명 없이 "(제17조제1항제2호)" 로만 적은 인용: 짐작한 법의 그 조에 없는 항·호면, 있는 법으로 바꿈."""
+        hit = index.get((guess, jo, gaji))
+        if hit and not _hangho_bad(hit[1], hang, ho):
+            return guess
+        cand = [nm for (nm, j, g), v in index.items() if (j, g) == (jo, gaji) and nm != guess and not _hangho_bad(v[1], hang, ho)]
+        near = [nm for nm in cand if (_norm(nm), jo, gaji) in named_at]
+        return near[0] if near else cand[0] if len(cand) == 1 and not hit else guess
+
+    for _cm in CITE_RE.finditer(answer_text):
+        prefix, jo, gaji, hang, ho = (_cm.group(i) or "" for i in range(1, 6))
+        if _ADD_CITE_RE.search(answer_text[max(0, _cm.start(2) - 60):_cm.start(2)]):
+            continue                                      # "부칙 <제19310호> 제2조" 는 본칙 제2조가 아님
         named = _named_law(prefix, laws)
         if named and any(_norm(l.get("name", "")) == _norm(named) for l in laws):
             ctx_law = named
         law_name = _guess_law(prefix, laws, ctx_law or base_law)
+        if not named and (hang or ho) and not re.search(r"(법|영|령|규칙|규정|지침|고시|조례)\s*$", prefix or ""):
+            law_name = _by_hangho(law_name, jo, gaji, hang, ho)
 
         label = f"제{jo}조" + (f"의{gaji}" if gaji else "")
         if hang:
@@ -1397,6 +2007,16 @@ def verify_citations(answer_text: str, laws: list[dict]) -> list[dict]:
             label += f"제{ho}호"
 
         key = (_norm(law_name), jo, gaji, hang or "", ho or "")
+        if cuts is not None and (hang or ho) and named:          # 법령명이 바로 붙은 인용만. "법 제23조" 처럼 어느 법인지 짐작한 것은 건드리지 않음
+            if key not in bad_of:
+                _h = index.get((law_name, jo, gaji))
+                bad_of[key] = _hangho_bad(_h[1], hang, ho) if _h and _h[1] else ""
+            if bad_of[key]:
+                _s = answer_text[_cm.start(2):]
+                _m = re.match(r"\d+\s*조(?:\s*의\s*\d+)?" + (r"(?:\s*제\s*\d+\s*항)?" if bad_of[key] == "호" else ""), _s)
+                _t = re.match(r"의\s*\d+|\s*[가나다라마바사아자차카타파하]\s*목", answer_text[_cm.end():])
+                cuts.append((_cm.start(2) + _m.end(), _cm.end() + (_t.end() if _t else 0), f"{law_name} {label}",
+                             f"제{hang}호" if bad_of[key] == "항→호" else ""))
         if key in seen:
             continue
         seen.add(key)
@@ -1874,7 +2494,7 @@ async def api_ask(req: AskRequest):
         sent = 0
         idle = 0
         while not task.done():
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(0.25)
             if sent < len(progress):
                 while sent < len(progress):
                     yield json.dumps({"progress": progress[sent]},
@@ -1883,7 +2503,7 @@ async def api_ask(req: AskRequest):
                 idle = 0
             else:
                 idle += 1
-                if idle >= 5:
+                if idle >= 20:
                     idle = 0
                     yield '{"ping":1}' + "\n"
         try:
@@ -1971,6 +2591,30 @@ def _stmd_rows(name: str, errs: list | None = None) -> list:
     if not had_err:
         _cache_put(ck, [])          # '없음' 도 기억(오류로 못 받은 것은 기억하지 않음 — 다음에 다시)
     return []
+
+
+def _law_base(name: str) -> str:
+    return name.replace(" 시행령", "").replace(" 시행규칙", "").strip()
+
+
+def _prefetch_trees(names: list) -> dict:
+    """후보 법령들의 체계도를 동시에 받아 둡니다(법제처 대기뿐이라 순서대로 받을 이유가 없음). 반환: {법령일련번호: 체계도}.
+    실패한 것은 빼 두고, 부르는 쪽이 예전처럼 차례대로 다시 시도하며 이유를 기록합니다."""
+    names = list(dict.fromkeys(n for n in names if n))
+    if len(names) < 2:
+        return {}
+
+    def one(n):
+        try:
+            rows = _stmd_rows(n)
+            row = _pick_stmd(rows, n) if rows else None
+            mst = law_client.pick(row, "법령일련번호") if row else ""
+            return (mst, law_client.get_hierarchy(mst)) if mst else None
+        except Exception:                                 # noqa: BLE001
+            return None
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(4, len(names))) as ex:
+        return dict(x for x in ex.map(one, names) if x)
 
 
 def _pick_stmd(rows: list, name: str):
@@ -2223,7 +2867,7 @@ def _history_block(question: str, use: list, prio: dict, keywords, steps: list, 
 
 
 _NEG_RE = re.compile(r"([가-힣A-Za-z0-9·ㆍ]{4,30}?)\s*(?:이|가|은|는)\s*아(?:니(?!까|나요)|닌(?!가|지)|님|닙니다)")
-_HANG_RE = re.compile(r"(?m)^\s*([①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮])")
+_HANG_RE = re.compile(r"(?m)^\s*([①-⑳㉑-㉟])")
 _HO_RE = re.compile(r"(?m)^\s*(\d{1,2})\.\s")
 
 
@@ -2356,6 +3000,104 @@ def _negated_targets(text: str) -> list:
     return out[:3]
 
 
+_AMEND_RE = re.compile(r"[ \t]*(?:<|〈|&lt;)\s*(?:개정|신설|전문개정|제목개정|본조신설|단서신설|타법개정)[^<>〈〉\n]{0,400}(?:>|〉|&gt;)")
+_AMEND_LINE_RE = re.compile(r"(?m)^[ \t]*\[(?:전문개정|본조신설|제목개정|본항신설|종전)[^\]\n]*\][ \t]*\n?")
+
+
+_DELE_LEGEND = ("(※ 조문 끝의 '위임'·'참조' 표시는 법제처 데이터다. 하위법령을 인용할 때는 '위임' 에 적힌 이름과 조문번호를 그대로 쓰고 다른 번호를 "
+                "짐작하지 않는다. '조문번호 미제공' 은 이름만 쓴다. '참조' 는 하위법령이 아니다)\n\n")
+
+
+_HANJA_PAREN_RE = re.compile(r"\([\u3400-\u9fff\uf900-\ufaff·ㆍ,\s]*[\u3400-\u9fff\uf900-\ufaff][\u3400-\u9fff\uf900-\ufaff·ㆍ,\s]*\)")
+
+
+def _strip_amend(body: str) -> str:
+    """조문 본문에서 '<개정 2007.8.3, …>' 같은 개정 이력 표시를 뺍니다(답에 안 쓰이면서 묶음 토큰의 약 8%). '삭제 <날짜>' 는 둡니다.
+    v1.77 — "일반도(一般圖)" 의 한자 병기도 뺍니다. 답에는 한자를 못 쓰게 막으므로(NO_CJK) 모델이 옮겨 적다 괄호 안에서 막히지 않게."""
+    return _HANJA_PAREN_RE.sub("", _AMEND_LINE_RE.sub("", _AMEND_RE.sub("", str(body or ""))))
+
+
+_ADD_ASK_RE = re.compile(
+    r"부칙|경과\s*조치|적용례|소급|유예\s*기간|시행일|언제부터\s*(시행|적용)|시행\s*(되|하)(나|는|는지|었|기)\S*|종전의?\s*(규정|기준|법)"
+    r"|(개정|바뀐|바뀌기|강화)\S{0,4}\s*(전|이전)에?\s*(설치|허가|신고|받|지|한|등록)|(기존|이미)\S{0,2}\s*(설치|허가|신고|등록|운영)\S*"
+    r"[^.?]{0,40}(적용|대상|유예|지켜|맞춰|다시)")
+_ADD_PIECE_RE = re.compile(r"(?m)^(?=\s*(?:제\s*\d+\s*조(?:의\s*\d+)?\s*\(|[①-⑮]\s*\())")
+_ADD_TITLE_RE = re.compile(r"^\s*((?:제\s*\d+\s*조(?:의\s*\d+)?|[①-⑮])\s*\(([^)\n]{1,80})\))")
+
+
+def _addenda_pieces(addenda: list) -> list:
+    """부칙을 조 단위로 나눠 쓸 만한 것(시행일·적용례·경과조치·특례·유효기간)만 남깁니다. '다른 법률의 개정'·'생략' 은 뺌."""
+    out = []
+    for ad in addenda or []:
+        for p in _ADD_PIECE_RE.split(ad.get("text", "")):
+            p = re.sub(r"(?m)^\s*제\d+조[^\n]{0,30}생략\s*$", "", p).strip()
+            if not p:
+                continue
+            m = _ADD_TITLE_RE.match(p)
+            title = m.group(2) if m else ("시행일" if re.search(r"시행한다", p[:200]) else "")
+            if not re.search(r"시행일|적용례|경과조치|특례|유효기간|유예|적용", title):
+                continue
+            out.append({"date": ad.get("date", ""), "no": ad.get("no", ""), "title": title,
+                        "label": re.sub(r"\s+", "", m.group(1).split("(")[0]) if m else "", "text": p[:900]})
+    return out
+
+
+def _pick_addenda(question: str, laws: list, kws: list, limit: int = 2200) -> list:
+    """질문에 맞는 부칙 조각을 고릅니다. laws: [(법령, 부칙 조각들)]. 반환: [(법령, 조각)] — 글자 합계 limit 이하."""
+    ask_eff = bool(re.search(r"시행|언제부터", question))
+    rows = []
+    for li, (f, pieces) in enumerate(laws):
+        newest = True
+        for i, p in enumerate(pieces):
+            hit = sum(1 for k in kws if k in p["text"]) + 2 * sum(1 for k in kws if k in p["title"])
+            eff = p["title"].startswith("시행일")
+            if eff:
+                score = (6 if newest else 1) if ask_eff else 0
+                newest = False
+                hit = min(hit, 2)
+            else:
+                score = 3 if hit else 0
+            if score + hit > 0:
+                rows.append((-(score + 2 * hit), li, i, f, p))
+    out, used, seen = [], 0, set()
+    for _, li, i, f, p in sorted(rows, key=lambda r: r[:3]):
+        eff = next((q for q in laws[li][1] if q["no"] == p["no"] and q["title"].startswith("시행일")), None)
+        for q in ([p] if p["title"].startswith("시행일") or not eff else [p, eff]):     # 적용례에는 그 부칙의 시행일이 같이 있어야 날짜를 앎
+            k = (f.get("name"), q["no"], q["label"], q["title"])
+            if k in seen or used + len(q["text"]) > limit:
+                continue
+            seen.add(k)
+            used += len(q["text"])
+            out.append((f, q))
+    return out
+
+
+_SELF_REF_RE = re.compile(r"제\s*(\d+)\s*조(?:\s*의\s*(\d+))?((?:\s*제\s*\d+\s*[항호])*)")
+_REF_USE_RE = re.compile(r"^[^.\n]{0,25}?(따른|따라|따르|불구하고|준용|위반|해당하는|각\s*호|본문|단서|규정|정하는|적용)")
+
+
+def _same_law_refs(use: list, flat_idx: dict, nk, limit: int, top: int = 6) -> list:
+    """뽑힌 조문(앞의 top 개)이 "제○조에 따라·불구하고·준용" 으로 가리키는 **같은 법령**의 조문 중 아직 없는 것.
+    "「다른 법」 제○조", "법 제○조", "영 제○조"(다른 단계)는 뺍니다. 반환: [(조문, 가리킨 조문의 순서)], 최대 limit 개."""
+    have = {(f["name"], nk(a.get("조문번호")), nk(a.get("조문가지번호"))) for f, a in use}
+    score: dict = {}
+    for i, (f, a) in enumerate(use[:top]):
+        if not a.get("조문번호"):
+            continue
+        body = re.sub(r"<[^>\n]{2,60}>", "", str(a.get("조문내용", "")))
+        for m in _SELF_REF_RE.finditer(body):
+            before = body[max(0, m.start() - 12):m.start()].rstrip()
+            if m.start() < 8 or re.search(r"(」|법|영|령|규칙|규정|조례|부칙)$", before) or not _REF_USE_RE.match(body[m.end():m.end() + 60]):
+                continue
+            k = (f["name"], nk(m.group(1)), nk(m.group(2)))
+            if k in have or k not in flat_idx or len(str(flat_idx[k][1].get("조문내용", ""))) > 2500:
+                continue
+            s = score.setdefault(k, [0, i])
+            s[0] += 1
+    order = sorted(score.items(), key=lambda x: (x[1][1], -x[1][0]))
+    return [(flat_idx[k], i) for k, (_, i) in order[:limit]]
+
+
 def _neg_items(neg: list, units: list, limit: int = 4) -> list:
     """질문자가 아니라고 밝힌 대상(neg)에만 적용되는 호를 조문에서 찾습니다. 반환: [(대상, "「법령」 제11조제1항제2호"), …].
     호의 첫 문장('다만' 앞)이 그 대상을 요건으로 삼는 것만 — '○○을 제외한', '○○ 외의' 는 아님."""
@@ -2418,6 +3160,125 @@ def _named_in_question(question: str, flat: list, limit: int = 4) -> list:
             continue
         seen.add(k)
         out.append((f, a))
+        if len(out) >= limit:
+            break
+    return out
+
+
+_BR_JO = r"제\s*\d+\s*조(?:의\s*\d+)?(?:\s*제\s*\d+\s*[항호](?:의\s*\d+)?)*"
+_BR_LIST = r"(?:" + _BR_JO + r"\s*(?:,|및|ㆍ|·|와|과|또는)\s*)*"
+_BR_DIRECT = re.compile(r"「([^」]{2,60})」\s*(?:\([^)]{0,60}\)\s*)?(시행령|시행규칙)?\s*" + _BR_LIST + r"$")
+_BR_SAME = re.compile(r"(?:같은|동)\s*(법\s*시행령|법\s*시행규칙|시행령|시행규칙|법|영|규칙|규정|고시)\s*" + _BR_LIST + r"$")
+_BR_SELF = re.compile(r"(?:^|[^가-힣])(?:이|본)\s*(?:법|영|규칙|규정|고시|지침|훈령|예규)\s*$")
+_BR_YOUNG = re.compile(r"(?:^|[^가-힣])(?:(영|법\s*시행령|시행령|규칙|시행규칙)\s*" + _BR_LIST + r"|(법)\s*)$")      # "법 제36조 및 별표 4" 의 별표는 자기 것
+_BR_ALIAS = re.compile(r"(?:^|[^가-힣])([가-힣]{2,}(?:령|규정|규칙|법))\s*" + _BR_LIST + r"$")
+_BR_CHAIN = re.compile(r"^\s*(?:제\s*\d+\s*호(?:[가-하]목)?)?\s*(?:\([^)]{0,40}\)\s*)?(?:,|및|ㆍ|·|와|과|또는|부터)\s*(?:제\s*)?$")
+
+
+def _bp_refs(name: str, body: str, kinds: str = r"(별표|별지)") -> list:
+    """
+    본문이 가리키는 별표 → [(그 별표가 실린 법령 이름 또는 None, 구분, 번호)]. None 은 어느 법령인지 알 수 없는 것(따라가지 않음).
+
+    v1.77 — 예전에는 앞 100자 안의 마지막 「법령명」을 주인으로 봤습니다. 그래서
+      · 시행규칙 제2조 "「물환경보전법」(이하 "법"이라 한다) 제2조제3호에 따른 기타수질오염원은 별표 1과 같다" → 법률의 별표 1(없음) 로 읽어
+        '별표 본문 미확보' 가 되고, 정작 시행규칙 별표 1 은 안 들어왔고
+      · 시행규칙의 "영 별표 1" 은 시행규칙 자기 별표 1 로 읽어 엉뚱한 표가 들어왔습니다.
+    지금은 별표 바로 앞의 말만 봅니다: 「X」 별표 / 같은 법 시행규칙 별표 / 영 별표 / 이 규칙 별표 / 그 밖에는 자기 별표.
+    """
+    base = re.sub(r"\s*시행(령|규칙)$", "", name or "")
+    fam = lambda b, w: b + (" 시행령" if re.search(r"(시행령|^영)$", w) else " 시행규칙" if re.search(r"(시행규칙|^규칙)$", w) else "")
+    out, prev_end, prev_owner = [], -1, None
+    t = str(body or "")
+    for m in re.finditer(kinds + r"(?:\s*(제?)\s*(\d+)(?:\s*의\s*(\d+)(?!\d*\s*(?:급|등급)))?\s*(호?)|(?=[에의와를로]|\s*비고))", t):
+        if m.group(1) == "별지" and not m.group(3):
+            continue
+        pre = re.sub(r"[\s┃│|]+", " ", t[max(0, m.start() - 160):m.start()])
+        # "별표와 같다"·"별표 제1호" = 번호 없는 하나뿐인 별표 → "0"
+        no = "0" if not m.group(3) or (m.group(1) == "별표" and m.group(2) and m.group(5)) else m.group(3) + (f"의{m.group(4)}" if m.group(4) else "")
+        owner = name
+        d, sm, y, al = _BR_DIRECT.search(pre), _BR_SAME.search(pre), _BR_YOUNG.search(pre), _BR_ALIAS.search(pre)
+        if prev_end >= 0 and _BR_CHAIN.match(t[prev_end:m.start()]):
+            owner = prev_owner                            # "영 별표 1 및 별표 2"
+        elif _BR_SELF.search(pre):
+            pass
+        elif d:
+            owner = d.group(1).strip() + (" " + d.group(2) if d.group(2) else "")
+        elif sm:
+            named = re.findall(r"「([^」]{2,60})」", pre[:sm.start()])
+            w = re.sub(r"\s+", "", sm.group(1))
+            if not named:
+                owner = None
+            elif w in ("영", "규칙", "규정", "고시", "법"):
+                owner = named[-1].strip()
+            else:
+                owner = re.sub(r"\s*시행(령|규칙)$", "", named[-1].strip()) + (" 시행령" if w.endswith("시행령") else " 시행규칙")
+        elif y:
+            w = re.sub(r"\s+", "", y.group(1) or y.group(2))
+            # "영"·"규칙" 만 쓰면 같은 법의 시행령·시행규칙. 이름이 "○○에 관한 규칙" 이면 어느 영인지 본문만으로는 모름
+            owner = fam(base, w) if (base != name or not re.search(r"(규칙|규정|령)$", name)) else None
+        elif al and not re.search(r"(방법|용법|기법|공법|요법)$", al.group(1)):
+            a2 = re.search(r"「([^」]{2,60})」\s*\(이하\s*[\"“']" + re.escape(al.group(1)), t)
+            owner = a2.group(1).strip() if a2 else None
+        out.append((owner, m.group(1), no))
+        prev_end, prev_owner = m.end(), owner
+    return out
+
+
+def _scope_articles(question: str, flat: list, limit: int = 2) -> list:
+    """
+    질문에 그대로 나온 시설·대상 이름이 제목이고 본문은 "별표 N 과 같다" 뿐인 하위법령 조문(예: 시행규칙 제6조 폐수배출시설 → 별표 4).
+    무엇이 그 시설인지(업종·규모)를 정하는 별표라, 빠지면 대상이 아닌 업종에 엉뚱한 신고를 붙입니다(세차장 문항).
+    """
+    qn = re.sub(r"[\s·ㆍ]+", "", str(question or ""))
+    out = []
+    neg = [re.sub(r"\s+", "", n) for n in _negated_targets(question)]
+    for f, a in flat:
+        if not str(f.get("name", "")).endswith(("시행령", "시행규칙")) or not str(a.get("조문번호", "")).isdigit():
+            continue
+        t, body = _title_core(a.get("조문제목", "")), str(a.get("조문내용") or "")
+        if len(t) < (7 if t.endswith("물질") else 5) or not re.search(r"(시설|기계|장비|물질|사업장|대상|오염원)$", t) \
+                or t not in qn or len(body) > 400 or any(n in t or t in n for n in neg):      # "대기오염물질" 처럼 어디나 나오는 말은 빼고 "특정대기유해물질" 은 넣음
+            continue
+        if re.search(r"별표\s*\d+(?:의\s*\d+)?\s*(?:와|과)\s*같다|별표\s*\d+(?:의\s*\d+)?에\s*(?:따른|규정된)", body):
+            out.append((f, a))
+    return out[:limit]
+
+
+def _sentence_laws(question: str, limit: int = 3) -> dict:
+    """
+    질문을 문장마다 지능형 검색해 뚜렷한(비중 35% 이상) 1위 법을 후보로 돌려줍니다: {법 이름: [((법령명, 조, 가지), "제16조(신고기간)"), …]}.
+    일상어가 섞인 질문은 통째로 찾으면 엉뚱한 법이 앞에 옵니다("이사 30일째 전입신고 … 과태료" → 벌금 등 임시조치법. 첫 문장만으로는 주민등록법 제16조가 1위).
+    처음 보는 48문항에서 상위 3개 법에 정답 법이 든 비율 44 → 47 (12-26). 질문 전체의 1위가 뚜렷하지 않을 때만 부릅니다.
+    """
+    sents = [x.strip() for x in re.split(r"(?<=[.?!])\s+|\n", str(question or "")) if len(x.strip()) >= 10][:4]
+    if len(sents) < 2:
+        return {}
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(q):
+        try:
+            return law_client.ai_search(q, display=10)
+        except Exception:                                 # noqa: BLE001
+            return []
+    with ThreadPoolExecutor(max_workers=2) as ex:         # 한꺼번에 많이 부르면 법제처가 빈 결과를 줄 때가 있음
+        found = list(ex.map(one, sents))
+    out = {}
+    for rows in found:
+        sc, hits = {}, {}
+        for i, r in enumerate(rows):
+            nm = (r.get("법령명") or "").strip()
+            b = re.sub(r"\s*(시행령|시행규칙)$", "", nm).strip()
+            if not b:
+                continue
+            sc[b] = sc.get(b, 0.0) + 1.0 / (1 + i)
+            if r.get("조문번호"):
+                hits.setdefault(b, []).append(((nm, r.get("조문번호", ""), r.get("조문가지번호", "")),
+                                              f"제{str(r.get('조문번호', '')).lstrip('0')}조" + (f"({r.get('조문제목')})" if r.get("조문제목") else "")))
+        if not sc:
+            continue
+        b = max(sc, key=sc.get)
+        if sc[b] / sum(sc.values()) >= 0.35 and not re.search(r"(직제|고시|훈령|예규|지침)$", b) and b not in out:
+            out[b] = hits.get(b, [])
         if len(out) >= limit:
             break
     return out
@@ -2569,15 +3430,33 @@ def _public_result(result):
     ★ v1.60 — 응답으로 내보내기 전에 조문에서 '별표전문'(긴 별표의 전문, 최대 8만 자)을 뺍니다.
       화면·저장 기록·평가 보고서에는 예전처럼 앞 6,000자(조문내용)만 갑니다. 검색 캐시의 원본은 건드리지 않습니다.
     """
+    if isinstance(result, dict) and any("draft" in s for s in result.get("steps") or [] if isinstance(s, dict)):
+        result = {**result, "steps": [{k: v for k, v in s.items() if k != "draft"} for s in result["steps"]]}
     if not isinstance(result, dict) or not result.get("laws"):
         return result
     laws = []
     for f in result["laws"]:
+        if isinstance(f, dict) and "_addenda" in f:
+            f = {k: v for k, v in f.items() if k != "_addenda"}
         arts = f.get("articles") if isinstance(f, dict) else None
         if isinstance(arts, list) and any("별표전문" in a for a in arts):
             f = {**f, "articles": [({k: v for k, v in a.items() if k != "별표전문"} if "별표전문" in a else a) for a in arts]}
         laws.append(f)
     return {**result, "laws": laws}
+
+
+_SCOPE_LEGAL_RE = re.compile(
+    r"신고|허가|과태료|과징금|벌금|벌칙|행정처분|법령|시행령|시행규칙|(?<![방용비문기공화])법(?=상|에\s*따|\s*제\s*\d)|조례|위반|면허|처벌|징계|배상"
+    r"|조문|휴직|연가|연차|규제기준|배출허용|의무|부과|사업장|배출시설|대상시설")
+_SCOPE_OFF_RE = re.compile(
+    r"추천|맛집|메뉴|날씨|학원|합격|공부|인강|강의|에듀|점심|저녁|식사|농담|심심|여행|노래(?!연습장)|영화|드라마|연예|스포츠|번역|작성해|써\s*줘|짜\s*줘"
+    r"|만들어\s*줘|토익|주식|코인|로또|안녕|고마워|반가|파이썬|코드|요리|레시피"
+    r"|(알려|말해|설명해)\s*주(고|면서)|그리고|더해서|덧붙여|겸사|또한?\s")
+
+
+def _scope_obvious(q: str) -> bool:
+    """법령 질문 하나인 것이 분명해서 '법령 질문인지' LLM 에 묻지 않아도 되는지. 조금이라도 애매하거나 부탁이 둘 이상이면 거짓(LLM 이 봄)."""
+    return bool(_SCOPE_LEGAL_RE.search(q or "")) and not _SCOPE_OFF_RE.search(q or "")
 
 
 def _ask_logged(req: AskRequest, progress: list):
@@ -2670,7 +3549,7 @@ def _ask_sync(req: AskRequest, progress: list):
                                signals=["조문 직접 조회 실패"])
 
     if (SCOPE_CHECK and req.round == 0 and not req.answered and not req.laws
-            and not (req.prev_question or "").strip()):
+            and not (req.prev_question or "").strip() and not _scope_obvious(req.question)):
         _sc = ai_client.scope_split(req.question)
         ok, why = _sc["legal"], _sc["reason"]
         if ok and SCOPE_TRIM and _sc["law_part"]:
@@ -2900,6 +3779,16 @@ def _ask_sync(req: AskRequest, progress: list):
                       if ai_score.get(b, 0) >= 0.15 and not re.search(r"(직제|고시|훈령|예규|지침)$", b)]:
                 if n and not any(_law_key(n) == _law_key(x) for x in pool):
                     pool.append(n)
+            _sent = _sentence_laws(req.question) if SENT_SEARCH else {}
+            if _sent:
+                _new_l = [b for b in _sent if not any(_law_key(b) == _law_key(x) for x in pool)][:2]
+                pool += _new_l
+                _tk = {_law_key(k) for k in ai_titles}
+                for _b, _hs in _sent.items():               # 이미 후보인 법도 찾은 조문을 알려 줌("이름 추측" 으로만 보이지 않게)
+                    if _law_key(_b) not in _tk:
+                        ai_titles[_b] = [t for _, t in _hs][:3]
+                steps.append({"name": "문장별 지능형 검색", "detail": "질문 전체로는 어느 법인지 뚜렷하지 않아 문장마다 찾음 — "
+                              + ", ".join(b + ("(후보에 더함)" if b in _new_l else "") for b in _sent)})
             if pool:
                 _ait_k = {}
                 for _k0, _v0 in ai_titles.items():
@@ -2916,6 +3805,10 @@ def _ask_sync(req: AskRequest, progress: list):
                     else:
                         steps.append({"name": "주 법령 선택", "detail": f"LLM 이 제시한 '{other}' 은(는) 법제처에 없어 버림"})
                 law_pick = picks[:3]
+                for _b, _hs in _sent.items():               # 고른 법이면 그 문장이 찾은 조문을 맨 앞에(뒤에 두면 틀린 1위 법 조문에 밀려 보호를 못 받음)
+                    if any(_law_key(_b) == _law_key(x) for x in law_pick):
+                        _fh = [h for h, _ in _hs[:3]]
+                        ai_hits = _fh + [h for h in ai_hits if h not in _fh]
                 if law_pick:
                     steps.append({"name": "주 법령 선택(LLM)",
                                   "detail": f"{subj} → {', '.join(law_pick)} (후보: {', '.join(pool)})"})
@@ -3074,6 +3967,7 @@ def _ask_sync(req: AskRequest, progress: list):
                                     + ("" if user_resolved else " — 자동 검색으로 진행")})
 
         cand = list(names[:2])
+        _sure_n = 0
         if cand:
             hit = False
             for nm in cand:
@@ -3200,6 +4094,18 @@ def _ask_sync(req: AskRequest, progress: list):
             others = [c for c in others if c not in named_o]
             cand = [top] + corr + named_o[:1] + ai2[:1] + [c for c in named_o[1:] + others
                                                             if not any(_law_key(c) == _law_key(x) for x in ai2[:1])]
+            _share_top = ai_score.get(top, 0.0) / (sum(ai_score.values()) or 1.0)
+            if _law_key(top) in _nk and _share_top >= LAW_SURE_SHARE:
+                # 검색 1위와 질문에서 뽑은 법 이름이 같고 비중도 크면, 검색만으로 올라온 2·3위 법은 답에 쓰이지 않았음(평가 12문항 0회 인용) — 선별 목록만 길어짐.
+                #   질문에서 뽑은 법(폐수 + 소음처럼 둘 이상일 수 있음)은 모두 남깁니다.
+                #   순서만 바꾸고 볼 개수(_sure_n)를 줄여, 앞 법의 체계도를 못 받으면 뒤 후보가 대신합니다.
+                _qk = _law_key(req.question)
+                _keep_l = [c for c in cand if _law_key(c) == _law_key(top) or _law_key(c) in _qk or _law_key(c) in _nk]
+                _cut_l = [c for c in cand if c not in _keep_l]
+                if _cut_l:
+                    cand, _sure_n = _keep_l + _cut_l, len(_keep_l)
+                    steps.append({"name": "주 법령 확실",
+                                  "detail": f"'{top}' 비중 {_share_top:.0%}, AI 추측과 같음 — 빼는 후보: {', '.join(_cut_l[:3])}"})
 
         extra_pick = [] if user_resolved else [
             x for x in law_pick if not any(_law_key(x) == _law_key(c) for c in cand)][:1]
@@ -3215,7 +4121,7 @@ def _ask_sync(req: AskRequest, progress: list):
                                           if not any(_law_key(c) == _law_key(u) for u in user_resolved)]
             cand_limit = max(LAW_CANDIDATES, len(user_resolved) + 1)
         else:
-            cand_limit = max(LAW_CANDIDATES, len(asp_plan)) + len(extra_pick)
+            cand_limit = _sure_n or max(LAW_CANDIDATES, len(asp_plan)) + len(extra_pick)
         if user_resolved and ai_hits:
             # ★ v1.65 (A1) — 사용자가 고른(또는 앞 답에서 이어 받은) 법령이 있으면, 지능형 검색 조문 중 그 법령군 것만
             #   '맨 앞·보호' 대상으로 둡니다. 11-17 [R18] 이어 묻기: "그럼 그 검사를 안 받으면?" 만으로 검색해
@@ -3243,10 +4149,11 @@ def _ask_sync(req: AskRequest, progress: list):
                 steps.append({"name": "지능형 검색 조문 정렬",
                               "detail": f"주 법령 조문을 앞으로 — 다른 법 조문 {len(_moved)}개는 우선 보호에서 뺌"})
         stmd_ok, stmd_fail = 0, []
+        _trees = _prefetch_trees([_law_base(nm) for nm in cand[:cand_limit]])
         for nm in cand:
             if stmd_ok >= cand_limit:
                 break
-            base = nm.replace(" 시행령", "").replace(" 시행규칙", "").strip()
+            base = _law_base(nm)
             rows = _stmd_rows(base)
             row = _pick_stmd(rows, base) if rows else None
             if row is None:
@@ -3257,7 +4164,7 @@ def _ask_sync(req: AskRequest, progress: list):
                 stmd_fail.append(f"{base}(법령일련번호 없음)")
                 continue
             try:
-                tree = law_client.get_hierarchy(mst)
+                tree = _trees.get(mst) or law_client.get_hierarchy(mst)
             except law_client.LawApiError as e:
                 stmd_fail.append(f"{base}(체계도 조회 실패: {str(e)[:60]})")
                 continue
@@ -3365,6 +4272,8 @@ def _ask_sync(req: AskRequest, progress: list):
             continue
         f["meta"] = detail["meta"]
         f["articles"] = detail["articles"]
+        if _ADD_ASK_RE.search(req.question):
+            f["_addenda"] = _addenda_pieces(detail.get("addenda"))[:60]
 
         if _dele is not None:
             f["delegated"] = _dele
@@ -3424,15 +4333,21 @@ _DELETED_ART_RE = re.compile(r"^\s*제\s*\d+\s*조(?:\s*의\s*\d+)?\s*(?:\([^)]*
 
 def _is_deleted_article(a: dict) -> bool:
     """★ v1.66 — '제5조 삭제 <2010. 5. 31.>' 처럼 본문이 삭제 표시뿐인 조문."""
+    if re.match(r"\[(별표|별지|서식)[^\]]*\]\s*삭제\s*(<|&lt;|〈|$)", str(a.get("조문제목") or "")):
+        return True
     return bool(_DELETED_ART_RE.match(re.sub(r"\s+", " ", str(a.get("조문내용") or "")).strip()))
 
 
-def _is_form_article(a: dict) -> bool:
+_FORM_ASK_RE = re.compile(r"서식|양식|별지")
+
+
+def _is_form_article(a: dict, f: dict | None = None) -> bool:
     """
-    법령 별지(제출 양식). 기준·주기를 정하지 않아 조문 선별 목록에서 뺍니다(v1.66). 본문에서 '별지 제N호' 로 인용되면
-    '별표 자동 포함' 이 따로 넣습니다. 행정규칙의 [서식 N] 은 그 경로가 없어 목록에 남깁니다.
+    법령의 제출 양식. 기준·주기를 정하지 않고 답에 인용된 적도 없어 조문 선별 목록에서 뺍니다.
+    법제처 본문은 양식을 [서식 N] 으로 줍니다(시행규칙 하나에 50~200개). 행정규칙의 서식·별지는 점검표 같은 것도 있어 남깁니다.
     """
-    return a.get("구분") == "별지" or str(a.get("조문제목", "")).startswith("[별지")
+    return (a.get("구분") in ("별지", "서식") or str(a.get("조문제목", "")).startswith(("[별지", "[서식"))) \
+        and (f or {}).get("target", "eflaw") in ("law", "eflaw")
 
 
 def _ai_hit_articles(ai_hits, use: list) -> list:
@@ -3513,15 +4428,15 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                                     if _ul else "")
             lim = min(ai_client.server_ctx(), SELECT_CTX_CAP) - ai_client.MAXTOK_SELECT - 64
             # ★ v1.66 (B2) — 선별 목록 줄이기. 번호는 flat 순서 그대로(빠진 번호가 있어도 됨).
-            #   ① 별지는 빼고(양식은 기준을 정하지 않음 — 본문에서 인용되면 '별표 자동 포함' 이 따로 넣음)
+            #   ① 제출 양식은 빼고(양식은 기준을 정하지 않음. 질문이 서식·양식을 물으면 남김)
             #   ② 한도를 넘으면 법령명을 묶음 머리 [ ] 에 한 번만 적는 표기로(예전과 같음)
             #   ③ 그래도 넘치면 주 법령군 밖의 법령을 뒤에서부터 통째로 빼고, 마지막에만 줄 단위로 자름(전에는 '앞 N줄만'
             #      이라 뒤쪽 시행규칙 조문이 반쯤 잘려 나갔음).
             #   v1.66 첫 배포에서 묶음 표기를 늘 쓰게 했더니 11-20 평가 '누출검사 다음 기한' 에서 선별이 21개 → 5개로
             #   줄고 답이 틀려 되돌림 — 한도 안이면 줄마다 [법령명] 을 붙인 예전 표기가 더 잘 고름.
-            groups, n_form = [], 0
+            groups, n_form, _form_ask = [], 0, bool(_FORM_ASK_RE.search(req.question))
             for i, (f, a_) in enumerate(flat):
-                if _is_form_article(a_):
+                if not _form_ask and _is_form_article(a_, f):
                     n_form += 1
                     continue
                 if not groups or groups[-1][0] != f["name"]:
@@ -3541,7 +4456,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                 n_sel = ai_client.count_tokens(ai_client.select_prompt(q_sel, cat_sel))
             steps.append({"name": "선별 목록",
                           "detail": f"{sum(len(ls) for _, ls in groups)}개 조문 · 법령 {len(groups)}개"
-                                    + (f" · 별지 {n_form}개 제외" if n_form else "")
+                                    + (f" · 양식 {n_form}개 제외" if n_form else "")
                                     + (f" · {n_full:,}토큰 > 한도 {lim:,} — 법령명 묶음 표기로 {n_sel:,}토큰"
                                        if n_full > lim else f" · {n_sel:,}토큰")})
             if n_sel > lim and len(groups) > 1:
@@ -3574,11 +4489,23 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             _seen_n: set = set()
             picked = [x for x in picked if not (id(x[1]) in _seen_n or _seen_n.add(id(x[1])))]
             if not picked:
-                steps.append({"name": "조문 선별", "detail": "선별 결과 없음(응답 형식 오류) — 전체 조문을 씁니다"})
+                steps.append({"name": "조문 선별", "detail": "선별 결과 없음(응답 형식 오류)"})
                 picked = None
         except ai_client.AiError as e:
-            applog.warn(f"조문 선별 실패 — 전체 조문을 씁니다: {e}")
+            applog.warn(f"조문 선별 실패: {e}")
             picked = None
+        if picked is None and ai_hits:
+            # 전체 조문을 예산에서 자르면 법령 앞쪽 조문만 남음(v1.77) → 지능형 검색이 찾은 조문으로 대신
+            _hk = {(re.sub(r"\s+", "", l), str(j or "").strip().lstrip("0"), str(g or "").strip().lstrip("0")): n for n, (l, j, g) in reversed(list(enumerate(ai_hits)))}
+            _hf = [(_hk[k], n, x) for n, x in enumerate(flat) for k in [(re.sub(r"\s+", "", x[0]["name"]), str(x[1].get("조문번호") or "").strip().lstrip("0"),
+                                                                       str(x[1].get("조문가지번호") or "").strip().lstrip("0"))] if k[1] and k in _hk]
+            picked = [x for _, _, x in sorted(_hf, key=lambda z: z[:2])[:12]] or None
+            if picked:                                    # 겹치는 것이 적으면 제목에 질문 낱말이 든 조문으로 채움
+                _w8, _pid = _bp_keywords(req.question), {id(x[1]) for x in picked}
+                _tm = [(-sum(1 for w in _w8 if w in str(a.get("조문제목") or "")), n) for n, (f, a) in enumerate(flat)
+                       if id(a) not in _pid and not _is_form_article(a, f)]
+                picked += [flat[n] for sc8, n in sorted(_tm) if sc8 < 0][:max(0, 14 - len(picked))]
+                steps.append({"name": "조문 선별 대신 검색 조문 사용", "detail": ", ".join(_ctx_key(f, a) for f, a in picked)})
         if picked:
             steps.append({"name": "조문 선별",
                           "detail": f"{len(flat)}개 중 {len(picked)}개 선택"})
@@ -3608,7 +4535,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             if moved:
                 steps.append({"name": "지능형 검색 조문 우선",
                               "detail": ", ".join(_ctx_key(f, a) for f, a in moved)})
-        if picked:
+        if picked and not any(x["name"] == "조문 선별 대신 검색 조문 사용" for x in steps):
             _cache_put(sel_key, [_akey(f, a) for f, a in picked])
 
     use = list(picked or flat)
@@ -3641,8 +4568,18 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                           "detail": ", ".join(_ctx_key(f, a) for f, a in _cited)
                                     + (f" (추가 {len(add_c)}개)" if add_c else "")})
 
-    parent_rank: dict = {}
+    parent_rank: dict = {}                  # 자동으로 넣은 조문(상위·위임·참조)의 순위
+    _scope_ids: set = set()
     if picked:
+        _sa = _scope_articles(req.question, flat)
+        have_s = {_akey(f, a) for f, a in use}
+        _new_s = [u for u in _sa if _akey(*u) not in have_s]
+        if _sa:
+            use = use + _new_s
+            _scope_ids = {id(a) for _, a in _sa}
+            steps.append({"name": "시설 범위 조문 보호", "detail": ", ".join(_ctx_key(f, a) for f, a in _sa)
+                          + (f" (추가 {len(_new_s)}개)" if _new_s else "")})
+
         def _nk(x):
             return str(x or "").strip().lstrip("0")
         flat_idx = {}
@@ -3676,51 +4613,67 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
 
         children = []
         for i_use, (f, a) in enumerate(list(use[:8])):
-            if f.get("level") != "법률" or len(children) >= 4:
+            if f.get("level") != "법률" or len(children) >= CHILD_MAX:
                 continue
             dl = (f.get("delegated") or {}).get(
                 law_client.dele_key(a.get("조문번호", ""), a.get("조문가지번호", ""))) or []
+            rows_c = []
             for d in dl:
                 if d.get("_kind_raw") == "인용법령" or not d.get("_jo"):
                     continue
                 k = (str(d.get("_title") or "").strip(), _nk(d.get("_jo")), _nk(d.get("_jo_gaji")))
-                if k in have_k or k not in flat_idx:
+                if k in have_k or k not in flat_idx or any(k == c[0] for c in rows_c):
+                    continue
+                rows_c.append((k, str(flat_idx[k][1].get("조문제목", "")), str(flat_idx[k][1].get("조문내용", ""))))
+            # 후보 절반 이상에 나오는 낱말은 가르는 힘이 없어 뺌 — 제목과 본문을 따로 셈("음식물류" 는 본문 대부분에 있어도 제목에는 드묾)
+            _rare = lambda i: [w for w in bp_kw if len(rows_c) < 3 or sum(1 for r in rows_c if w in r[i]) * 2 < len(rows_c)]
+            _wt, _wb = _rare(1), _rare(2)
+            cand_c = [(-2 * sum(1 for w in _wt if w in _t) - sum(1 for w in _wb if w in _b), n, k) for n, (k, _t, _b) in enumerate(rows_c)]
+            # 정의 조문(제2조)은 거의 모든 하위 조문에 위임해서, 앞에서부터 담으면 자리를 다 차지했음(음식물류 폐기물: 영 제8조의4 가 빠짐)
+            #   → 질문 낱말이 많이 든 것부터 조문마다 CHILD_PER 개까지, 정의 조문은 질문 낱말이 있는 것만.
+            _is_def = _title_core(a.get("조문제목", "")) in ("정의", "용어의정의", "용어정의")
+            for sc, _, k in sorted(cand_c)[:CHILD_PER]:
+                if (_is_def and sc == 0) or len(children) >= CHILD_MAX:
                     continue
                 have_k.add(k)
                 children.append(flat_idx[k])
                 parent_rank[id(flat_idx[k][1])] = i_use + 0.4
-                if len(children) >= 4:
-                    break
         if children:
             use = use + children
             steps.append({"name": "위임 조문 자동 포함",
                           "detail": ", ".join(_ctx_key(f, a) for f, a in children)})
 
+    _n_ref = SAME_LAW_REFS or (2 if flags.has("same_law_refs") else 0)
+    if _n_ref > 0 and picked:
+        _refs = _same_law_refs(use, flat_idx, _nk, _n_ref)
+        for u, i_use in _refs:
+            use = use + [u]
+            parent_rank[id(u[1])] = i_use + 0.45
+        if _refs:
+            steps.append({"name": "같은 법 참조 조문 자동 포함", "detail": ", ".join(_ctx_key(*u) for u, _ in _refs)})
+
     def _bp_no(a):
         """별표 항목에서 번호를 뽑습니다. 조문제목이 '[별표 4] …' 형태입니다."""
         mt = re.match(r"\[(별표|별지|서식)\s*(\d+)(?:의(\d+))?", a.get("조문제목", ""))
-        return (mt.group(1), mt.group(2) + (f"의{mt.group(3)}" if mt.group(3) else "")) if mt else None
+        if not mt and re.match(r"\[별표\s*\??\]", str(a.get("조문제목", ""))):
+            return ("별표", "0")                            # 하나뿐이라 번호가 없는 별표("[별표] 과태료의 부과기준"). 본문은 "별표와 같다" 로 가리킴
+        return ("별지" if mt.group(1) == "서식" else mt.group(1),
+                mt.group(2) + (f"의{mt.group(3)}" if mt.group(3) else "")) if mt else None
+    _solo_bp = {f["name"] for f, a in flat if _bp_no(a) == ("별표", "0")}
 
     _known = {f["name"] for f in found}
+    _kn = {re.sub(r"\s+", "", n): n for n in _known}      # 원문의 법령 이름이 줄바꿈으로 갈라진 것("물환 경보전법")까지 맞춤
     wanted = set()
+    _bp_kinds = r"(별표|별지)" if _FORM_ASK_RE.search(req.question) else r"(별표)"      # 양식을 묻는 질문이 아니면 '별지 제N호서식' 은 따라가지 않음
     prio = {id(a): float(i) for i, (f, a) in enumerate(use)}
     prio.update(parent_rank)
     cite_rank: dict = {}
     _cite_src: dict = {}
     for i_use, (f, a) in enumerate(use):
-        body = a.get("조문내용", "")
-        for mt in re.finditer(r"(별표|별지)\s*제?\s*(\d+)(?:\s*의\s*(\d+))?\s*호?", body):
-            kind = mt.group(1)
-            no = mt.group(2) + (f"의{mt.group(3)}" if mt.group(3) else "")
-            owner = f["name"]
-            near = body[max(0, mt.start() - 100):mt.start()]
-            names = re.findall(r"「([^」]{2,60})」", near)
-            if names:
-                cand = names[-1].strip()
-                if cand in _known:
-                    owner = cand
-                elif cand != f["name"]:
-                    continue
+        for owner, kind, no in _bp_refs(f["name"], a.get("조문내용", ""), _bp_kinds):
+            owner = _kn.get(re.sub(r"\s+", "", owner or ""))
+            if not owner or (no == "0" and owner not in _solo_bp):
+                continue
             wanted.add((owner, kind, no))
             cite_rank.setdefault((owner, kind, no), i_use)
             _cite_src.setdefault((owner, kind, no), []).append(id(a))
@@ -3733,7 +4686,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                 _byl_hits = law_client.ai_search_byl(req.question)
                 _cache_put(_bk, _byl_hits)
             _byl_add = []
-            for k3 in [h for h in _byl_hits if h[0] in _known][:_n_byl]:
+            for k3 in [h for h in _byl_hits if h[0] in _known and (h[2] != "0" or h[0] in _solo_bp)][:_n_byl]:
                 if k3 not in wanted:
                     wanted.add(k3)
                     cite_rank.setdefault(k3, 0.7)
@@ -3758,18 +4711,18 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             if id(a) not in named_ids:
                 continue
             prio[id(a)] = min(prio.get(id(a), 0.0), 0.2)
-            for mt in re.finditer(r"(별표|별지)\s*제?\s*(\d+)(?:\s*의\s*(\d+))?", a.get("조문내용", "")):
-                k3 = (f["name"], mt.group(1), mt.group(2) + (f"의{mt.group(3)}" if mt.group(3) else ""))
+            for k3 in _bp_refs(f["name"], a.get("조문내용", "")):
                 named_bp.add(k3)
                 if k3 in cite_rank:
                     cite_rank[k3] = min(cite_rank[k3], 0.6)
     for f, a in use:
-        if id(a) in _cited_ids:
+        if id(a) in _cited_ids or id(a) in _scope_ids:
             prio[id(a)] = min(prio.get(id(a), 0.0), 0.2)
     for f, a in _ai_hit_articles(ai_hits, use):
         prio[id(a)] = min(prio.get(id(a), 0.0), 0.3)
     for k3, ids in _cite_src.items():
-        pr = min(prio.get(i, 999.0) for i in ids)
+        # 별표는 인용한 조문 바로 앞(-0.5)에 놓이는데, 자동으로 넣은 조문의 별표까지 그러면 선별된 조문을 밀어냄 → 그 조문 뒤로
+        pr = min(prio.get(i, 999.0) + (0.55 if i in parent_rank and prio.get(i, 0) > 0.3 else 0) for i in ids)
         cite_rank[k3] = min(pr, 0.6) if k3 in named_bp else pr
     for f, a in use:
         k = _bp_no(a)
@@ -3859,11 +4812,16 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
 
     delegated_hits = 0
     units = []
+    _keep_amend = bool(_CHANGE_RE.search(req.question) or _ADD_ASK_RE.search(req.question))      # 개정·시행일을 묻는 질문이면 개정일 표시를 남김
     for f, a in use:
         body = a.get("조문내용", "")
+        if not _keep_amend:
+            body = _strip_amend(body)
         if a.get("구분") in ("별표", "별지", "서식") or \
                 str(a.get("조문제목", "")).startswith(("[별표", "[별지", "[서식")):
             body = a.get("별표전문") or body
+            if not _keep_amend:
+                body = _strip_amend(body)
             lim = BP_CTX_CHARS
             if (f["name"], *(_bp_no(a) or ("", ""))) in named_bp:
                 lim = min(BP_CTX_CHARS, 1600)
@@ -3896,23 +4854,31 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
 
             note = ""
             if dele_hints:
-                note += ("\n(※ 법제처 위임법령 데이터: 이 조문은 "
-                         + ", ".join(dele_hints) +
-                         "에 위임됩니다. 하위법령을 인용할 때는 위 이름과 "
-                         "조문번호를 그대로 쓰고, 다른 번호를 짐작해서 쓰지 "
-                         "마십시오. '조문번호 미제공' 이라고 적힌 것은 "
-                         "조문번호를 빼고 이름만 쓰십시오.")
+                note = "\n(※ 위임: " + ", ".join(dele_hints)
             if ref_hints:
-                note += (("\n(※ " if not note else " 또한 ")
-                         + "법제처 데이터상 이 조문이 참조하는 조문: "
-                         + ", ".join(ref_hints)
-                         + " — 이것은 위임이 아니라 상호참조이므로 "
-                           "'하위법령' 이라고 쓰지 마십시오.")
+                note += (" / 참조: " if note else "\n(※ 참조: ") + ", ".join(ref_hints)
             if note:
                 body += note + ")"
                 delegated_hits += 1
 
-        units.append((f, a, f"[{f['name']}] {label_of(a)}\n{body}"))
+        _lb = label_of(a)
+        _hd = re.sub(r"\s+", "", _lb)
+        _same = bool(_hd) and re.sub(r"\s+", "", body[:len(_lb) + 20]).startswith(_hd)      # 본문이 "제12조(제목)" 으로 시작하면 제목을 또 적지 않음
+        units.append((f, a, f"[{f['name']}] " + (body.lstrip() if _same else f"{_lb}\n{body}")))
+
+    _adds = []
+    if _ADD_ASK_RE.search(req.question):
+        _al = list({f["name"]: f for f, _ in use if f.get("_addenda")}.values())[:5]
+        _adds = _pick_addenda(req.question, [(f, f["_addenda"]) for f in _al], bp_kw)
+        for f, p in _adds:
+            d = p["date"]
+            head = f"부칙 <제{p['no']}호, {d[:4]}. {int(d[4:6])}. {int(d[6:8])}.>" if len(d) == 8 and d.isdigit() else "부칙"
+            art = {"조문번호": "", "조문가지번호": "", "조문제목": f"{head} {p['label']}".strip(), "조문여부": "조문",
+                   "시행일자": "", "구분": "부칙", "조문내용": p["text"]}
+            prio[id(art)] = 1.5
+            units.append((f, art, f"[{f['name']}] {art['조문제목']}\n{p['text']}"))
+        steps.append({"name": "부칙 포함", "detail": ", ".join(f"{f['name']} 부칙 제{p['no']}호 {p['label']}({p['title'][:20]})" for f, p in _adds)
+                      or "질문에 맞는 시행일·적용례·경과조치 부칙 없음"})
     if delegated_hits:
         steps.append({"name": "위임법령 힌트 추가",
                       "detail": f"법률 조문 {delegated_hits}개에 위임 조문번호 힌트 붙임"})
@@ -3927,7 +4893,8 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         by_law = {}
         for f, a, txt in sel:
             by_law.setdefault(id(f), (f, []))[1].append(txt)
-        return "\n\n".join(
+        lead = _DELE_LEGEND if any("\n(※ 위임:" in t or "\n(※ 참조:" in t for _, _, t in sel) else ""
+        return lead + "\n\n".join(
             f"=== 여기부터는 「{f['name']}」 조문입니다 "
             f"(시행 {f.get('enforced', '?')}) ===\n" + "\n\n".join(txts)
             for f, txts in by_law.values()), len(by_law)
@@ -3939,18 +4906,33 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         context, n_laws = _assemble(keep)
         n_tok = ai_client.count_tokens(context)
         dropped = []
-        if n_tok > budget:
-            shrunk = 0
-            for j, u in enumerate(keep):
-                if _is_bp(u) and len(u[2]) > BP_SHRINK_CHARS:
-                    keep[j] = (u[0], u[1], _fit_keep_notes(u[2], BP_SHRINK_CHARS, bp_kw or None))
-                    shrunk += 1
-            if shrunk:
-                before_tok = n_tok
+        def _shrink(cands):
+            """별표를 덜 중요한 것부터 하나씩 줄여 예산에 맞으면 멈춥니다. 줄인 개수를 돌려줍니다."""
+            nonlocal context, n_laws, n_tok
+            n, est = 0, n_tok
+            for j in cands:
+                if est <= budget:
+                    break
+                u = keep[j]
+                short = _fit_keep_notes(u[2], BP_SHRINK_CHARS, bp_kw or None)
+                est -= ai_client.count_tokens(u[2]) - ai_client.count_tokens(short)
+                keep[j] = (u[0], u[1], short)
+                n += 1
+            if n:
                 context, n_laws = _assemble(keep)
                 n_tok = ai_client.count_tokens(context)
+            return n
+
+        _long_bp: list = []
+        if n_tok > budget:
+            # 별표를 한꺼번에 줄이면 답의 근거인 별표까지 잘려서, 덜 중요한 것부터 줄이고 가장 중요한 BP_KEEP_FULL 개는 남깁니다.
+            _long_bp = sorted((j for j, u in enumerate(keep) if _is_bp(u) and len(u[2]) > BP_SHRINK_CHARS),
+                              key=lambda j: -prio.get(id(keep[j][1]), 999.0))
+            before_tok = n_tok
+            shrunk = _shrink(_long_bp[:max(0, len(_long_bp) - BP_KEEP_FULL)])
+            if shrunk:
                 steps.append({"name": "별표 축약",
-                              "detail": f"예산 {budget:,}토큰 초과 — 별표 {shrunk}개를 1,800자로 줄임(비고 유지) "
+                              "detail": f"예산 {budget:,}토큰 초과 — 별표 {len(_long_bp)}개 중 {shrunk}개를 1,800자로 줄임(비고 유지) "
                                         f"{before_tok:,} → {n_tok:,}토큰"})
         if n_tok > budget:
             pos = {id(u[1]): i for i, u in enumerate(keep)}
@@ -3978,8 +4960,10 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                                                 + f" → {n_tok:,}토큰"})
                 except Exception as e:                        # noqa: BLE001
                     applog.warn(f"조문 되돌려 넣기 실패 — 건너뜁니다: {e}")
+            if n_tok > budget:                                # 남긴 것만으로도 넘치면 남겨 둔 별표까지 줄임
+                _shrink([j for j, u in enumerate(keep) if _is_bp(u) and len(u[2]) > BP_SHRINK_CHARS])
             if n_tok > budget:
-                cut = max(0, int(len(context) * max(budget, 0) / n_tok * 0.95))
+                cut = max(0, int(len(context) * max(budget, 0) / max(1, n_tok) * 0.95))
                 context = context[:cut] + "\n…(분량 제한으로 이하 생략)"
                 n_tok = ai_client.count_tokens(context)
                 _cut_keys = [_ctx_key(f, a) for f, a, t in keep if str(t)[:80] in context]
@@ -4117,6 +5101,10 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
     if _asp:
         _hint += ("\n(이 질문은 여러 측면을 함께 묻는다: " + " / ".join(f"{i + 1}) {q}" for i, q in enumerate(_asp))
                   + " — 【결론】과 【설명】에서 측면마다 근거 조문을 들어 나눠 답한다. 조문이 없는 측면은 그렇다고 밝힌다)")
+    if _adds:
+        _hint += ("\n(시행일·경과조치를 묻는 질문이라 관련 부칙을 [조문 원문]에 넣었다. 시행일은 부칙의 공포일에 '공포 후 …' 기간을 더해 "
+                  "날짜로 계산하고, 기존 시설·종전 규정은 부칙의 적용례·경과조치대로 답한다. 인용은 「법령명」 부칙 <제○호> 제○조 로 쓴다. "
+                  "부칙에 없는 경과조치를 지어내지 말고 '넣어 준 부칙에서는 확인되지 않는다' 고 밝힌다)")
     if _pending or _carried:
         # ★ v1.65 (A2) — 먼저 답하고 묻기: 확인 항목을 '모름' 으로 두고 답하므로 원칙 → 예외 순서를 못 박습니다.
         #   11-17 [R15] 폐기물처리업: 결론이 "…재활용하는 경우라면 허가가 필요하지 않습니다" 예외 한 줄뿐이라
@@ -4223,9 +5211,32 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         if pre.strip() and re.search(r"제공된\s*(\[?조문|원문)", pre):
             text = text[text.index("【결론】"):]
 
-    if ANSWER_REVIEW and len(text) > 80:
+    _keys_now = _cut_keys if _cut_keys is not None else [_ctx_key(f, a) for f, a, _ in keep]
+
+    def _claims(t):
+        """코드로 확인되는 결론 오류. 검사 자체가 실패하면 없는 것으로 봅니다."""
         try:
-            probs = ai_client.review_answer(q_for_answer, text, context)
+            return verify_claims(req.question, answered, t, found, context, _keys_now) if CLAIM_CHECK else []
+        except Exception as e:                            # noqa: BLE001
+            applog.warn(f"결론 코드 검사 실패 — 건너뜁니다: {type(e).__name__}: {e}")
+            return []
+    _draft0, _probs0, _rewritten = text, [], False
+    if ANSWER_REVIEW and len(text) > 80:
+        _cv = _claims(text)
+        if DRAFT_FIRST and not _cv and not _trunc and not _SELF_CORR_RE.search(text) and not _concl_conflict(text):
+            # 검토(10~30초)에서 바뀌는 답은 6건 중 1건꼴이라, 기다리는 동안 초안을 '검토 중' 표시와 함께 먼저 보여줍니다.
+            steps.append({"name": "초안 표시", "detail": "답을 다 썼습니다. 조문 원문과 대조하는 중 — 바뀔 수 있습니다", "draft": text})
+        try:
+            try:
+                probs = ai_client.review_answer(q_for_answer, text, context)
+            except Exception as e:                        # noqa: BLE001
+                if not _cv:
+                    raise
+                applog.warn(f"답변 검토 호출 실패 — 코드로 찾은 오류만 고칩니다: {type(e).__name__}: {e}")
+                probs = []
+            if _cv:
+                probs = _cv + [p for p in probs if p.get("kind") != "원문없음"][:2]      # 코드로 확인된 오류를 앞에
+                steps.append({"name": "결론 코드 검사", "detail": " / ".join(f"[{p['kind']}] {p['quote'][:50]}" for p in _cv) + " → 다시 쓰기"})
             _sc = _SELF_CORR_RE.search(text)
             if _sc and not any(p.get("kind") == "결론모순" for p in probs):
                 probs = list(probs) + [{"kind": "결론모순", "quote": text[_sc.start():_sc.start() + 80].strip(),
@@ -4247,6 +5258,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                 probs = list(probs) + [{"kind": "잘림", "quote": text.strip()[-80:],
                                         "fix": "답이 출력 한도에 걸려 끝까지 쓰이지 않았다. 같은 내용 되풀이·고친 흔적 없이 "
                                                "필요한 블록만 간결하게 처음부터 다시 쓴다"}]
+            _probs0 = [dict(p) for p in probs]
             if probs:
                 text2 = ai_client.answer_revised(q_for_answer, context, probs)
                 _trunc2 = applog.last_finish("answer") == "length"
@@ -4257,12 +5269,18 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                 _c1 = sum(1 for c in verify_citations(text, found) if c["ok"])
                 _c2 = sum(1 for c in verify_citations(text2, found) if c["ok"])
                 _keep_secs = all(h in text2 for h in ("【결론】", "【근거】", "【계산】", "【설명】") if h in text)
-                if "【결론】" in text2 and len(text2) > 80 and "【근거】" in text2 and _c2 >= max(1, _c1 // 2) and _keep_secs:
-                    text, _trunc = text2, _trunc2
+                _cv2 = _claims(text2)
+                # 고쳐 쓰다 더 틀린 것(다시 쓴 답 30건 중 8건이 오답이었음). 첫 답이 잘렸거나 판정이 모순이면 새 답이 낫다고 봄
+                _bad1 = bool(_trunc) or any(p.get("kind") in ("결론모순", "숫자비교", "잘림") for p in probs)
+                _worse = {p["kind"] for p in _cv2} if len(_cv2) > len(_cv) and not _bad1 else set()
+                if _worse:
+                    probs = [dict(p, kind=p["kind"] + "(다시 쓴 답이 " + "·".join(sorted(_worse)) + " 오류라 버림)") for p in probs]
+                elif "【결론】" in text2 and len(text2) > 80 and "【근거】" in text2 and _c2 >= max(1, _c1 // 2) and _keep_secs:
+                    text, _trunc, _rewritten = text2, _trunc2, True
                 elif any(p.get("kind") == "결론모순" for p in probs) and _merge_conclusion(text, text2) \
                         and not _concl_conflict(_merge_conclusion(text, text2)) \
                         and not _concl_num_mismatch(_merge_conclusion(text, text2), f"{req.question}\n{answered}"):
-                    text = _merge_conclusion(text, text2)
+                    text, _rewritten = _merge_conclusion(text, text2), True
                     probs = [dict(p, kind=p["kind"] + "(결론만 반영)") for p in probs]
                 else:
                     probs = [dict(p, kind=p["kind"] + "(다시 쓴 답 버림)") for p in probs]
@@ -4290,15 +5308,32 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             warnings.append("처음 쓴 【결론】이 【계산】·【설명】의 판정과 달라, 그 판정에 맞춰 【결론】만 다시 썼습니다. "
                             "수치는 근거 조문 원문으로 확인하세요.")
             steps.append({"name": "결론 다시 씀", "detail": "【결론】이 계산·설명의 판정과 반대 → 본문 판정에 맞춰 결론만 다시 씀"})
+    _left = _claims(text)[:2]                               # 결론을 다시 쓴 뒤의 최종 답으로 봄
+    for _p in _left:
+        warnings.append(f"{_p['warn']} 근거 조문 원문으로 확인하세요.")
+        steps.append({"name": "결론 확인 필요", "detail": f"[{_p['kind']}] {_p['quote'][:80]}"})
     if _vc_final:
         warnings.append("답변의 【결론】과 계산·설명의 판정이 서로 다릅니다. 근거 조문 원문과 수치로 직접 확인하세요.")
         steps.append({"name": "결론 불일치 경고", "detail": _vc_final[:60]})
     else:
         _nm = _concl_num_mismatch(text, f"{req.question}\n{answered}")
-        if _nm:
+        if _nm and not any(p["kind"] in ("상한금액", "기산일") for p in _left):      # 같은 수치를 두 번 경고하지 않음
             warnings.append(f"【결론】의 수치({_nm})가 근거·계산·설명에 나오지 않습니다. 근거 조문 원문의 수치로 확인하세요.")
             steps.append({"name": "결론 수치 확인 필요", "detail": f"{_nm} — 본문에 없는 값"})
 
+    try:
+        text, _bad_hh = _cut_bad_hangho(text, found)
+        if _bad_hh:
+            steps.append({"name": "없는 항·호 고침", "detail": ", ".join(_bad_hh[:5]) + " — 조문에 없는 번호라 확인되는 조·항까지만 남김"})
+    except Exception as e:                                # noqa: BLE001
+        applog.warn(f"항·호 확인 실패 — 건너뜁니다: {type(e).__name__}: {e}")
+    if CLAIM_CHECK:
+        try:
+            text, _dm = _deemed_note(text, found, _keys_now)
+            if _dm:
+                steps.append({"name": "의제 조항 덧붙임", "detail": _dm[:160]})
+        except Exception as e:                            # noqa: BLE001
+            applog.warn(f"의제 조항 확인 실패 — 건너뜁니다: {type(e).__name__}: {e}")
     cites = verify_citations(text, found)
     steps.append({"name": "인용 검증", "detail": f"{sum(1 for c in cites if c['ok'])}/{len(cites)}건 확인"})
 
@@ -4368,6 +5403,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         "intent": it.as_dict(),
         **_pending,
         "debug": {
+            "draft": _draft0[:6000] if _rewritten else "", "problems": _probs0,
             "flat_n": len(flat),
             "picked_n": len(picked or []),
             "context_keys": _cut_keys if _cut_keys is not None else [_ctx_key(f, a) for f, a, _ in keep],

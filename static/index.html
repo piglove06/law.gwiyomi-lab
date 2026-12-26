@@ -80,6 +80,11 @@
     padding:16px 17px; white-space:pre-wrap;
   }
 
+  /* v1.76 검토 중인 초안 */
+  .answer.draft{border-style:dashed}
+  .draftbar{display:flex;align-items:center;gap:9px;margin-bottom:12px;font-size:12.5px;color:var(--note);white-space:normal}
+  .draftbar .spin{width:14px;height:14px;border-width:2px}
+
   /* 답변 안의 강조.
      서버가 **수치** / __의무__ 로 표시한 것을 화면에서 눈에 띄게 합니다.
      오래 안 보이던 이유는 CSS 가 아니라 서버의 출력 정리 단계(_clean_output)가
@@ -512,8 +517,8 @@ try { history = history.map(h => ({...h, laws: slimLaws(h.laws, h.cited_keys)}))
 // v1.64 — 조문은 "법령명|조문번호|가지번호", 별표·별지는 "법령명|별표 8" 꼴의 열쇠로 인용 여부를 봅니다.
 function citeKey(l, a){
   if(a.조문번호) return `${l.name}|${a.조문번호}|${a.조문가지번호 || ""}`;
-  const m = String(a.조문제목 || "").match(/^\[(별표|별지|서식)\s*(\d+(?:의\d+)?)\]/);
-  return m ? `${l.name}|${m[1]} ${m[2]}` : "";
+  const m = String(a.조문제목 || "").match(/^\[(별표|별지|서식)\s*(\d+(?:의\d+)?)?\??\]/);
+  return m ? `${l.name}|${m[1]}${m[2] ? " " + m[2] : ""}` : "";
 }
 function slimLaws(laws, citedKeys){
   const cited = new Set(citedKeys || []);
@@ -557,7 +562,7 @@ function formatBody(text){
 
   // ①~⑮ 앞에서 줄바꿈. 앞에 공백이 없어도 잡아야 합니다.
   //   원문이 "…받지 아니한다.<개정 2017.11.28>② 제1항…" 처럼 붙어 오는 경우가 많습니다.
-  t = t.replace(/\s*([①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮])\s*/g, "\n$1 ");
+  t = t.replace(/\s*([①-⑳])\s*/g, "\n$1 ");
 
   // "1. " "2. " 형태의 호. 앞이 공백이든 문장부호든 모두 처리합니다.
   //   단, "2011.9.30" 같은 날짜와 "제1항" 은 건드리면 안 됩니다.
@@ -1057,7 +1062,7 @@ async function ask(skipClarify, extra, round){
   $("answer").innerHTML =
     '<div class="loading"><div class="spin"></div>' +
     '<div>법제처에서 조문을 가져와 답변을 만들고 있습니다<span class="dots"></span><br>' +
-    '<span style="font-size:12px">보통 10~30초 걸립니다</span></div></div>';
+    '<span style="font-size:12px">보통 1~2분 걸립니다. 답을 다 쓰면 검토 중인 초안을 먼저 보여 드립니다</span></div></div>';
   $("cites").innerHTML = '<div class="loading"><div class="spin"></div><div>조문 번호를 대조하는 중<span class="dots"></span></div></div>';
   $("laws").innerHTML =
     '<div class="loading"><div class="spin"></div><div>조문 원문을 불러오는 중<span class="dots"></span></div></div>';
@@ -1119,6 +1124,13 @@ async function ask(skipClarify, extra, round){
           try{ msg = JSON.parse(ln); }catch(_){ continue; }
           if(msg.ping) continue;
           if(msg.progress){
+            if(msg.progress.draft){
+              // v1.76 — 검토가 끝나기 전 초안. 최종 답이 오면 통째로 바뀝니다. 기록·PDF·복사 대상(LAST_RESULT)에는 넣지 않습니다.
+              $("answer").className = "answer draft";
+              $("answer").innerHTML = '<div class="draftbar"><div class="spin"></div><span>초안입니다. 조문 원문과 대조하는 중이라 내용이 바뀔 수 있습니다</span></div>'
+                + renderAnswer(msg.progress.draft);
+              delete msg.progress.draft;
+            }
             live.push(msg.progress);
             $("steps-wrap").style.display = "block";
             $("steps").innerHTML = live.map(st =>
@@ -1467,7 +1479,7 @@ $("clearhist").onclick = () => {
 // ★ v1.64 — 화면 판 번호. 서버가 지금 디스크의 index.html 에서 이 값을 읽어 돌려주므로(api_version 의 ui),
 //   다르면 브라우저가 예전 화면을 들고 있는 것입니다. 예전에는 서버 버전(VERSION)과 비교해 v1.50 부터
 //   늘 "파이썬 파일도 교체하세요" 가 빨갛게 떴습니다. index.html 을 바꾸면 이 값을 올리세요.
-const UI_VERSION = "1.67";
+const UI_VERSION = "1.77";
 fetch("/api/version").then(r => r.json()).then(d => {
   if(d.ui && d.ui !== UI_VERSION){
     $("vbadge").innerHTML =

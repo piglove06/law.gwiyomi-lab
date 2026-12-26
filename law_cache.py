@@ -24,10 +24,12 @@ v1.41 — 법령 본문 로컬 캐시 (법령 버전 = 법령일련번호(MST) �
 from __future__ import annotations
 
 import glob
+import hashlib
 import json
 import os
 import re
 import threading
+import time
 
 import flags
 
@@ -55,7 +57,7 @@ def _safe(s: str) -> str:
     return re.sub(r"[^0-9A-Za-z가-힣._-]", "_", str(s or ""))[:80] or "_"
 
 
-FORMAT = "b2"      # 저장 내용의 모양이 바뀌면 올립니다(b2: v1.60 별표전문). 옛 파일은 안 읽고 새로 받으며, 최근 것만 남기는 정리로 사라집니다.
+FORMAT = "b3"      # 저장 내용의 모양이 바뀌면 올립니다(b2: v1.60 별표전문, b3: v1.75 부칙). 옛 파일은 안 읽고 새로 받으며, 최근 것만 남기는 정리로 사라집니다.
 
 
 def _path(target: str, law_id: str, mst: str, enforced: str) -> str:
@@ -137,6 +139,52 @@ def get_detail(target: str, law_id: str, mst: str, enforced: str, fetch):
         except Exception:                   # noqa: BLE001
             STATS["error"] += 1
     return d
+
+
+def _text_path(kind: str, key: str) -> str:
+    h = hashlib.sha1(str(key).encode("utf-8")).hexdigest()[:20]
+    return os.path.join(CACHE_DIR, "api", _safe(kind), h + ".xml")
+
+
+def text(kind: str, key: str, ttl: float, fetch, good=None):
+    """
+    거의 안 바뀌는 법제처 응답(체계도·위임)을 ttl 초 동안 파일로 기억합니다. fetch: 새로 받을 함수, good: 저장해도 되는 응답인지.
+    꺼져 있거나 캐시 쪽 오류면 fetch 와 똑같이 동작합니다. 오류·빈 응답은 저장하지 않습니다.
+    """
+    if not enabled():
+        return fetch()
+    path = _text_path(kind, key)
+    try:
+        if time.time() - os.path.getmtime(path) < ttl:
+            with open(path, encoding="utf-8") as fp:
+                t = fp.read()
+            if t.strip():
+                STATS["hit"] += 1
+                return t
+    except (OSError, ValueError):
+        pass
+    t = fetch()
+    STATS["miss"] += 1
+    if isinstance(t, str) and t.strip() and (good is None or good(t)):
+        try:
+            with _LOCK:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path + ".tmp", "w", encoding="utf-8") as fp:
+                    fp.write(t)
+                os.replace(path + ".tmp", path)
+                _prune_text(os.path.dirname(path))
+        except OSError:
+            STATS["error"] += 1
+    return t
+
+
+def _prune_text(folder: str, keep: int = 400) -> None:
+    files = sorted(glob.glob(os.path.join(folder, "*.xml")), key=os.path.getmtime, reverse=True)
+    for old in files[keep:]:
+        try:
+            os.remove(old)
+        except OSError:
+            pass
 
 
 def summary() -> str:

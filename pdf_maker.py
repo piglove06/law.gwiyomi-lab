@@ -141,7 +141,7 @@ def _split_hang(text: str) -> list[str]:
     if not text:
         return []
     t = re.sub(r"^제\d+조(의\d+)?\s*\([^)]*\)\s*", "", str(text))
-    t = re.sub(r"\s*([①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮])\s*", r"\n\1 ", t)
+    t = re.sub(r"\s*([①-⑳])\s*", r"\n\1 ", t)
     t = re.sub(r"(^|[가-힣\s.>”\"』」\)])(?<!\d\.)(?<!\d\.\s)(\d{1,2})\.\s*(?=[가-힣“\"'(「『])",
                lambda m: ("" if m.group(1) == "\n" else m.group(1)) + f"\n{m.group(2)}. ", t)
     t = re.sub(r"(^|[\s.>”\"』」\)])([가나다라마바사아자차카타파하])\.\s*(?=[가-힣“\"'(「『])",
@@ -149,7 +149,7 @@ def _split_hang(text: str) -> list[str]:
     return [ln.strip() for ln in t.split("\n") if ln.strip()]
 
 
-_BP_TITLE = re.compile(r"^\[(별표|별지|서식)\s*(\d+(?:의\d+)?)\]")
+_BP_TITLE = re.compile(r"^\[(별표|별지|서식)\s*(\d+(?:의\d+)?)?\??\]")
 
 
 def cite_key(law: dict, a: dict) -> str:
@@ -157,7 +157,7 @@ def cite_key(law: dict, a: dict) -> str:
     if a.get("조문번호"):
         return f'{law.get("name", "")}|{a["조문번호"]}|{a.get("조문가지번호") or ""}'
     m = _BP_TITLE.match(str(a.get("조문제목") or ""))
-    return f'{law.get("name", "")}|{m.group(1)} {m.group(2)}' if m else ""
+    return f'{law.get("name", "")}|{m.group(1)}' + (f' {m.group(2)}' if m.group(2) else "") if m else ""
 
 
 def build(payload: dict) -> bytes:

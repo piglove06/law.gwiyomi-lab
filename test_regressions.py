@@ -366,7 +366,7 @@ class LongAppendix(unittest.TestCase):
         self.assertNotIn("별표전문", pub["laws"][0]["articles"][0])
         self.assertIn("별표전문", bp)
         import law_cache
-        self.assertTrue(law_cache._path("eflaw", "1", "2", "20260101").endswith("_b2.json"))
+        self.assertTrue(law_cache._path("eflaw", "1", "2", "20260101").endswith(f"_{law_cache.FORMAT}.json"))
 
 
 class AnswerCacheKey(unittest.TestCase):
@@ -859,7 +859,9 @@ class V166CatalogTrim(unittest.TestCase):
 
     def test_form_article(self):
         self.assertTrue(main._is_form_article({"구분": "별지", "조문제목": "[별지 제1호서식] 신고서"}))
-        self.assertFalse(main._is_form_article({"조문제목": "[서식 1] 대장"}))   # 행정규칙 서식은 남김(재포함 경로 없음)
+        self.assertFalse(main._is_form_article({"조문제목": "[서식 1] 대장"}, {"target": "admrul"}))   # 행정규칙 서식은 남김
+        self.assertTrue(main._is_form_article({"구분": "서식", "조문제목": "[서식 1] 신고서"}, {"target": "eflaw"}))   # 법제처 법령 본문은 '서식' 으로 줌
+        self.assertTrue(main._is_deleted_article({"조문제목": "[별표 2의2] 삭제 <2023. 6. 9.>", "조문내용": "(본문이 첨부파일로만 제공됩니다.)"}))
         self.assertFalse(main._is_form_article({"구분": "별표", "조문제목": "[별표 1] 기준"}))
 
 
@@ -1230,7 +1232,10 @@ class V169CtxFirst(unittest.TestCase):
         self.assertGreater(len(out), lim * 0.8, "남는 자리는 앞부분으로 채움")
         short_t = "\n".join(rows[:150]) + "\n" + notes
         self.assertLessEqual(len(short_t), lim * main.BP_KW_RATIO)
-        self.assertEqual(main._fit_keep_notes(short_t, lim, ["시설149"]), main._fit_keep_notes(short_t, lim, None))
+        t2, t0 = main._fit_keep_notes(short_t, lim, ["시설149"]), main._fit_keep_notes(short_t, lim, None)
+        self.assertTrue(t2.startswith(t0[:lim // 2]))        # 앞부분 + 비고 그대로, 잘리는 곳에 드물게 나온 질문 낱말 줄만 끼워 넣음(v1.77)
+        self.assertIn("시설149 기준", t2)
+        self.assertLess(abs(len(t2) - len(t0)), 60)
 
     def test_bp_front_picks_matching_notes(self):
         import main
@@ -1448,6 +1453,539 @@ class V173Grading(unittest.TestCase):
         self.assertLess(src.index("_keep()\n    else:"), src.index("path = write_report(results"))
         import watch_and_test
         self.assertGreaterEqual(watch_and_test.EVAL_LIMIT, 2 * 3600)
+
+
+class V174SharedContext(unittest.TestCase):
+    """되묻기·답변·검토·다시 쓰기가 조문 묶음을 한 번만 읽고 그 상태를 나눠 씀. 가짜 llama-server 는 Qwen 하이브리드처럼
+    '슬롯 내용 전체가 새 프롬프트의 앞부분일 때만' 재사용합니다."""
+
+    class Server:
+        def __init__(self):
+            self.slot, self.files, self.read, self.prompts, self.lose = [], {}, 0, [], False
+
+        def post(self, url, json=None, timeout=None, **kw):
+            import httpx
+            ok = lambda d, c=200: httpx.Response(c, json=d, request=httpx.Request("POST", url))
+            if url.endswith("/apply-template"):
+                return ok({"prompt": "<|im_start|>user\n" + json["messages"][0]["content"]
+                                     + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"})
+            if url.endswith("/tokenize"):
+                return ok({"tokens": [ord(c) for c in json["content"]]})
+            if "action=save" in url:
+                self.files[json["filename"]] = list(self.slot)
+                return ok({})
+            if "action=restore" in url:
+                if self.lose or json["filename"] not in self.files:
+                    return ok({"error": "x"}, 400)
+                self.slot = list(self.files[json["filename"]])
+                return ok({})
+            p = json["prompt"]
+            toks = [ord(c) for c in p] if isinstance(p, str) else [t for x in p for t in ([x] if isinstance(x, int) else map(ord, x))]
+            hit = len(self.slot) if self.slot == toks[:len(self.slot)] else 0
+            self.read += len(toks) - hit
+            if json["n_predict"]:
+                self.prompts.append("".join(map(chr, toks)))
+            self.slot = toks + ([1] if json["n_predict"] else [])
+            return ok({"content": "답", "tokens": [1], "timings": {"cache_n": hit, "prompt_n": len(toks) - hit, "predicted_n": 1}})
+
+    def setUp(self):
+        import tempfile
+        import kv_reuse
+        self.kv, self.srv = kv_reuse, self.Server()
+        self.keep = (ai_client.HTTP, dict(kv_reuse._STATE), kv_reuse.SLOT_DIR, ai_client.applog.emit, ai_client._llm_health)
+        ai_client.HTTP, kv_reuse.SLOT_DIR = self.srv, tempfile.mkdtemp()
+        ai_client.applog.emit, ai_client._llm_health = (lambda *a, **k: None), (lambda ok, why="": None)
+        kv_reuse._STATE.update(tpl=None, tpl_fail_t=0.0, eog=None, slots_ok=None, slots_fail_t=0.0)
+        kv_reuse._CTX.clear()
+        kv_reuse._PFX.clear()
+
+    def tearDown(self):
+        ai_client.HTTP, st, self.kv.SLOT_DIR, ai_client.applog.emit, ai_client._llm_health = self.keep
+        self.kv._STATE.update(st)
+        self.kv._CTX.clear()
+        self.kv._PFX.clear()
+
+    CTX = "제1조(목적) 이 법은 시험용이다.\n" * 200
+
+    def _round(self, ctx):
+        self.kv.prefix_call(ai_client.clarify_prompt("R", "질문", "(없음)", ctx), 0, 50, "clarify")
+        self.srv.slot = [9, 9]                            # 다른 단계(사례 고르기 등)가 슬롯을 덮어씀
+        self.kv.answer_call(ai_client.answer_prompt("질문", ctx), 0, 50)
+        self.kv.prefix_call(ai_client.review_prompt("질문", "답", ctx), 0, 50, "review")
+        self.kv.answer_call(ai_client.answer_prompt("질문\n[검토 의견] 고칠 것", ctx), 0, 50)
+
+    def test_context_is_read_once(self):
+        self._round(self.CTX)
+        block = len(ai_client.ctx_block(self.CTX))
+        self.assertEqual(len(self.srv.prompts), 4)
+        total = sum(map(len, self.srv.prompts))
+        self.assertGreaterEqual(total - self.srv.read, 3 * block - 5)       # 네 번 중 세 번은 묶음을 다시 읽지 않음
+
+    def test_model_sees_the_same_text(self):
+        self._round(self.CTX)
+        want = ai_client.answer_prompt("질문", self.CTX)
+        self.assertIn(want, self.srv.prompts[1])
+        self.assertIn(ai_client.review_prompt("질문", "답", self.CTX), self.srv.prompts[2])
+
+    def test_lost_file_is_read_again(self):
+        self.kv.prefix_call(ai_client.review_prompt("질문", "답", self.CTX), 0, 50, "review")
+        self.srv.files.clear()
+        self.assertEqual(self.kv.prefix_call(ai_client.review_prompt("질문", "답", self.CTX), 0, 50, "review"), "답")
+        self.assertNotEqual(self.kv._STATE["slots_ok"], False)
+
+    def test_each_question_has_its_own_state(self):
+        a, b = self.CTX, self.CTX.replace("시험용", "가나다용")
+        for c in (a, b, a):
+            self.kv.prefix_call(ai_client.review_prompt("질문", "답", c), 0, 50, "review")
+        self.assertTrue("가나다용" in self.srv.prompts[1])
+        self.assertFalse("가나다용" in self.srv.prompts[2])
+
+    def test_legacy_layout_unaffected(self):
+        self.assertEqual(self.kv.ctx_prefix("<|im_start|>user\n너는 도우미다. " + self.CTX), "")
+
+
+class V174LookupCache(unittest.TestCase):
+    """체계도·위임 응답을 하루 기억하고, 후보 법령 체계도를 동시에 받음."""
+
+    def setUp(self):
+        import tempfile
+        import law_cache
+        self.lc = law_cache
+        self.keep = (law_cache.CACHE_DIR, law_cache.enabled)
+        law_cache.CACHE_DIR, law_cache.enabled = tempfile.mkdtemp(), lambda: True
+
+    def tearDown(self):
+        self.lc.CACHE_DIR, self.lc.enabled = self.keep
+
+    def test_text_cache(self):
+        n = []
+        fetch = lambda: n.append(1) or "<기본정보>x</기본정보>"
+        self.assertEqual(self.lc.text("lsStmd", "1", 60, fetch), self.lc.text("lsStmd", "1", 60, fetch))
+        self.assertEqual(len(n), 1)
+        self.lc.text("lsStmd", "1", 0, fetch)                                 # 기한이 지나면 새로 받음
+        self.assertEqual(len(n), 2)
+        self.lc.text("lsStmd", "2", 60, lambda: n.append(1) or "오류", good=lambda t: "기본정보" in t)
+        self.lc.text("lsStmd", "2", 60, lambda: n.append(1) or "오류", good=lambda t: "기본정보" in t)
+        self.assertEqual(len(n), 4)                                           # 이상한 응답은 저장하지 않음
+        self.lc.enabled = lambda: False
+        self.lc.text("lsStmd", "1", 60, fetch)
+        self.assertEqual(len(n), 5)
+
+    def test_prefetch_same_result_and_survives_errors(self):
+        import law_client
+        keep = main._stmd_rows, main._pick_stmd, law_client.get_hierarchy
+        main._stmd_rows = lambda n, errs=None: [{"법령일련번호": n}]
+        main._pick_stmd = lambda rows, n: rows[0]
+
+        def tree(mst):
+            if mst == "나쁜법":
+                raise law_client.LawApiError("x")
+            return {"laws": [mst], "admruls": []}
+        law_client.get_hierarchy = tree
+        try:
+            got = main._prefetch_trees(["가법", "나쁜법", "다법", "가법"])
+            self.assertEqual(sorted(got), ["가법", "다법"])
+            self.assertEqual(main._prefetch_trees(["가법"]), {})
+        finally:
+            main._stmd_rows, main._pick_stmd, law_client.get_hierarchy = keep
+
+
+class V175Addenda(unittest.TestCase):
+    """부칙: 질문이 시행일·경과조치를 물을 때만, 쓸 만한 조각만 넣음."""
+    XML = ("<법령><기본정보><법령명_한글>악취방지법</법령명_한글></기본정보><부칙>"
+           "<부칙단위><부칙공포일자>20230328</부칙공포일자><부칙공포번호>19310</부칙공포번호><부칙내용>부칙 &lt;제19310호,2023.3.28&gt;\n"
+           "제1조(시행일) 이 법은 공포 후 6개월이 경과한 날부터 시행한다.\n"
+           "제2조(악취관리지역 지정 권고 및 이행에 관한 적용례) 제6조제8항의 개정규정은 이 법 시행 이후 완료되는 악취발생 실태 조사 결과부터 적용한다.\n"
+           "제3조(다른 법률의 개정) 악취관리지역 일부를 다음과 같이 개정한다.</부칙내용></부칙단위>"
+           "<부칙단위><부칙공포일자>20251001</부칙공포일자><부칙공포번호>21065</부칙공포번호><부칙내용>제1조(시행일) 이 법은 공포한 날부터 시행한다.\n"
+           "제2조부터 제6조까지 생략</부칙내용></부칙단위>"
+           "<부칙단위><부칙공포일자>20210105</부칙공포일자><부칙공포번호>17845</부칙공포번호><부칙내용>이 법은 공포한 날부터 시행한다.</부칙내용></부칙단위>"
+           "</부칙></법령>")
+
+    def _pieces(self):
+        import xml.etree.ElementTree as ET
+        import law_client
+        return main._addenda_pieces(law_client._extract_addenda(ET.fromstring(self.XML)))
+
+    def test_extract_and_filter(self):
+        p = self._pieces()
+        self.assertEqual([(x["no"], x["title"][:6]) for x in p],
+                         [("21065", "시행일"), ("19310", "시행일"), ("19310", "악취관리지역"), ("17845", "시행일")])
+
+    def test_pick_brings_effective_date_along(self):
+        f = {"name": "악취방지법"}
+        got = main._pick_addenda("악취관리지역 지정 권고 규정은 언제 끝난 실태조사부터 적용돼?", [(f, self._pieces())], ["악취관리지역", "실태"])
+        self.assertEqual([(q["no"], q["title"][:3]) for _, q in got[:2]], [("19310", "악취관"), ("19310", "시행일")])
+
+    def test_addenda_citation_is_not_main_article(self):
+        laws = [{"name": "악취방지법", "level": "법률", "articles": [{"조문번호": "2", "조문가지번호": "", "조문제목": "정의", "조문내용": "x"},
+                                                             {"조문번호": "6", "조문가지번호": "", "조문제목": "지정", "조문내용": "y"}]}]
+        txt = "「악취방지법」 부칙 <제19310호, 2023. 3. 28.> 제2조 | 적용례\n「악취방지법」 부칙 제3조\n「악취방지법」 제6조제8항 | 지정"
+        self.assertEqual([c["jo"] for c in main.verify_citations(txt, laws)], ["6"])
+
+    def test_only_when_asked(self):
+        import json
+        for q in ("이 규정은 언제부터 시행되나요?", "개정 전에 설치한 시설도 새 기준을 적용받나요?", "이미 신고한 사업장도 다시 신고해야 하나요?",
+                  "부칙에 경과조치가 있나요?", "기존 시설에도 적용되나요? 기존에 설치한 시설에도 새 기준이 적용되나요?"):
+            self.assertTrue(main._ADD_ASK_RE.search(q), q)
+        with open(os.path.join(HERE, "eval_cases.json"), encoding="utf-8") as fp:
+            for c in json.load(fp):
+                self.assertFalse(main._ADD_ASK_RE.search(c["question"]), c["question"])
+
+
+class V175SameLawRefs(unittest.TestCase):
+    """뽑힌 조문이 가리키는 같은 법의 조문만, 정한 수까지."""
+
+    def test_refs(self):
+        nk = lambda x: str(x or "").strip().lstrip("0")
+        f = {"name": "가법"}
+        art = lambda n, t, g="": {"조문번호": n, "조문가지번호": g, "조문내용": t}
+        a13 = art("13", "제13조(검사) ① 설치자는 제12조제1항에 따라 신고한 시설에 대하여 검사를 받아야 한다. 「나법」 제5조에 따른 검사, "
+                        "법 제7조에 따른 것, 영 제8조에 따른 것은 제외한다. 제9조의2를 준용한다. <개정 2020. 제3조에 따라>")
+        pool = {("가법", str(n), g): (f, art(str(n), f"제{n}조 본문", g)) for n, g in ((3, ""), (5, ""), (7, ""), (8, ""), (9, "2"), (12, ""), (13, ""))}
+        got = [nk(u[1]["조문번호"]) for u, _ in main._same_law_refs([(f, a13)], pool, nk, 5)]
+        self.assertEqual(sorted(got), ["12", "9"])
+        self.assertEqual(len(main._same_law_refs([(f, a13)], pool, nk, 1)), 1)
+        self.assertEqual(main._same_law_refs([(f, a13), pool[("가법", "12", "")], pool[("가법", "9", "2")]], pool, nk, 5), [])
+
+
+class V176(unittest.TestCase):
+    """v1.76 — 양식 제외·별표 순차 축약·검토 JSON 건지기·초안 표시."""
+
+    def test_salvage_claims(self):
+        raw = '{"claims": [{"claim": "a", "quote": "b", "verdict": "일치", "fix": ""}, {"claim": "c", "quote": "d", "verdict": "불일치", "fix": "e"}, {"claim": "잘린'
+        self.assertEqual([c["claim"] for c in ai_client._salvage_claims(raw)["claims"]], ["a", "c"])
+        self.assertIsNone(ai_client._salvage_claims("{"))
+
+    def test_public_result_drops_draft(self):
+        r = main._public_result({"steps": [{"name": "초안 표시", "detail": "x", "draft": "【결론】"}], "answer": "a"})
+        self.assertEqual(r["steps"], [{"name": "초안 표시", "detail": "x"}])
+
+    def test_scope_obvious(self):
+        for q in ("주유소 지하탱크 설치 신고 대상인가요?", "토양환경보전법상 누출검사 주기는?", "직원이 1년 80% 출근했으면 연차휴가를 며칠 줘야 하나요?",
+                  "폐기물관리법 제17조 위반하면 어떻게 되나요?"):
+            self.assertTrue(main._scope_obvious(q), q)
+        for q in ("공무원 시험 합격은 에듀윌이야?", "오늘 점심 뭐 먹을지 추천해줘", "토익 900점 받으려면 어떻게 공부해야 해?", "건축 허가 절차 알려주고 근처 맛집도 추천해줘",
+                  "9급 공무원 시험 응시 자격 조문이 궁금하고 더해서 점심 식사는 뭘해야해??", "안녕하세요", "김치찌개 끓이는 방법 알려줘", "파이썬으로 리스트 정렬하는 방법이 뭐야?", "스쿼트 자세 기준", "아이폰 배터리 상태 검사",
+                  "폐수 배출 신고 기준 알려주고 파이썬 코드도 짜줘"):
+            self.assertFalse(main._scope_obvious(q), q)
+
+    def test_cut_bad_hangho(self):
+        laws = [{"name": "가나법", "level": "법률", "articles": [
+            {"조문번호": "7", "조문가지번호": "", "조문제목": "신고", "조문내용": "제7조(신고)\n① 신고한다. <개정 2010.7.23>\n1. 하나\n2. 둘\n② 다음과 같다.\n1. 셋"},
+            {"조문번호": "9", "조문가지번호": "2", "조문제목": "정의", "조문내용": "제9조의2(정의) 뜻은 다음과 같다."}]}]
+        t, bad = main._cut_bad_hangho("「가나법」 제7조제1항제2호와 「가나법」 제7조제2항제3호가목, 「가나법」 제7조제5항 및 「가나법」 제9조의2제1항에 따른다.", laws)
+        self.assertEqual(t, "「가나법」 제7조제1항제2호와 「가나법」 제7조제2항, 「가나법」 제7조 및 「가나법」 제9조의2제1항에 따른다.")
+        self.assertEqual(len(bad), 2)
+        laws[0]["articles"].append({"조문번호": "3", "조문가지번호": "", "조문제목": "분류", "조문내용": "제3조(분류) 다음과 같다.\n1. 가\n8. 나"})
+        self.assertEqual(main._cut_bad_hangho("「가나법」 제3조제8항에 따른다.", laws)[0], "「가나법」 제3조제8호에 따른다.")
+        for ok in ("「다라법」 제7조제1항 및 같은 법 제7조제9항", "법 제7조제9항", "「가나법」 제7조제2항 과목은 없다."):     # 어느 법인지 짐작한 인용·보통 낱말은 그대로
+            self.assertEqual(main._cut_bad_hangho(ok, laws)[0], ok)
+        laws[0]["articles"].append({"조문번호": "5", "조문가지번호": "", "조문제목": "검사", "조문내용": "제5조(검사) ① 검사한다.\n② 보고한다."})
+        self.assertEqual(main._cut_bad_hangho("「가나법」 제5조제1항", laws)[0], "「가나법」 제5조제1항")
+
+    def test_bare_citation_goes_to_law_that_has_the_item(self):
+        laws = [{"name": "가나법", "level": "법률", "articles": [{"조문번호": "17", "조문가지번호": "", "조문제목": "의무", "조문내용": "제17조(의무)\n① 한다.\n1. 가\n2. 나"}]},
+                {"name": "가나법 시행규칙", "level": "시행규칙", "articles": [{"조문번호": "17", "조문가지번호": "", "조문제목": "범위", "조문내용": "제17조(범위) 범위는 다음과 같다."}]}]
+        c = main.verify_citations("「가나법」 제17조제1항제1호 | 의무\n「가나법 시행규칙」 제17조 | 범위\n억제해야 합니다(제17조제1항제2호).", laws)
+        self.assertEqual([(x["law"], x["label"]) for x in c][-1], ("가나법", "제17조제1항제2호"))
+
+    def test_chapter_heading_is_not_the_article(self):
+        laws = [{"name": "가나법", "level": "법률", "articles": [
+            {"조문번호": "6", "조문가지번호": "", "조문제목": "", "조문여부": "전문", "조문내용": "제2장 규제"},
+            {"조문번호": "6", "조문가지번호": "", "조문제목": "지정", "조문여부": "조문", "조문내용": "제6조(지정)\n① 지정한다."}]}]
+        self.assertEqual(main.verify_citations("「가나법」 제6조제1항", laws)[0]["title"], "지정")
+
+    def test_hang_mark_16(self):
+        self.assertEqual(law_client._clean_body("⑮가\n<16>나\n<17> 다 <개정 2020.1.1>"), "⑮가\n⑯나\n⑰ 다 <개정 2020.1.1>")
+
+    def _fit(self, question, bodies, budget):
+        """조문 1개 + 별표 여러 개를 넣고 예산을 줄여 어떤 별표가 줄었는지 봅니다."""
+        import unittest.mock as um
+        f = {"name": "가나법 시행규칙", "target": "eflaw", "level": "시행규칙", "articles": []}
+        arts = [{"조문번호": "1", "조문가지번호": "", "조문제목": "기준", "조문여부": "조문", "구분": "조문",
+                 "조문내용": "제1조(기준) " + " ".join(f"별표 {i + 1}과 같다." for i in range(len(bodies)))}]
+        arts += [{"조문번호": "", "조문가지번호": "", "조문제목": f"[별표 {i + 1}] 표{i + 1}", "조문여부": "조문", "구분": "별표", "조문내용": b}
+                 for i, b in enumerate(bodies)]
+        flat = [(f, a) for a in arts]
+        got = {}
+
+        def _ans(q, ctx):
+            got["ctx"] = ctx
+            raise ai_client.AiError("stop")
+        with um.patch.object(ai_client, "answer", _ans), um.patch.object(ai_client, "count_tokens", len), \
+                um.patch.object(ai_client, "server_ctx", lambda: 32768), um.patch.object(main, "CTX_BUDGET_MAX", budget), \
+                um.patch.object(ai_client, "answer_overhead_fixed", lambda: 100), um.patch.object(main, "RELATED_CASES", False):
+            steps = []
+            main._ask_after_search(main.AskRequest(question=question, skip_clarify=True), steps, "", [f], flat, "", {}, None, [])
+        return got["ctx"], steps
+
+    def test_shrinks_only_needed_annexes(self):
+        bodies = ["\n".join(f"{n}줄 {j} 가나다라마바사아자차카타파하" for j in range(120)) for n in "가나다라"]
+        ctx, steps = self._fit("기준이 무엇인가요", bodies, 10000)
+        st = next(s for s in steps if s["name"] == "별표 축약")
+        self.assertIn("4개 중 1개", st["detail"])
+        self.assertIn("가줄 80", ctx)                    # 앞(중요한) 별표는 그대로
+
+
+class V177(unittest.TestCase):
+    """v1.77 — 결론 코드 검사·위임 조문 고르기·시설 범위 조문·드문 줄 살리기."""
+    SOIL = [{"name": "토양환경보전법", "articles": [{"조문번호": "32", "조문가지번호": "", "조문제목": "과태료", "조문여부": "조문",
+             "조문내용": "제32조(과태료)\n① 다음 각 호의 자에게는 300만원 이하의 과태료를 부과한다.\n1. 가\n② 다음 각 호의 자에게는 200만원 이하의 과태료를 부과한다.\n5. 검사를 받지 아니한 자"}]}]
+
+    def kinds(self, *a, **k):
+        return [p["kind"] for p in main.verify_claims(*a, **k)]
+
+    def test_anchor_date(self):
+        q = "2010년 3월 15일에 설치한 지하 저장탱크입니다. 2020년 8월 20일에 첫 누출검사를 받았습니다. 다음 검사는 언제인가요?"
+        ctx = "2. 저장시설 설치 후 10년이 지난 날부터 매 8년이\n 되는 날 이후 90일 이내에 누출검사를 받아야 한다."
+        self.assertEqual(self.kinds(q, "", "【결론】\n다음 누출검사는 **2028년 8월 20일** 이후입니다.", [], ctx), ["기산일"])
+        self.assertEqual(self.kinds(q, "", "【결론】\n다음 누출검사는 **2028년 3월 15일** 이후 90일 이내입니다. 2020년 8월 20일 검사는 기준이 아닙니다.", [], ctx), [])
+
+    def test_penalty_cap(self):
+        a = "【결론】\n**%s 이하의 과태료**를 부과받습니다.\n\n【근거】\n「토양환경보전법」 제32조제2항제5호 | 과태료"
+        self.assertEqual(self.kinds("안 받으면?", "", a % "300만원", self.SOIL), ["상한금액"])
+        self.assertEqual(self.kinds("안 받으면?", "", a % "200만원", self.SOIL), [])
+
+    def test_other_filing(self):
+        q = "세차장 폐수배출시설 설치신고 대상인지 궁금합니다"
+        self.assertEqual(self.kinds(q, "", "【결론】\n폐수배출시설 설치신고를 해야 합니다. 1만㎡ 이상이면 비점오염원 설치신고도 해야 합니다.", []), ["다른신고"])
+        self.assertEqual(self.kinds(q, "", "【결론】\n폐수배출시설 설치신고를 해야 합니다.", []), [])
+
+    def test_unverified_exclusion(self):
+        a = "【결론】\n「위험물안전관리법 시행령」 제17조에 따른 정기검사 대상시설이므로 누출검사 대상에서 제외됩니다."
+        self.assertEqual(self.kinds("주기는?", "", a, [], "", ["토양환경보전법 시행령 제8조"]), ["사실단정"])
+        self.assertEqual(self.kinds("주기는?", "", a.replace("이므로", "인 경우"), [], "", ["토양환경보전법 시행령 제8조"]), [])
+
+    def test_scope_article(self):
+        f = {"name": "물환경보전법 시행규칙"}
+        a = {"조문번호": "6", "조문제목": "폐수배출시설", "조문내용": "제6조(폐수배출시설) 법 제2조제10호에 따른 폐수배출시설은 별표 4와 같다."}
+        b = {"조문번호": "7", "조문제목": "수질오염방지시설", "조문내용": "제7조(수질오염방지시설) 별표 5와 같다."}
+        self.assertEqual(main._scope_articles("세차장 폐수배출시설 신고", [(f, b), (f, a)]), [(f, a)])
+        self.assertEqual(main._scope_articles("우리는 폐수배출시설이 아닌데 신고해야 하나요", [(f, a)]), [])
+
+    def test_deemed_filing(self):
+        law = {"name": "토양환경보전법", "articles": [{"조문번호": "12", "조문가지번호": "", "조문제목": "신고 등", "조문여부": "조문", "조문내용":
+               "제12조(신고 등)\n① 설치하려는 자는 신고하여야 한다.\n④ 「위험물안전관리법」에 따라 설치에 관한 허가를 받거나 등록을 한 경우에는 제1항에 따른 신고를 한 것으로 본다. 이 경우 통보하여야 한다."}]}
+        dec = {"name": "토양환경보전법 시행령", "articles": [{"조문번호": "6", "조문가지번호": "", "조문제목": "신고", "조문여부": "조문",
+               "조문내용": "제6조(신고) ① 법 제12조제1항에 따라 신고하려는 자는 신고서를 제출하여야 한다."}]}
+        a = "【결론】\n**신고 대상**입니다. 신고서를 제출해야 합니다.\n\n【근거】\n「토양환경보전법 시행령」 제6조제1항 | 신고"
+        keys = ["토양환경보전법 제12조", "토양환경보전법 시행령 제6조"]
+        t, s1 = main._deemed_note(a, [dec, law], keys)
+        self.assertIn("허가를 받거나 등록을 한 경우에는 제12조제1항에 따른 신고를 한 것으로 봅니다(「토양환경보전법」 제12조제4항).\n\n【근거】", t)
+        self.assertTrue(s1)
+        self.assertEqual(main._deemed_note(t, [dec, law], keys)[1], "")                                  # 두 번 붙이지 않음
+        self.assertEqual(main._deemed_note(a, [dec, law], keys[1:])[1], "")                              # 모델에 준 적 없는 조문은 안 붙임
+        self.assertEqual(main._deemed_note(a.replace("제6조제1항", "제8조"), [dec, law], keys)[1], "")     # 관계없는 조문을 근거로 든 답
+        self.assertEqual(main._deemed_note(a.replace("신고 대상**입니다. 신고서를 제출해야", "6개월마다 검사를 받아야"), [dec, law], keys)[1], "")
+        for bad in ("신고 대상이 아닙니다", "용량을 바꾸면 변경신고를 해야 합니다. 신고 대상**의 변경신고", "기름이 샌 것을 발견하면 지체 없이 신고해야 합니다",
+                    "대표자가 바뀌면 30일 이내에 신고 대상입니다", "설치된 탱크를 교체하면 신고해야 합니다"):
+            self.assertEqual(main._deemed_note(f"【결론】\n{bad}\n\n【근거】\n「토양환경보전법」 제12조제1항 | 신고", [dec, law], keys)[1], "", bad)
+
+    def test_claim_checks_leave_right_answers_alone(self):
+        """v1.77 독립 검토에서 나온 오탐들."""
+        food = [{"name": "식품위생법", "articles": [{"조문번호": "101", "조문가지번호": "", "조문여부": "조문", "조문내용":
+                 "제101조(과태료)\n② 500만원 이하의 과태료\n③ 300만원 이하의 과태료\n④ 100만원 이하의 과태료"}]}]
+        tail = "\n\n【근거】\n「식품위생법」 제101조제3항, 같은 조 제4항 | 과태료"
+        self.assertEqual(self.kinds("과태료는?", "", "【결론】\n건강진단은 300만원 이하, 교육은 100만원 이하입니다." + tail, food), [])
+        self.assertEqual(self.kinds("과태료는?", "", "【결론】\n100만원 이하의 과태료입니다." + tail, food), [])
+        self.assertEqual(self.kinds("과태료는?", "", "【결론】\n1천만원 이하의 벌금입니다.\n\n【근거】\n「식품위생법」 제101조제3항, 「소방법」 제5조", food), [])
+        for q, c in (("세차장 설치신고", "폐수배출시설 설치신고 대상입니다."), ("소음배출시설 설치신고", "소음·진동배출시설 설치신고 대상입니다."),
+                     ("소각시설 설치신고", "폐기물처리시설 설치신고 대상입니다."), ("폐수배출시설 설치신고", "폐수배출시설 설치신고 대상이며 비점오염원 설치신고 대상은 아닙니다."),
+                     ("폐수배출시설 설치신고", "폐수배출시설 설치신고 대상은 아니지만 기타수질오염원 설치신고 대상입니다."),
+                     ("폐수배출시설 설치신고 외에 또 필요한 신고", "폐수배출시설 설치신고 외에 비점오염원 설치신고도 해야 합니다.")):
+            self.assertEqual(self.kinds(q, "", "【결론】\n" + c, []), [], q)
+        ctx = "설치 후 10년이 지난 날부터 매 8년이 되는 날 이후 90일 이내"
+        for q, c in (("2010년 3월 15일에 설치한 탱크에서 기름이 새서 2022년 5월 10일에 누출검사를 받았습니다.", "검사를 받은 날을 기준으로 2030년 5월 10일 이후 받아야 합니다."),
+                     ("2010년 3월 15일에 설치", "첫 누출검사일과 관계없이 설치일을 기준으로 계산합니다."),
+                     ("2010년 3월 15일에 설치, 2020년 8월 20일 누출검사", "직전 검사일 기준인 2028년 8월 20일이 아니라, 설치일 기준인 2028년 3월 15일 이후 90일 이내입니다."),
+                     ("2010년 3월 15일에 설치", "기준일은 첫 누출검사일을 넘겨 설치일을 기준으로 합니다."),
+                     ("설치 시기 모름", "토양오염도검사는 최근 검사일부터 1년마다 받아야 합니다.")):
+            self.assertEqual(self.kinds(q, "", "【결론】\n" + c, [], ctx), [], q)
+
+    def test_sunday_is_holiday(self):
+        q, ctx = "일요일 오후 2시 공사장 소음", "비고 7. 주거지역은 공휴일에만 -5dB"
+        self.assertEqual(self.kinds(q, "", "【결론】\n초과하지 않았습니다. 일요일은 공휴일이 아니므로 감경하지 않습니다.", [], ctx), ["공휴일"])
+        self.assertEqual(self.kinds(q, "", "【결론】\n초과했습니다. 일요일은 공휴일이므로 5dB을 뺍니다. 토요일은 공휴일이 아닙니다.", [], ctx), [])
+        for ok in ("일요일이나 공휴일이 아닌 평일이므로 보정은 없습니다", "일요일은 유급 공휴일이 아니며", "현충일이 일요일과 겹쳐도 대체공휴일에 해당하지 않습니다"):
+            self.assertEqual(self.kinds("평일 오후 2시 공사장 소음", "", "【결론】\n" + ok, [], ctx), [], ok)
+
+    def test_sentence_search(self):
+        import unittest.mock as um
+        row = lambda n, j, t="": {"법령명": n, "조문번호": j, "조문제목": t}
+
+        def fake(q, display=10):
+            if "전입신고" in q:
+                return [row("주민등록법", "0016", "신고기간"), row("주민등록법 시행령", "0023"), row("도로교통법", "0160")]
+            return [row("벌금 등 임시조치법", "0004"), row("도로교통법", "0160"), row("폐기물관리법", "0068")] if "과태료" in q else []
+        q = "이사한 날부터 30일째 되는 날에 전입신고를 했습니다. 특별한 사정은 없었습니다. 과태료가 실제로 얼마 나오나요?"
+        with um.patch.object(main.law_client, "ai_search", fake):
+            got = main._sentence_laws(q)
+            self.assertEqual(list(got), ["주민등록법", "벌금 등 임시조치법"])
+            self.assertEqual(got["주민등록법"][0], (("주민등록법", "0016", ""), "제16조(신고기간)"))
+            self.assertEqual(main._sentence_laws("전입신고 과태료는 얼마인가요?"), {})      # 문장이 하나면 부르지 않음
+
+    def test_no_cjk_grammar(self):
+        import unittest.mock as um
+        import applog
+        import kv_reuse
+        g = ai_client.NO_CJK_GRAMMAR
+        ban = re.compile("[" + g[g.index("^") + 1:g.rindex("]")] + "]")          # 문법과 같은 범위
+        for t in ("显", "排", "を", "飛"):
+            self.assertTrue(ban.search(t), t)
+        self.assertFalse(ban.search("65㏈ 100㎡ ① 「소음ㆍ진동관리법」 제21조 【결론】 ×"))
+        with um.patch.object(ai_client, "LOCAL_SERVER", "llamacpp"), um.patch.dict(ai_client._NO_CJK, {"ok": True}):
+            self.assertEqual((ai_client.free_grammar("answer"), ai_client.free_grammar("review")), (g, ""))
+            sent = []
+
+            class R:
+                def __init__(self, code, d):
+                    self.status_code, self.d, self.text = code, d, "failed to parse grammar"
+
+                def raise_for_status(self):
+                    assert self.status_code == 200
+
+                def json(self):
+                    return self.d
+
+            def post(url, json=None, timeout=0):
+                sent.append("grammar" in json)
+                return R(400, {}) if "grammar" in json else R(200, {"content": "답"})
+            with um.patch.object(kv_reuse, "_post", post), um.patch.object(applog, "warn"), um.patch.object(applog, "llm"):
+                self.assertEqual(kv_reuse.complete(["x"], 0, 10, "answer")[0], "답")
+                self.assertEqual(kv_reuse.complete(["x"], 0, 10, "answer")[0], "답")
+            self.assertEqual(sent, [True, False, False])                  # 거절되면 빼고 다시, 그 뒤로는 안 붙임
+            self.assertTrue(ai_client.grammar_rejected(400, "failed to parse grammar"))      # 이미 꺼진 뒤 거절된 요청도 다시 보냄
+        self.assertEqual(main._strip_amend("일반도(一般圖)와 비산(飛散)먼지(제3호)"), "일반도와 비산먼지(제3호)")
+
+    def test_selection_failure_uses_search_hits(self):
+        import unittest.mock as um
+        f = {"name": "가나법", "target": "eflaw", "level": "법률", "articles": [
+            {"조문번호": str(i), "조문가지번호": "", "조문제목": f"제목{i}", "조문여부": "조문", "구분": "조문", "조문내용": f"제{i}조(제목{i}) 본문{i}번"} for i in range(1, 41)]}
+        flat, got, steps = [(f, a) for a in f["articles"]], {}, []
+
+        def _ans(q, ctx):
+            got["ctx"] = ctx
+            raise ai_client.AiError("stop")
+
+        def _fail(q, c):
+            raise ai_client.AiError("시간 초과")
+        with um.patch.object(ai_client, "answer", _ans), um.patch.object(ai_client, "count_tokens", len), um.patch.object(ai_client, "server_ctx", lambda: 32768), \
+                um.patch.object(ai_client, "answer_overhead_fixed", lambda: 100), um.patch.object(main, "RELATED_CASES", False), \
+                um.patch.object(ai_client, "select_articles", _fail), um.patch.object(main, "SELECT_ARTICLES", True), um.patch.object(main.applog, "warn"):
+            main._ask_after_search(main.AskRequest(question="무엇을 해야 하나요", skip_clarify=True), steps, "", [f], flat, "", {}, None, [("가나법", "0033", ""), ("가나법", "0021", "")])
+        self.assertIn("본문33번", got["ctx"])
+        self.assertIn("본문21번", got["ctx"])
+        self.assertNotIn("본문1번", got["ctx"])
+
+    PENALTY = """┌───────────┬─────┬───────────┐
+│위반사항              │근거법령  │행정처분기준          │
+│                      │          ├──┬───┬────┤
+│                      │          │1차 │2차   │3차     │
+├───────────┼─────┼──┼───┼────┤
+│1) 방지시설을 설치하지│법 제36조 │조업│허가  │        │
+│아니하고 배출시설을   │          │정지│취소  │        │
+│가동한 경우           │          │    │      │        │
+│2) 다음의 행위를 한   │법 제36조 │    │      │        │
+│경우                  │          │    │      │        │
+│  가) 배출허용기준을  │          │경고│조업  │허가취소│
+│초과한 경우           │          │    │정지  │또는폐쇄│
+│  나) 측정을 하지 아니│          │경고│조업  │조업정지│
+│한 경우               │          │    │정지  │30일    │
+└───────────┴─────┴──┴───┴────┘"""
+
+    def test_join_wrapped_rows(self):
+        got = main._compact_bp(self.PENALTY).replace(" ", "").split("\n")
+        self.assertIn("│1)방지시설을설치하지아니하고배출시설을가동한경우│법제36조│조업정지│허가취소││", got)
+        self.assertIn("│가)배출허용기준을초과한경우││경고│조업정지│허가취소또는폐쇄│", got)
+        self.assertIn("│나)측정을하지아니한경우││경고│조업정지│조업정지30일│", got)
+        merged = "┌──┬──┐\n│구분│값  │\n├──┼──┤\n│가. │1)  │\n│    ├──┤\n│    │2)  │\n│나. │3)  │\n└──┴──┘"
+        self.assertIsNone(main._join_rows(merged.split("\n")))                      # 세로로 합친 칸이 있는 표는 건드리지 않음
+
+    def test_join_wrapped_prose(self):
+        t = ("  6) 지정폐기물배출자는 그의 사업장에서 발생하는 지정폐기물 중 폐산·\n\n  폐알칼리·폐유·폐유기용제·폐촉매·폐흡착제·폐흡수제 등을 보관할 때\n\n"
+             "  에는 보관이 시작된 날부터 45일을 초과하여 보관하여서는 아니 된\n\n  다. 다만, 부득이한 사유가 있으면 그러하지 아니하다.\n\n  7) 그 밖의 폐기물은 60일을 초과하여 보관하여서는 아니 된다. 이 경우\n\n  승인을 받는다.")
+        got = main._join_prose(t)
+        one = [x for x in got.split("\n") if x.strip()]
+        self.assertEqual(len(one), 2, one)
+        self.assertRegex(one[0], r"폐산·폐알칼리.*때에는 보관이.*45일.*아니 된다\. 다만")
+        self.assertEqual(re.sub(r"\s", "", t), re.sub(r"\s", "", got))
+
+    def test_pick_rows_rare_word_and_path(self):
+        rows = ["Ⅰ. 일반기준"] + [f"{i}. 위반행위가 둘 이상인 경우 영업정지 처분을 하고 영업정지 기간을 더한다 {i}" for i in range(1, 60)]
+        rows += ["Ⅱ. 개별기준", "3. 식품접객업", "│위반사항│근거 법령│1차 위반│2차 위반│", "│10. 법 제44조를 위반한 경우│법 제75조│││", "│10) 별표 17 제7호카목을 위반한 경우││││",
+                 "│가) 소비기한이 경과된 식품을 조리의 목적으로 보관한 경우││영업정지 15일│영업정지 1개월│"]
+        rows += [f"│{i}) 다른 준수사항을 위반한 경우 {i}││영업정지 7일│영업정지 15일│" for i in range(11, 90)]
+        q = "구청 점검에서 소비기한이 지난 소스를 조리용으로 보관하던 것이 적발됐습니다. 처음 위반인데 영업정지가 며칠인가요?"
+        got = main._fit_keep_notes("\n".join(rows), 1200, main._bp_keywords(q))
+        for w in ("소비기한이 경과된", "Ⅱ. 개별기준", "3. 식품접객업", "10) 별표 17", "1차 위반│2차 위반"):
+            self.assertIn(w, got)
+        self.assertLess(len(got), 1300)
+
+    def test_joint_penalty_only_for_crimes(self):
+        art = lambda n, t, b: {"조문번호": n, "조문가지번호": "", "조문제목": t, "조문여부": "조문", "조문내용": b}
+        law = [{"name": "토양환경보전법", "articles": [art("30", "벌칙", "제30조 500만원 이하의 벌금"), art("31", "양벌규정", "제31조(양벌규정) 업무에 관하여 제27조, 제28조부터 제30조까지의 어느 하나에 해당하는 위반행위를 하면"),
+                art("32", "과태료", "제32조(과태료) ② 200만원 이하의 과태료")]}]
+        a = "【결론】\n200만원 이하의 과태료가 부과되고 법인에도 벌금이 부과됩니다.\n\n【근거】\n「토양환경보전법」 제32조제2항 | 과태료\n「토양환경보전법」 제31조(양벌규정) | 벌금"
+        self.assertEqual(self.kinds("안 받으면?", "", a, law), ["양벌"])
+        self.assertEqual(self.kinds("안 받으면?", "", a + "\n「토양환경보전법」 제27조 | 벌칙", law), [])
+
+    def test_unnumbered_annex(self):
+        n = "○○법 시행령"
+        self.assertEqual(main._bp_refs(n, "과태료의 부과기준은 별표와 같다."), [(n, "별표", "0")])
+        self.assertEqual(main._bp_refs(n, "구청장이 영 별표 2에 따른"), [("○○법 시행령", "별표", "2")])
+        self.assertEqual(main._bp_refs("○○법 시행규칙", "구청장이 영 별표 2에 따른"), [("○○법 시행령", "별표", "2")])
+        self.assertEqual(main._bp_refs(n, "별표 1의 5급 이상"), [(n, "별표", "1")])
+        self.assertEqual(main._bp_refs(n, "별표 1의2 배출시설"), [(n, "별표", "1의2")])
+        self.assertEqual(main._bp_refs(n, "법 제36조제2항제1호 및 별표 4에 따른 감면"), [(n, "별표", "4")])
+        self.assertEqual(main._bp_refs(n, "법 별표 2에 따른"), [("○○법", "별표", "2")])
+        self.assertEqual(main._bp_refs(n, "빗물 배제방법 별표 9에 따라"), [(n, "별표", "9")])
+        self.assertEqual(main._bp_cited_keys("「○○법 시행령」 별표 제2호", [{"name": n}]), [n + "|별표"])
+
+
+    def test_annex_owner(self):
+        r = lambda n, b: main._bp_refs(n, b, "(별표)")
+        rule = "물환경보전법 시행규칙"
+        self.assertEqual(r(rule, "「물환경보전법」(이하 \"법\"이라 한다) 제2조제3호에 따른 기타수질오염원은 별표 1과 같다."), [(rule, "별표", "1")])
+        self.assertEqual(r(rule, "영 별표 13 제2호 및 별표 14에 따른"), [("물환경보전법 시행령", "별표", "13"), ("물환경보전법 시행령", "별표", "14")])
+        self.assertEqual(r(rule, "「하수도법 시행규칙」 별표 1에 따른"), [("하수도법 시행규칙", "별표", "1")])
+        self.assertEqual(r(rule, "「대기환경보전법」 제39조, 같은 법 시행규칙 제52조 및 별표 11"), [("대기환경보전법 시행규칙", "별표", "11")])
+        self.assertEqual(r(rule, "「위험물안전관리법 시행령」 제3조 및 별표 1"), [("위험물안전관리법 시행령", "별표", "1")])
+        self.assertEqual(r(rule, "「중소기업기본법」 제2조에 따른 중소기업의 배출시설은 별표 3의2에 따른다"), [(rule, "별표", "3의2")])
+        self.assertEqual(r("물환경보전법 시행령", "이 영 별표 8"), [("물환경보전법 시행령", "별표", "8")])
+        self.assertEqual(r("건축물의 피난 등의 기준에 관한 규칙", "영 별표 1에 따른"), [(None, "별표", "1")])
+
+    def test_rare_row_survives(self):
+        t = "적용기준\n" + "\n".join(f"{i}) 시설{i:03d} 제조시설 규모 {i}" for i in range(300)).replace("280) 시설280", "280) 세차 또는 세척시설") + "\n비고\n1. 숫자는 분류번호를 말한다."
+        kw = main._bp_keywords("세차장을 하려고 합니다")
+        got = main._fit_keep_notes(t, 3500, kw)
+        self.assertIn("280) 세차 또는 세척시설", got)
+        self.assertIn("비고", got)
+        self.assertLess(len(got), 3700)
+
+    def test_children_not_eaten_by_definitions(self):
+        import unittest.mock as um
+        law, dec = "폐기물관리법", "폐기물관리법 시행령"
+        arts = lambda xs: [{"조문번호": n, "조문가지번호": g, "조문제목": t, "조문여부": "조문", "구분": "조문", "조문내용": f"제{n}조({t}) {b}"} for n, g, t, b in xs]
+        f1 = {"name": law, "target": "eflaw", "level": "법률", "articles": arts([("2", "", "정의", "뜻은 다음과 같다."), ("15", "2", "음식물류 폐기물 배출자의 의무 등", "대통령령으로 정하는 자는 신고한다.")])}
+        f2 = {"name": dec, "target": "eflaw", "level": "시행령", "articles": arts([("2", "", "사업장의 범위", "가"), ("3", "", "지정폐기물의 종류", "나"), ("4", "", "의료폐기물의 종류", "다"),
+              ("5", "", "재활용시설", "라"), ("6", "", "감량화시설", "마"), ("8", "4", "음식물류 폐기물 배출자의 범위", "사업장 규모가 200제곱미터 이상인 음식점")])}
+        dk = main.law_client.dele_key
+        f1["delegated"] = {dk("2", ""): [{"_title": dec, "_jo": n, "_kind_raw": "시행령"} for n in "23456"],
+                           dk("15", "2"): [{"_title": dec, "_jo": "8", "_jo_gaji": "4", "_kind_raw": "시행령"}]}
+        flat = [(f, a) for f in (f1, f2) for a in f["articles"]]
+        got = {}
+
+        def _ans(q, ctx):
+            got["ctx"] = ctx
+            raise ai_client.AiError("stop")
+        with um.patch.object(ai_client, "answer", _ans), um.patch.object(ai_client, "count_tokens", len), um.patch.object(ai_client, "server_ctx", lambda: 32768), \
+                um.patch.object(ai_client, "answer_overhead_fixed", lambda: 100), um.patch.object(main, "RELATED_CASES", False), \
+                um.patch.object(ai_client, "select_articles", lambda q, c: [1, 2]), um.patch.object(main, "SELECT_ARTICLES", True):
+            flat2 = flat + [(f2, {"조문번호": str(50 + i), "조문가지번호": "", "조문제목": f"기타{i}", "조문여부": "조문", "구분": "조문", "조문내용": "x"}) for i in range(8)]
+            main._ask_after_search(main.AskRequest(question="음식점 음식물류 폐기물은 누가 신고하나요", skip_clarify=True), [], "", [f1, f2], flat2, "", {}, None, [])
+        self.assertIn("200제곱미터 이상인 음식점", got["ctx"])
+        self.assertNotIn("재활용시설", got["ctx"])         # 정의 조문이 끌어오는 것은 질문 낱말이 든 2개까지
 
 
 if __name__ == "__main__":
