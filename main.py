@@ -1766,7 +1766,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.89"
+VERSION = "1.90"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -4615,6 +4615,27 @@ def _answer_live(req: AskRequest, q: str, context: str, steps) -> tuple[str, dic
     return text, {"thinking": info}
 
 
+MISSING_LAW = os.getenv("MISSING_LAW", "1") != "0"
+_NOT_GIVEN_RE = re.compile(r"(?:제공된|받은|주어진|제시된)\s*(?:조문|원문|자료)[^.\n]{0,40}(?:없|않|못|어렵|불가)|(?:조문|원문|규정)이\s*(?:필요|없)|확인할\s*수\s*없|확인이\s*불가|확인되지\s*않|포함되어\s*있지\s*않")
+
+
+def _missing_law(text: str, found: list) -> str:
+    """
+    답이 "「질서위반행위규제법」에 규정되어 있으나 제공된 조문에 없다" 고 스스로 적은, 받지 않은 법의 이름. 없으면 "".
+    저장된 답 618개에서 4번 나왔고 그중 3번이 오답이었음(그 법만 있으면 답할 수 있던 것).
+    """
+    nz = lambda x: re.sub(r"[\s·ㆍ]+", "", str(x or ""))
+    have = [nz(f.get("name")) for f in found or [] if f.get("articles")]
+    t = re.sub(r"\*\*|__", "", str(text or ""))
+    for s in re.split(r"(?<=[다요음함]\.)\s|\n", t):
+        if not _NOT_GIVEN_RE.search(s) or not re.search(r"(?:법|법률)(?![가-힣]*(?:인|적))", s):
+            continue
+        for name in _laws_named(s):
+            if not any(nz(name) == h or h.startswith(nz(name)) for h in have):
+                return name
+    return ""
+
+
 def _send_laws(steps, keep: list) -> None:
     """답을 쓰기 전에, 모은 조문을 화면 오른쪽에 먼저 보냅니다(중요한 순서로 최대 16개). 기록·저장본에는 안 들어갑니다."""
     live = getattr(steps, "live", None)
@@ -6574,6 +6595,20 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         text, _think = _answer_live(req, q_for_answer, context, steps)
     except ai_client.AiError as e:
         return _err(str(e))
+    if MISSING_LAW and not getattr(steps, "refetched", False) and not (_user_laws(req) and _laws_mode(req) == "only"):
+        try:
+            _need = _missing_law(text, found)
+        except Exception as e:                            # noqa: BLE001
+            applog.warn(f"빠진 법 확인 실패 — 건너뜁니다: {type(e).__name__}: {e}")
+            _need = ""
+        if _need and isinstance(steps, _LoggedSteps):
+            steps.refetched = True                        # 한 번만
+            steps.append({"name": "빠진 법 더 찾기", "detail": f"답이 '{_need}' 을(를) 받지 못해 확인할 수 없다고 함 → 그 법까지 받아 다시 답함"})
+            steps.live.append(("reset", ""))
+            _again = _ask_sync(req.model_copy(update={"laws": [_need], "laws_mode": "prefer", "skip_clarify": True}), steps)
+            if isinstance(_again, dict) and "【결론】" in str(_again.get("answer") or ""):
+                return _again
+            steps.append({"name": "빠진 법 더 찾기", "detail": "다시 답하지 못해 처음 답을 씁니다"})
     _trunc = applog.last_finish("answer") == "length"
     if ai_client.ANSWER_CONCL_LAST and "【결론】" not in text and len(text) > 80:
         # ★ v1.63 — 결론을 맨 끝에 쓰게 한 뒤로, 출력이 잘리거나 빠뜨리면 【결론】이 없을 수 있습니다. 본문으로 만들어 붙입니다.

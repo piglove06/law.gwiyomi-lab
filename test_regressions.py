@@ -2493,6 +2493,20 @@ class V184(unittest.TestCase):
         self.assertEqual(f("2026년 11월 24일까지입니다."), [])                     # 어느 기간으로 센 것인지 모름
         self.assertEqual(f("14일과 30일을 더해 2026년 12월 24일까지입니다."), [])
 
+    def test_missing_law_is_fetched_and_answered_again(self):
+        """답이 스스로 "「질서위반행위규제법」에 있으나 제공된 조문에 없다" 고 하면 그 법을 받아 다시 답함."""
+        import unittest.mock as um
+        F = [{"name": "도로교통법", "articles": [{"조문번호": "1"}]}, {"name": "도로교통법 시행령", "articles": [{"조문번호": "1"}]}]
+        with um.patch.object(main, "_laws_named", lambda s, limit=3: [x for x in ("질서위반행위규제법", "도로교통법") if x in s]):
+            f = lambda t: main._missing_law(t, F)
+            self.assertEqual(f("2. 가산금 비율은 「질서위반행위규제법」에 규정되어 있으나, 제공된 조문 원문에 해당 규정이 포함되어 있지 않습니다."), "질서위반행위규제법")
+            self.assertEqual(f("「질서위반행위규제법」 제24조에 따라 가산금을 냅니다."), "")
+            self.assertEqual(f("「도로교통법」의 해당 규정은 제공된 조문에서 확인할 수 없습니다."), "")      # 이미 받은 법
+            self.assertEqual(f("기한은 제공된 조문에서 확인할 수 없습니다. 「질서위반행위규제법」을 참고하세요."), "")      # 다른 문장
+        src = open(main.__file__, encoding="utf-8").read()
+        self.assertIn('"laws_mode": "prefer", "skip_clarify": True', src)
+        self.assertIn('getattr(steps, "refetched", False)', src)
+
     def test_ministry_answer_keeps_the_conclusion(self):
         """부처 회신은 인사말로 시작하고 결론이 뒤에 있음 → 앞 480자만 넣으면 정작 답이 잘렸음(해석16)."""
         s = "○ 안녕하십니까? 환경보전에 대한 귀하의 관심에 감사드립니다. 귀하께서 국민신문고를 통해 질의하신 민원에 대하여 아래와 같이 안내드립니다. ○ 위탁업소만 변경하는 경우는 제외됩니다. ○ 만족스러운 답변이 되었기를 바라며, 궁금하신 사항은 폐자원관리과(044-000-0000)로 연락주시면 안내해 드리도록 하겠습니다. 감사합니다. [본 회신내용은 해당 질의에만 국한되며 다른 해석이 있을 수 있습니다.]"
