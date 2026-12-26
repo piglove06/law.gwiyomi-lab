@@ -23,6 +23,7 @@ import answer_cache  # noqa: E402
 import eval_run  # noqa: E402
 import intent  # noqa: E402
 import law_client  # noqa: E402
+import kv_reuse
 import main  # noqa: E402
 
 
@@ -1710,7 +1711,7 @@ class V176(unittest.TestCase):
         flat = [(f, a) for a in arts]
         got = {}
 
-        def _ans(q, ctx):
+        def _ans(q, ctx, **k):
             got["ctx"] = ctx
             raise ai_client.AiError("stop")
         with um.patch.object(ai_client, "answer", _ans), um.patch.object(ai_client, "count_tokens", len), \
@@ -1864,7 +1865,7 @@ class V177(unittest.TestCase):
             {"조문번호": str(i), "조문가지번호": "", "조문제목": f"제목{i}", "조문여부": "조문", "구분": "조문", "조문내용": f"제{i}조(제목{i}) 본문{i}번"} for i in range(1, 41)]}
         flat, got, steps = [(f, a) for a in f["articles"]], {}, []
 
-        def _ans(q, ctx):
+        def _ans(q, ctx, **k):
             got["ctx"] = ctx
             raise ai_client.AiError("stop")
 
@@ -1976,7 +1977,7 @@ class V177(unittest.TestCase):
         flat = [(f, a) for f in (f1, f2) for a in f["articles"]]
         got = {}
 
-        def _ans(q, ctx):
+        def _ans(q, ctx, **k):
             got["ctx"] = ctx
             raise ai_client.AiError("stop")
         with um.patch.object(ai_client, "answer", _ans), um.patch.object(ai_client, "count_tokens", len), um.patch.object(ai_client, "server_ctx", lambda: 32768), \
@@ -1986,6 +1987,99 @@ class V177(unittest.TestCase):
             main._ask_after_search(main.AskRequest(question="음식점 음식물류 폐기물은 누가 신고하나요", skip_clarify=True), [], "", [f1, f2], flat2, "", {}, None, [])
         self.assertIn("200제곱미터 이상인 음식점", got["ctx"])
         self.assertNotIn("재활용시설", got["ctx"])         # 정의 조문이 끌어오는 것은 질문 낱말이 든 2개까지
+
+
+class V178Think(unittest.TestCase):
+    """v1.78 — 추론(생각을 먼저 쓰게 하기)과 쓰는 대로 보여주기."""
+    T36 = ("<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", "<|im_end|>\n")
+    T4 = ("<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n<think></think>", "<|im_end|>\n")
+
+    def test_tags(self):
+        h, o, c = kv_reuse.think_tags(*self.T36[:2], "low")
+        self.assertEqual((h, o, c), (self.T36[0], "<|im_end|>\n<|im_start|>assistant\n<think>\n", "\n</think>\n\n"))
+        h, o, c = kv_reuse.think_tags(*self.T4[:2], "xhigh")
+        self.assertIn("Reasoning effort is set to xhigh.", h)
+        self.assertTrue(o.endswith("<think>") and c == "</think>")
+        self.assertIsNone(kv_reuse.think_tags("a", "<|im_end|>\n<|im_start|>assistant\n", "low"))
+
+    def _run(self, stop, think, budget=300, fail=False):
+        import unittest.mock as um
+        calls, live = [], []
+
+        def comp(parts, temp, n, stage, **k):
+            calls.append((stage, n, list(parts), k))
+            if fail and stage == "answer":
+                raise RuntimeError("끊김")
+            t = think if stage == "think" else "【결론】\n답"
+            k["on_text"](t)
+            kv_reuse._TL.stop = stop if stage == "think" else "eos"
+            return t, [7, 8], 0
+        with um.patch.object(kv_reuse, "template", lambda: self.T36), um.patch.object(kv_reuse, "enabled", lambda: True), \
+                um.patch.object(kv_reuse, "_prefix_parts", lambda st, full: ([1, 2, "꼬리"], True)), um.patch.object(kv_reuse, "complete", comp), \
+                um.patch.object(kv_reuse, "_stream_ids", lambda t: [70, 80]):
+            got = kv_reuse.think_call("지시", 0.3, 900, budget, "low", lambda k, t: live.append((k, t)))
+        return got, calls, live
+
+    def test_two_steps(self):
+        (text, info), calls, live = self._run("word", "제12조를 본다.\n")
+        self.assertEqual([(c[0], c[1]) for c in calls], [("think", 300), ("answer", 900)])
+        self.assertEqual(calls[1][2], [1, 2, "꼬리", 70, 80, "</think>\n\n"])        # 줄바꿈이 겹치지 않음, 읽은 상태에 이어 씀
+        self.assertEqual(calls[1][3]["slot"], 0)
+        self.assertEqual([k for k, _ in live], ["think", "think", "answer"])
+        self.assertTrue(info["text"].endswith("제12조를 본다.") and not info["cut"])
+        self.assertIn("【결론】", text)
+
+    def test_cut_at_budget(self):
+        (_, info), calls, _ = self._run("limit", "생각하다가 끊")
+        self.assertTrue(info["cut"])
+        self.assertEqual(calls[1][2][-1], kv_reuse.THINK_CUT + "\n</think>\n\n")
+
+    def test_failure_clears_screen(self):
+        got, _, live = self._run("word", "생각", fail=True)
+        self.assertIsNone(got)
+        self.assertEqual(live[-1], ("reset", ""))
+
+    def test_live_msgs(self):
+        buf = [("think", "가"), ("think", "나"), ("answer", "다"), ("reset", ""), ("reset", ""), ("answer", "라")]
+        msgs, n = main._live_msgs(buf, 0)
+        self.assertEqual([(m["k"], m["t"]) for m in msgs], [("think", "가나"), ("answer", "다"), ("reset", ""), ("reset", ""), ("answer", "라")])
+        self.assertEqual(main._live_msgs(buf, n), ([], 6))
+
+    def test_level(self):
+        import unittest.mock as um
+        lv = lambda v: main._think_level(main.AskRequest(question="q", think=v))
+        with um.patch.object(main, "THINK_DEFAULT", "off"):
+            self.assertEqual([lv(v) for v in ("", "off", "low", "HIGH", "이상한값")], ["", "", "low", "high", ""])
+        with um.patch.object(main, "THINK_DEFAULT", "mid"):
+            self.assertEqual([lv(v) for v in ("", "off", "low")], ["mid", "", "low"])
+
+    def test_answer_cache_separates_levels(self):
+        import answer_cache
+        k = lambda v: answer_cache._path_key("", "", answer_cache._think(main.AskRequest(question="q", think=v)))
+        self.assertEqual(k(""), k("off"))
+        self.assertEqual(k(""), "|")                      # 예전 기록과 같은 열쇠
+        self.assertEqual(len({k("off"), k("low"), k("mid"), k("high")}), 4)
+
+    def test_split_characters(self):
+        """스트림이 마지막 토큰만 알려 준 글자('뷁' = 토큰 3개)의 나머지를 채움. 못 되돌리면 글자 그대로."""
+        import unittest.mock as um
+
+        class R:
+            def __init__(self, d): self.d = d
+            def raise_for_status(self): pass
+            def json(self): return self.d
+        b = "뷁".encode()
+        table = {1: "가".encode(), 2: b[:1], 3: b[1:2], 4: b[2:]}
+
+        def post(url, json=None, timeout=0):
+            if url.endswith("/tokenize"):
+                return R({"tokens": [{"id": 1, "piece": "가"}, {"id": 2, "piece": list(b[:1])}, {"id": 3, "piece": list(b[1:2])}, {"id": 4, "piece": list(b[2:])}]})
+            return R({"content": b"".join(table[i] for i in json["tokens"]).decode("utf-8", "replace")})
+        with um.patch.object(kv_reuse, "_post", post), um.patch.object(kv_reuse, "_root", lambda: ""):
+            kv_reuse._TL.chunks = [("가", [1]), ("뷁", [4])]
+            self.assertEqual(kv_reuse._stream_ids("가뷁"), [1, 2, 3, 4])
+            kv_reuse._TL.chunks = [("가", [1]), ("뷁", [])]
+            self.assertEqual(kv_reuse._stream_ids("가뷁"), ["가뷁"])
 
 
 if __name__ == "__main__":

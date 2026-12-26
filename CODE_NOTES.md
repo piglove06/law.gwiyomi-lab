@@ -278,6 +278,9 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 ### ai_client.py :: ANSWER_CONCL_LAST
 - 【결론】을 답 맨 끝에 쓰게 할지(v1.63, 기본 켬, .env `ANSWER_CONCL_LAST=0` 으로 예전 순서). 생각 모드를 끈 모델이 결론을 먼저 정하면 뒤 계산과 어긋나서. 끄면 지시문이 예전과 똑같음(테스트로 고정).
 
+### ai_client.py :: THINK_LEVELS
+- 화면의 세기 → (생각 상한 토큰, Qwen4 effort)(v1.78). 남은 자리에서 답 몫(최대 2,500토큰)을 뺀 만큼으로 줄이고, `THINK_MIN` 보다 적으면 추론 없이 답함.
+
 ### ai_client.py :: answer_prompt
 - 답변 지시문 채우기. `ANSWER_PROMPT` 의 형식 부분(`{concl_first}`·`{concl_last}`·`{verdict_order}`)을 `_ORDER_LAST`/`_ORDER_FIRST` 로 채움. main 의 토큰 세기도 이것을 씀 — `ANSWER_PROMPT.format(...)` 을 직접 부르면 빈 자리 때문에 오류.
 
@@ -919,6 +922,9 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 ### main.py :: _UI_VER
 - `_ui_version` 의 기억(파일 시각·값).
 
+### main.py :: _live_msgs
+- 쓰는 중인 글(추론·답) 조각을 0.25초마다 모아 {"live": {"k", "t"}} 한 줄로 보냄(v1.78). 단계 목록(progress)과 따로 두어 기록·저장본에는 안 들어감. "reset" 은 호출이 실패해 다른 길로 다시 부를 때 화면을 비우라는 뜻.
+
 ### main.py :: _public_result
 - 응답(화면·answer_cache 저장·평가 보고서)으로 나가기 전에 조문의 `별표전문` 을 뺌(v1.60). 검색 캐시에 든 원본 dict 는 건드리지 않고 겉만 새로 만듦. `/api/detail` 도 같은 처리.
 
@@ -1141,6 +1147,16 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 
 ### kv_reuse.py :: answer_call
 - ① 답변 → 검토 이어 쓰기용으로 생성 토큰을 기억.
+
+### kv_reuse.py :: think_call
+- 생각과 답을 두 번에 나눠 부름(v1.78). 서버의 `reasoning_budget_tokens` 를 안 쓴 이유: `<think>` 를 모델이 직접 써야 세기 시작하는데, 우리는 `<think>` 까지 넣어 보내므로 세지 않음.
+- 두 번째 호출이 상태를 이어 쓰려면 생각의 토큰이 한 개도 틀리면 안 됨(Qwen3.6 은 되감기 불가) → `_stream_ids`.
+
+### kv_reuse.py :: _stream_ids
+- 스트림은 여러 토큰으로 나뉜 글자의 마지막 토큰만 알려 줌(250토큰 중 7~56개 빠짐). 글을 `/tokenize with_pieces` 로 다시 나눠 채우고 `/detokenize` 로 똑같은지 확인. 실제 llama-server 로 250/250 복원 확인(12-26).
+
+### kv_reuse.py :: think_tags
+- 생각을 끈 템플릿에서 여는·닫는 부분을 만듦. 모델마다 줄바꿈이 다름(3.6 은 `<think>\n`, Qwen4 는 `<think>`)이라 서버가 준 템플릿을 그대로 따름.
 
 ### kv_reuse.py :: chain_call
 - ① 이어 쓰기는 기본 꺼짐(v1.49a, `_chain_enabled`: 같은 대화에서 자기 답을 검토하면 '문제 없음'이 늘어 해석 15/19 → 12/19). 켜기: flags/kv_chain_on 또는 KV_CHAIN=1.

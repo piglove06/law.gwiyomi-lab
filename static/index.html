@@ -84,6 +84,23 @@
   .answer.draft{border-style:dashed}
   .draftbar{display:flex;align-items:center;gap:9px;margin-bottom:12px;font-size:12.5px;color:var(--note);white-space:normal}
   .draftbar .spin{width:14px;height:14px;border-width:2px}
+  .answer.draft.wrong{opacity:.55}
+
+  /* v1.78 추론 — 켜기 버튼·세기, 답 위의 생각 상자 */
+  .think-ctl{display:inline-flex;align-items:center;border:1px solid var(--rule);border-radius:3px;background:var(--card);overflow:hidden}
+  .think-ctl button{background:none;color:var(--note);font-weight:500;padding:8px 12px;border-radius:0}
+  .think-ctl button:hover{background:var(--rule)}
+  .think-ctl button[aria-pressed="true"]{background:var(--accent);color:#fff;font-weight:600}
+  .think-ctl .lv{display:none;border-left:1px solid var(--rule)}
+  .think-ctl.on .lv{display:inline-block}
+  .think-ctl .lv[aria-pressed="true"]{background:none;color:var(--accent);box-shadow:inset 0 -2px 0 var(--accent)}
+  .think{margin:0 0 14px;border-left:2px solid var(--rule);padding-left:12px;white-space:normal}
+  .think summary{cursor:pointer;font-size:12.5px;color:var(--note);display:flex;align-items:center;gap:8px;list-style:none}
+  .think summary::-webkit-details-marker{display:none}
+  .think summary::before{content:"▸";font-size:11px}
+  .think[open] summary::before{content:"▾"}
+  .think .spin{width:12px;height:12px;border-width:2px}
+  .think-body{margin-top:8px;max-height:260px;overflow-y:auto;white-space:pre-wrap;font-size:12.5px;line-height:1.65;color:var(--note)}
 
   /* 답변 안의 강조.
      서버가 **수치** / __의무__ 로 표시한 것을 화면에서 눈에 띄게 합니다.
@@ -345,7 +362,7 @@
     /* 화면에서만 쓰는 것들은 인쇄에서 제외 */
     #hammy, .seed, .egs, .lawpick, .tools, .acts, .clarify,
     #copy, #clearhist, #pdf, .fullbtn, .hist, footer .cav{ display:none !important; }
-    textarea, select, button{ display:none !important; }
+    textarea, select, button, .think{ display:none !important; }
 
     body{ background:#fff; color:#000; font-size:10.5pt; cursor:auto }
     .wrap{ display:block; min-height:0 }
@@ -414,6 +431,13 @@
         <option value="ordin">성남시 조례만</option>
         <option value="expc">법령해석례만</option>
       </select>
+      <!-- v1.78 — 추론: 답을 쓰기 전에 생각을 먼저 쓰게 함. 세기는 생각 길이 -->
+      <div class="think-ctl" id="thinkCtl" title="답을 쓰기 전에 AI 가 조문을 따져 보는 과정을 먼저 쓰게 합니다. 세기가 높을수록 오래 생각합니다">
+        <button type="button" id="thinkBtn" aria-pressed="false">추론</button>
+        <button type="button" class="lv" data-lv="low" aria-pressed="true">낮음</button>
+        <button type="button" class="lv" data-lv="mid" aria-pressed="false">보통</button>
+        <button type="button" class="lv" data-lv="high" aria-pressed="false">높음</button>
+      </div>
       <button id="go"><span id="btnspin" style="display:none">◌ </span><span id="btntext">조문 찾기</span></button>
     </div>
     <div class="egs">
@@ -947,7 +971,7 @@ function renderHistory(){
     // v1.64 — 지금 질문의 되묻기 양식이 남아 있으면 기록과 섞여 보입니다(먼저 답하고 묻기 양식 포함)
     $("clarify").innerHTML = "";
     if($("clarifyAfter")) $("clarifyAfter").innerHTML = "";
-    $("answer").innerHTML = renderAnswer(h.answer);
+    $("answer").innerHTML = thinkBox(h.thinking) + renderAnswer(h.answer);
     $("answer").className = "answer";
     CURRENT_LAWS = h.laws || [];
     LAST_RESULT = {
@@ -1029,6 +1053,79 @@ function clearPanels(msg){
   if($("cases")) $("cases").innerHTML = m;
 }
 
+// ── 추론(v1.78) ─────────────────────────────────
+const THINK_NAME = {low:"낮음", mid:"보통", high:"높음"};
+let THINK = {on:false, lv:"low"};
+try{ THINK = {...THINK, ...JSON.parse(localStorage.getItem("lawfinder_think") || "{}")}; }catch(_){}
+if(!THINK_NAME[THINK.lv]) THINK.lv = "low";
+function thinkLevel(){ return THINK.on ? THINK.lv : "off"; }
+function drawThink(){
+  $("thinkCtl").classList.toggle("on", THINK.on);
+  $("thinkBtn").setAttribute("aria-pressed", THINK.on);
+  document.querySelectorAll("#thinkCtl .lv").forEach(b => b.setAttribute("aria-pressed", b.dataset.lv === THINK.lv));
+}
+function setThink(v){
+  THINK = {...THINK, ...v}; drawThink();
+  try{ localStorage.setItem("lawfinder_think", JSON.stringify(THINK)); }catch(_){}
+}
+$("thinkBtn").onclick = () => setThink({on: !THINK.on});
+document.querySelectorAll("#thinkCtl .lv").forEach(b => { b.onclick = () => setThink({lv: b.dataset.lv}); });
+drawThink();
+
+// 다 끝난 추론: 접어 두고, 누르면 펼칩니다.
+function thinkBox(t){
+  if(!t || !t.text) return "";
+  return `<details class="think"><summary>추론 과정 · ${esc(THINK_NAME[t.level] || "")} · ${esc(t.sec)}초</summary>`
+       + `<div class="think-body">${esc(t.text)}${t.cut ? "\n\n(길이 한도에서 멈추고 답을 썼습니다)" : ""}</div></details>`;
+}
+
+// 서버가 쓰는 대로 보내는 글(추론 → 답 초안)을 답변 칸에 이어 보여줍니다. 최종 답이 오면 통째로 바뀝니다.
+// 기록·PDF·복사 대상(LAST_RESULT)에는 넣지 않습니다.
+function liveWriter(){
+  const box = $("answer"), t0 = {t: 0};
+  let think = "", ans = "", bar = "", opened = null, shown = false;
+  const secs = () => Math.round((Date.now() - t0.t) / 1000);
+  function draw(){
+    const old = box.querySelector(".think-body");
+    const stick = !old || old.scrollHeight - old.scrollTop - old.clientHeight < 40;     // 위로 올려 읽는 중이면 따라 내리지 않음
+    const top = old ? old.scrollTop : 0;
+    const det = box.querySelector(".think");
+    if(det && det.dataset.phase === (ans ? "done" : "run")) opened = det.open;          // 사용자가 직접 접거나 편 상태 유지
+    else opened = null;
+    const isOpen = opened === null ? !ans : opened;
+    box.innerHTML =
+      (think ? `<details class="think" data-phase="${ans ? "done" : "run"}"${isOpen ? " open" : ""}><summary>`
+               + (ans ? "추론 과정" : '<div class="spin"></div>추론 중 · ' + secs() + "초")
+               + `</summary><div class="think-body">${esc(think)}</div></details>` : "")
+      + (ans ? `<div class="draftbar"><div class="spin"></div><span>${esc(bar)}</span></div>` + renderAnswer(ans) : "");
+    const now = box.querySelector(".think-body");
+    if(now) now.scrollTop = stick ? now.scrollHeight : top;
+  }
+  return {
+    add(m){
+      if(!t0.t) t0.t = Date.now();
+      if(m.k === "reset"){ think = ans = ""; t0.t = 0; return; }
+      if(!shown){                    // 답변 칸이 화면 아래에 있으므로 글이 나오기 시작할 때 한 번만 데려감
+        shown = true;
+        box.previousElementSibling.scrollIntoView({block:"start", behavior:"smooth"});
+      }
+      if(m.k === "think") think += m.t;
+      else { ans += m.t; bar = "답을 쓰는 중입니다. 다 쓰면 조문 원문과 대조합니다"; }
+      box.className = "answer draft";
+      draw();
+    },
+    step(p){
+      if(p.draft){
+        ans = p.draft; bar = "초안입니다. 조문 원문과 대조하는 중이라 내용이 바뀔 수 있습니다";
+        box.className = "answer draft"; draw();
+      }else if(ans && p.name === "다시 쓰는 중"){
+        bar = "대조하다가 틀린 곳을 찾아 다시 쓰는 중입니다. 아래 초안은 참고하지 마세요";
+        box.className = "answer draft wrong"; draw();
+      }
+    }
+  };
+}
+
 async function ask(skipClarify, extra, round){
   const base = $("q").value.trim();
   if(!base) return;
@@ -1062,7 +1159,7 @@ async function ask(skipClarify, extra, round){
   $("answer").innerHTML =
     '<div class="loading"><div class="spin"></div>' +
     '<div>법제처에서 조문을 가져와 답변을 만들고 있습니다<span class="dots"></span><br>' +
-    '<span style="font-size:12px">보통 1~2분 걸립니다. 답을 다 쓰면 검토 중인 초안을 먼저 보여 드립니다</span></div></div>';
+    '<span style="font-size:12px">보통 1분 안팎 걸립니다. 답은 쓰는 대로 여기에 나옵니다</span></div></div>';
   $("cites").innerHTML = '<div class="loading"><div class="spin"></div><div>조문 번호를 대조하는 중<span class="dots"></span></div></div>';
   $("laws").innerHTML =
     '<div class="loading"><div class="spin"></div><div>조문 원문을 불러오는 중<span class="dots"></span></div></div>';
@@ -1078,7 +1175,7 @@ async function ask(skipClarify, extra, round){
       // question 에는 질문 본문만 넣습니다. 조건은 answered 로 따로 보냅니다.
       // (질문에 조건을 섞으면 서버의 검색 캐시 키가 매번 달라집니다)
       body: JSON.stringify({question: base, target: $("target").value,
-                            skip_clarify: !!skipClarify,
+                            skip_clarify: !!skipClarify, think: thinkLevel(),
                             answered: extra || "", round: round || 0,
                             laws: lawsPicked, laws_mode: lawsMode,
                             prev_question: prevSent ? prevSent.q : "",
@@ -1109,6 +1206,7 @@ async function ask(skipClarify, extra, round){
       const reader = res.body.getReader();
       const dec = new TextDecoder();
       const live = [];
+      const wr = liveWriter();
       let buf = "";
       data = null;
 
@@ -1123,14 +1221,10 @@ async function ask(skipClarify, extra, round){
           let msg;
           try{ msg = JSON.parse(ln); }catch(_){ continue; }
           if(msg.ping) continue;
+          if(msg.live){ wr.add(msg.live); continue; }
           if(msg.progress){
-            if(msg.progress.draft){
-              // v1.76 — 검토가 끝나기 전 초안. 최종 답이 오면 통째로 바뀝니다. 기록·PDF·복사 대상(LAST_RESULT)에는 넣지 않습니다.
-              $("answer").className = "answer draft";
-              $("answer").innerHTML = '<div class="draftbar"><div class="spin"></div><span>초안입니다. 조문 원문과 대조하는 중이라 내용이 바뀔 수 있습니다</span></div>'
-                + renderAnswer(msg.progress.draft);
-              delete msg.progress.draft;
-            }
+            wr.step(msg.progress);
+            delete msg.progress.draft;
             live.push(msg.progress);
             $("steps-wrap").style.display = "block";
             $("steps").innerHTML = live.map(st =>
@@ -1175,7 +1269,7 @@ async function ask(skipClarify, extra, round){
 
     $("answer").className = "answer";
     // 근거를 확인하지 못한 내용이 있으면 답변 위에 먼저 경고를 답니다.
-    $("answer").innerHTML = renderWarnings(data.warnings) + renderAnswer(data.answer);
+    $("answer").innerHTML = thinkBox(data.thinking) + renderWarnings(data.warnings) + renderAnswer(data.answer);
     CURRENT_LAWS = data.laws || [];
     // PDF 는 결재·민원 안내에 쓰이는 기록입니다.
     // 화면에만 경고를 띄우고 PDF 에 빠지면, 근거 없는 수치가 그대로 문서로 남습니다.
@@ -1207,6 +1301,7 @@ async function ask(skipClarify, extra, round){
                  + (extra ? " / " : "") : "") + (extra || ""),
       // 기록에서 다시 열어볼 때도 경고가 함께 보이도록 붙여 저장합니다.
       answer: warnHead + (data.answer || ""),
+      thinking: data.thinking ? {...data.thinking, text: String(data.thinking.text || "").slice(0, 8000)} : undefined,
       laws: slimLaws(data.laws, data.cited_keys),      // v1.35 — 인용 조문만 (저장 한도)
       citations: data.citations || [],
       references: data.references || [],
@@ -1479,7 +1574,7 @@ $("clearhist").onclick = () => {
 // ★ v1.64 — 화면 판 번호. 서버가 지금 디스크의 index.html 에서 이 값을 읽어 돌려주므로(api_version 의 ui),
 //   다르면 브라우저가 예전 화면을 들고 있는 것입니다. 예전에는 서버 버전(VERSION)과 비교해 v1.50 부터
 //   늘 "파이썬 파일도 교체하세요" 가 빨갛게 떴습니다. index.html 을 바꾸면 이 값을 올리세요.
-const UI_VERSION = "1.77";
+const UI_VERSION = "1.78";
 fetch("/api/version").then(r => r.json()).then(d => {
   if(d.ui && d.ui !== UI_VERSION){
     $("vbadge").innerHTML =

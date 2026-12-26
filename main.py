@@ -1014,7 +1014,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.77"
+VERSION = "1.78"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -1136,6 +1136,7 @@ class AskRequest(BaseModel):
     prev_conclusion: str = ""
     prev_answered: str = ""     # v1.58 — 앞 질문에서 되묻기로 확인된 조건("질문: 답 / …")
     use_cache: bool = True      # v1.41 — false 면 '같은 질문 결과 불러오기'를 묻지 않음(eval_run 이 씀)
+    think: str = ""             # v1.78 — 추론 세기 "low"/"mid"/"high". "off" = 끔, 비우면 settings.env THINK_DEFAULT
 
 
 CITE_RE = re.compile(
@@ -2493,8 +2494,14 @@ async def api_ask(req: AskRequest):
         task = loop.run_in_executor(None, _ask_logged, req, progress)
         sent = 0
         idle = 0
+        n_live = 0
         while not task.done():
             await asyncio.sleep(0.25)
+            msgs, n_live = _live_msgs(progress.live, n_live)      # 쓰는 중인 글(추론·답변). 단계보다 먼저 보내야 순서가 맞음
+            for m in msgs:
+                yield json.dumps({"live": m}, ensure_ascii=False) + "\n"
+            if msgs:
+                idle = 0
             if sent < len(progress):
                 while sent < len(progress):
                     yield json.dumps({"progress": progress[sent]},
@@ -3383,7 +3390,7 @@ def _ask_article(req, steps, it):
     q = (req.question + "\n(질문 유형: 조문 조회 — 이 조문의 내용을 항·호 순서대로 쉽게 풀어 설명한다. "
          "다른 조문·하위법령·별표에 넘기는 부분은 넘긴다는 사실만 적고 내용을 지어내지 않는다)")
     try:
-        text = ai_client.answer(q, context)
+        text, _think = _answer_live(req, q, context, steps)
     except ai_client.AiError as e:
         return _err(str(e))
     if it.gaji:
@@ -3394,7 +3401,7 @@ def _ask_article(req, steps, it):
     return {
         "steps": steps, "answer": text, "laws": [f], "citations": cites, "cases": [],
         "cited_keys": [f"{n}|{j}|{g}" for n, j, g in hitk],
-        "references": [], "warnings": [],
+        "references": [], "warnings": [], **_think,
         "intent": it.as_dict(),
         "debug": {"flat_n": len(arts_all), "picked_n": 1,
                   "context_keys": [_ctx_key(f, a)], "dropped_keys": []},
@@ -3402,7 +3409,11 @@ def _ask_article(req, steps, it):
 
 
 class _LoggedSteps(list):
-    """steps.append 할 때마다 서버 로그에도 한 줄 남깁니다 (applog.step)."""
+    """steps.append 할 때마다 서버 로그에도 한 줄 남깁니다 (applog.step). live 는 쓰는 중인 글 조각(화면에만 보냄)."""
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.live: list = []
 
     def append(self, item):
         super().append(item)
@@ -3410,6 +3421,39 @@ class _LoggedSteps(list):
             applog.step(item.get("name", ""), item.get("detail"))
         except Exception:                                  # noqa: BLE001
             pass
+
+
+THINK_DEFAULT = os.getenv("THINK_DEFAULT", "off").strip().lower()
+
+
+def _think_level(req: AskRequest) -> str:
+    """이번 질문의 추론 세기("low"/"mid"/"high"). 끄면 ""."""
+    v = (getattr(req, "think", "") or THINK_DEFAULT).strip().lower()
+    return v if v in ai_client.THINK_LEVELS else ""
+
+
+def _answer_live(req: AskRequest, q: str, context: str, steps) -> tuple[str, dict]:
+    """답변을 만들며 쓰는 대로 화면에 보냅니다. (답, 응답에 넣을 {"thinking": …} 또는 {})."""
+    live = getattr(steps, "live", None)
+    info: dict = {}
+    text = ai_client.answer(q, context, think=_think_level(req), info=info,
+                            on_text=(lambda k, t: live.append((k, t))) if live is not None else None)
+    if not info:
+        return text, {}
+    steps.append({"name": "추론", "detail": f"{ai_client.THINK_NAMES[info['level']]} · {info['tokens']:,}토큰 · {info['sec']}초"
+                  + (" · 길이 한도에서 끊고 답을 씀" if info.get("cut") else "")})
+    return text, {"thinking": info}
+
+
+def _live_msgs(live: list, sent: int) -> tuple[list, int]:
+    """아직 안 보낸 글 조각을 종류별로 이어 붙여 [{"k", "t"}…] 로. 두 번째 값은 다음에 볼 위치."""
+    out, n = [], len(live)
+    for k, t in live[sent:n]:
+        if out and out[-1]["k"] == k and k != "reset":
+            out[-1]["t"] += t
+        else:
+            out.append({"k": k, "t": t})
+    return out, n
 
 
 def _scope_note(req: AskRequest, result) -> None:
@@ -5196,7 +5240,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             applog.warn(f"참고 사례 검색 시작 실패 — 건너뜁니다: {e}")
 
     try:
-        text = ai_client.answer(q_for_answer, context)
+        text, _think = _answer_live(req, q_for_answer, context, steps)
     except ai_client.AiError as e:
         return _err(str(e))
     _trunc = applog.last_finish("answer") == "length"
@@ -5260,6 +5304,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                                                "필요한 블록만 간결하게 처음부터 다시 쓴다"}]
             _probs0 = [dict(p) for p in probs]
             if probs:
+                steps.append({"name": "다시 쓰는 중", "detail": " / ".join(f"[{p['kind']}] {p['fix'][:60]}" for p in probs[:3])})
                 text2 = ai_client.answer_revised(q_for_answer, context, probs)
                 _trunc2 = applog.last_finish("answer") == "length"
                 if _neg and "【결론】" in text2:
@@ -5401,7 +5446,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         "references": [r for r, _ in sorted(refs.items(), key=lambda x: -x[1])][:12],
         "warnings": warnings,
         "intent": it.as_dict(),
-        **_pending,
+        **_pending, **_think,
         "debug": {
             "draft": _draft0[:6000] if _rewritten else "", "problems": _probs0,
             "flat_n": len(flat),

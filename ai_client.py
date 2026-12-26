@@ -498,7 +498,7 @@ NO_CJK_GRAMMAR = "root ::= [^\\u3040-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf90
 
 def free_grammar(stage: str) -> str:
     """글로 쓰는 단계(답변·결론 다시 쓰기)에 붙일 출력 문법. 껐거나 서버가 거절했으면 ""."""
-    return NO_CJK_GRAMMAR if _NO_CJK["ok"] and LOCAL_SERVER == "llamacpp" and stage in ("answer", "concl_fix") else ""
+    return NO_CJK_GRAMMAR if _NO_CJK["ok"] and LOCAL_SERVER == "llamacpp" and stage in ("answer", "think", "concl_fix") else ""
 
 
 def grammar_rejected(code: int, body: str) -> bool:
@@ -1238,18 +1238,45 @@ def _tidy_answer(text: str) -> str:
     return t
 
 
-def answer(question: str, context: str) -> str:
-    """조문 원문을 근거로 답변 생성."""
+# 추론(답을 쓰기 전에 생각을 먼저 쓰게 함). 화면의 세기 → (생각 길이 상한 토큰, Qwen4 의 reasoning effort)
+THINK_NAMES = {"low": "낮음", "mid": "보통", "high": "높음"}
+_THINK_TOK = [int(x) for x in re.findall(r"\d+", os.getenv("THINK_TOKENS", "600,1500,4000"))]
+_THINK_TOK = _THINK_TOK if len(_THINK_TOK) == 3 else [600, 1500, 4000]
+THINK_LEVELS = {k: (n, e) for k, n, e in zip(THINK_NAMES, _THINK_TOK, ("low", "high", "xhigh"))}
+THINK_MIN = 200                     # 자리가 이보다 적게 남으면 추론 없이 답함
+
+
+def answer(question: str, context: str, think: str = "", on_text=None, info: dict | None = None) -> str:
+    """
+    조문 원문을 근거로 답변 생성.
+    think: "low"/"mid"/"high" 면 생각을 먼저 쓰게 합니다. on_text(종류, 글): 쓰는 대로 넘겨 받을 함수(종류 think/answer/reset).
+    info 를 주면 생각한 글·시간·토큰 수를 담아 돌려줍니다.
+    """
     prompt = answer_prompt(question, context)
     if LOCAL_SERVER == "llamacpp" and kv_reuse.enabled():
         try:
             _room = server_ctx() - (count_tokens(prompt) + 32) - 16
+            _budget, _effort = THINK_LEVELS.get(think, (0, ""))
+            if _budget:
+                _budget = min(_budget, _room - min(MAXTOK_ANSWER, 2500) - 64)
+                if _budget < THINK_MIN:
+                    applog.warn(f"추론 건너뜀 — 남은 자리 {_room:,}토큰")
+                else:
+                    _got = kv_reuse.think_call(prompt, answer_temp(), min(MAXTOK_ANSWER, _room - _budget - 64),
+                                               _budget, _effort, on_text)
+                    if _got and _got[0].strip():
+                        if info is not None:
+                            info.update(_got[1], level=think)
+                        return conclusion_first(_tidy_answer(_clean_output(_got[0])))
             if _room >= 64:
-                _kv = kv_reuse.answer_call(prompt, answer_temp(), min(MAXTOK_ANSWER, _room))
+                _kv = kv_reuse.answer_call(prompt, answer_temp(), min(MAXTOK_ANSWER, _room),
+                                           on_text=(lambda t: on_text("answer", t)) if on_text else None)
                 if _kv is not None and _kv.strip():
                     return conclusion_first(_tidy_answer(_clean_output(_kv)))
         except Exception as e:                           # noqa: BLE001
             applog.warn(f"KV 답변 경로 실패 — 예전 방식으로: {type(e).__name__}: {e}")
+        if on_text:
+            on_text("reset", "")
     return conclusion_first(_tidy_answer(_call(prompt, temperature=answer_temp(), max_tokens=MAXTOK_ANSWER, stage="answer")))
 
 

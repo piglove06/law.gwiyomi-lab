@@ -79,8 +79,14 @@ def _split_mark(answered: str):
     return " / ".join(rest), choice
 
 
-def _path_key(answered: str, note: str) -> str:
-    return _norm(answered) + "|" + _norm(note)
+def _path_key(answered: str, note: str, think: str = "") -> str:
+    return _norm(answered) + "|" + _norm(note) + (f"|추론:{think}" if think else "")
+
+
+def _think(req) -> str:
+    """추론 세기("off"·빈칸은 ""). 세기가 다르면 다른 답으로 봅니다."""
+    v = str(getattr(req, "think", "") or "").strip().lower()
+    return "" if v == "off" else v
 
 
 def _load(req):
@@ -118,7 +124,8 @@ def before(req, steps: list, version: str, max_rounds: int):
         if choice is None:
             if req.round == 0 and not req.skip_clarify and not (req.answered or "").strip() and data:
                 final = [v for v in (data.get("paths") or {}).values()
-                         if _fresh(v, version) and not (v.get("result") or {}).get("clarify")]
+                         if _fresh(v, version) and not (v.get("result") or {}).get("clarify")
+                         and v.get("think", "") == _think(req)]
                 if final:
                     t = max(float(v["t"]) for v in final)
                     steps.append({"name": "같은 질문 기록 있음", "detail": f"{_stamp(t)} — 불러올지 묻습니다(검색 전)"})
@@ -132,7 +139,7 @@ def before(req, steps: list, version: str, max_rounds: int):
                 req.round = 0
             steps.append({"name": "지난 결과 불러오기", "detail": "아니오 — 새로 검색합니다"})
             return None, state
-        entry = ((data or {}).get("paths") or {}).get(_path_key(rest, req.note))
+        entry = ((data or {}).get("paths") or {}).get(_path_key(rest, req.note, _think(req)))
         if not _fresh(entry, version):
             steps.append({"name": "지난 결과 불러오기", "detail": "이번 단계는 그때와 답이 달라 새로 검색합니다"})
             if not rest.strip():
@@ -202,10 +209,10 @@ def after(req, result, state: dict, version: str) -> None:
         cited = {str(k).split("|")[0] for k in (result.get("cited_keys") or [])}
         if cited:
             msts.sort(key=lambda x: 0 if x[1] in cited else 1)
-        entry = {"t": time.time(), "version": version, "result": result, "msts": msts[:8]}
+        entry = {"t": time.time(), "version": version, "result": result, "msts": msts[:8], "think": _think(req)}
         with _LOCK:
             data = _load(req) or {"question": _norm(req.question), "paths": {}}
-            data["paths"][_path_key(req.answered, req.note)] = entry
+            data["paths"][_path_key(req.answered, req.note, _think(req))] = entry
             data["paths"] = {k: v for k, v in data["paths"].items()
                              if time.time() - float(v.get("t", 0)) < TTL_DAYS * 86400}
             p = _path(req)

@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import threading
@@ -147,9 +148,73 @@ def _as_prompt(parts: list):
     return parts
 
 
+def _stream(url: str, body: dict, on_text) -> dict:
+    """/completion 을 stream 으로 받아 조각마다 on_text(글) 을 부르고, 한 번에 받은 것과 같은 모양의 dict 로 돌려줍니다."""
+    import ai_client
+    text, toks, last, _TL.chunks = [], [], {}, []
+    with ai_client.HTTP.stream("POST", url, json={**body, "stream": True}, timeout=ai_client.LOCAL_TIMEOUT) as r:
+        if r.status_code >= 400:
+            r.read()
+            return {"_status": r.status_code, "_body": r.text[:300]}
+        for line in r.iter_lines():
+            if line.startswith("error:"):
+                raise RuntimeError(line[:200])
+            if not line.startswith("data:"):
+                continue
+            line = line[5:].strip()
+            if not line or line == "[DONE]":
+                continue
+            d = json.loads(line)
+            if d.get("error"):
+                raise RuntimeError(str(d["error"])[:200])
+            toks += d.get("tokens") or []
+            _TL.chunks.append((d.get("content") or "", list(d.get("tokens") or [])))
+            if d.get("content"):
+                text.append(d["content"])
+                on_text(d["content"])
+            if d.get("stop"):
+                last = d
+    if not last:
+        raise RuntimeError("스트림이 끝나기 전에 끊김")
+    return {**last, "content": "".join(text), "tokens": toks}
+
+
+def _stream_ids(text: str) -> list:
+    """
+    방금 스트림으로 받은 글의 토큰들. 스트림은 여러 토큰으로 나뉜 글자(드문 한글·기호)에서 마지막 토큰만 알려 주므로,
+    글을 다시 토큰으로 나눠 그런 글자의 나머지 토큰을 채웁니다. 원래 글과 똑같이 되돌려지지 않으면 글자 그대로 [text]
+    (이때는 이미 읽은 상태를 다시 못 쓸 뿐, 내용은 같음).
+    """
+    r = _post(f"{_root()}/tokenize", json={"content": text, "add_special": False, "parse_special": True, "with_pieces": True},
+              timeout=30)
+    r.raise_for_status()
+    runs, ids, raw = {}, [], b""
+    for t in r.json().get("tokens") or []:
+        p = t["piece"]
+        if isinstance(p, str) and not ids:
+            continue
+        ids.append(int(t["id"]))
+        raw += p.encode("utf-8") if isinstance(p, str) else bytes(p)
+        try:
+            runs[raw.decode("utf-8")] = ids
+        except UnicodeDecodeError:
+            continue
+        ids, raw = [], b""
+    out = []
+    for t, ks in _TL.chunks:
+        full = runs.get(t)
+        out += full if full and ks and full[-1] == ks[-1] else ks
+    r = _post(f"{_root()}/detokenize", json={"tokens": out}, timeout=30)
+    r.raise_for_status()
+    return [int(t) for t in out] if r.json().get("content") == text else [text]
+
+
 def complete(parts: list, temperature: float, max_tokens: int, stage: str, schema=None,
-             return_tokens: bool = False, slot: int | None = None):
-    """/completion 한 번. (본문, 생성 토큰 id, 재사용 토큰 수). 실패하면 예외."""
+             return_tokens: bool = False, slot: int | None = None, on_text=None, extra: dict | None = None):
+    """
+    /completion 한 번. (본문, 생성 토큰 id, 재사용 토큰 수). 실패하면 예외.
+    on_text 를 주면 쓰는 대로 조각을 넘겨 줍니다. extra 는 요청에 더 넣을 값(샘플링·stop). 끝난 이유는 _TL.stop 에 남깁니다.
+    """
     import ai_client
     body = {"prompt": _as_prompt(parts), "temperature": temperature, "n_predict": int(max_tokens),
             "cache_prompt": True, "return_tokens": bool(return_tokens)}
@@ -159,13 +224,24 @@ def complete(parts: list, temperature: float, max_tokens: int, stage: str, schem
         body["json_schema"] = schema
     elif max_tokens and ai_client.free_grammar(stage):
         body["grammar"] = ai_client.free_grammar(stage)
+    body.update(extra or {})
     t0 = time.time()
-    r = _post(f"{_root()}/completion", json=body, timeout=ai_client.LOCAL_TIMEOUT)
-    if r.status_code >= 400 and body.get("grammar") and ai_client.grammar_rejected(r.status_code, r.text[:300]):
-        body.pop("grammar")
-        r = _post(f"{_root()}/completion", json=body, timeout=ai_client.LOCAL_TIMEOUT)
-    r.raise_for_status()
-    d = r.json()
+    url = f"{_root()}/completion"
+    if on_text is not None:
+        d = _stream(url, body, on_text)
+        if d.get("_status") and body.get("grammar") and ai_client.grammar_rejected(d["_status"], d["_body"]):
+            body.pop("grammar")
+            d = _stream(url, body, on_text)
+        if d.get("_status"):
+            raise RuntimeError(f"HTTP {d['_status']}: {d['_body'][:200]}")
+    else:
+        r = _post(url, json=body, timeout=ai_client.LOCAL_TIMEOUT)
+        if r.status_code >= 400 and body.get("grammar") and ai_client.grammar_rejected(r.status_code, r.text[:300]):
+            body.pop("grammar")
+            r = _post(url, json=body, timeout=ai_client.LOCAL_TIMEOUT)
+        r.raise_for_status()
+        d = r.json()
+    _TL.stop = str(d.get("stop_type") or "")
     tm = d.get("timings") or {}
     cache_n = int(tm.get("cache_n") or 0)
     prompt_n = int(tm.get("prompt_n") or d.get("tokens_evaluated") or 0)
@@ -307,8 +383,69 @@ def prefix_call(prompt: str, temperature: float, max_tokens: int, stage: str, sc
             return None
 
 
-def answer_call(prompt: str, temperature: float, max_tokens: int, stage: str = "answer"):
-    """답변을 부르고 이어 쓰기 정보를 기억합니다. 실패하면 None(→ 예전 방식)."""
+THINK_SEED = "질문의 쟁점과 적용할 조문을 원문에서 하나씩 확인한다.\n"      # 한국어로 생각하게 하는 첫 줄
+THINK_CUT = "\n\n생각은 여기까지 하고, 확인한 내용으로 답을 쓴다."            # 길이를 다 썼을 때 붙이는 마무리
+THINK_SAMPLING = {"top_p": 0.95, "top_k": 20, "min_p": 0.0}
+THINK_TEMP = 0.6
+
+
+def think_tags(head: str, tail: str, effort: str):
+    """
+    생각을 끈 템플릿(head, tail)에서 생각을 켠 (앞, 여는 부분, 닫는 부분)을 만듭니다. 생각 표시가 없는 모델이면 None.
+      Qwen3.6: "<think>\\n\\n</think>\\n\\n"   Qwen4: 앞에 'Reasoning effort is set to off.' + "<think></think>"
+    """
+    i, j = tail.find("<think>"), tail.find("</think>")
+    if i < 0 or j < i:
+        return None
+    i += len("<think>")
+    nl = "\n" if tail[i:j].startswith("\n") else ""
+    h = re.sub(r"Reasoning effort is set to \w+\.", f"Reasoning effort is set to {effort}.", head, count=1)
+    return h, tail[:i] + nl, nl + tail[j:]
+
+
+def think_call(prompt: str, temperature: float, max_tokens: int, budget: int, effort: str, on_text=None):
+    """
+    생각을 budget 토큰까지 쓰게 하고(</think> 를 쓰면 거기서 끝), 같은 상태에서 이어서 답을 쓰게 합니다.
+    on_text(종류, 글): 종류는 "think" / "answer". 돌려주는 값: (답, {"text", "tokens", "sec", "cut"}). 실패하면 None.
+    """
+    tpl = template() if enabled() else None
+    tags = think_tags(tpl[0], tpl[1], effort) if tpl else None
+    if not tags:
+        return None
+    head, t_open, t_close = tags
+    say = on_text or (lambda kind, t: None)
+    _TL.chain = None
+    try:
+        with LOCK:
+            parts, restored = _prefix_parts("answer", head + prompt + t_open + THINK_SEED)
+            slot = 0 if restored else None
+            t0 = time.time()
+            say("think", THINK_SEED)
+            think, toks, _ = complete(parts, THINK_TEMP, budget, "think", slot=slot,
+                                      on_text=lambda t: say("think", t),
+                                      extra={**THINK_SAMPLING, "stop": ["</think>"],
+                                             "preserved_tokens": ["<think>", "</think>"]})
+            cut = _TL.stop == "limit"
+            sec = time.time() - t0
+            n_think = len(toks)
+            try:
+                toks = _stream_ids(think) if think else []
+            except Exception as e:                       # noqa: BLE001
+                applog.warn(f"생각 토큰 복원 실패 — 글자로 이어 씁니다(다시 읽느라 몇 초 더 걸림): {type(e).__name__}: {e}")
+                toks = [think]
+            if think.endswith("\n") and not cut:
+                t_close = t_close.lstrip("\n")
+            text, _, _ = complete(parts + toks + [(THINK_CUT if cut else "") + t_close], temperature, max_tokens, "answer",
+                                  slot=slot, on_text=lambda t: say("answer", t))
+        return text, {"text": (THINK_SEED + think).strip(), "tokens": n_think, "sec": round(sec, 1), "cut": cut}
+    except Exception as e:                               # noqa: BLE001
+        applog.warn(f"추론 호출 실패 — 추론 없이 답합니다: {type(e).__name__}: {e}")
+        say("reset", "")
+        return None
+
+
+def answer_call(prompt: str, temperature: float, max_tokens: int, stage: str = "answer", on_text=None):
+    """답변을 부르고 이어 쓰기 정보를 기억합니다. 실패하면 None(→ 예전 방식). on_text(글)을 주면 쓰는 대로 넘겨 줍니다."""
     if not enabled():
         return None
     tpl = template()
@@ -320,7 +457,7 @@ def answer_call(prompt: str, temperature: float, max_tokens: int, stage: str = "
         parts, restored = _prefix_parts(stage, head + prompt + tail)
         try:
             text, toks, _ = complete(parts, temperature, max_tokens, stage, return_tokens=True,
-                                     slot=0 if restored else None)
+                                     slot=0 if restored else None, on_text=on_text)
         except Exception as e:                           # noqa: BLE001
             applog.warn(f"KV 답변 호출 실패 — 예전 방식으로: {type(e).__name__}: {e}")
             return None
