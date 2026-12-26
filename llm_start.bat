@@ -35,7 +35,7 @@ if "%LLM_PROFILE%"=="q36" set "LLAMA_ARGS=-m %M36% -lm none %LLAMA_COMMON% --cac
 rem  q4: n-gram table stays on disk (lazy mmap), draft-mtp = writes 2 tokens ahead.
 rem    Keep VRAM under 11 GB: with 11.7 GB llama-server stopped with "CUDA error: device not ready".
 if "%LLM_PROFILE%"=="q4" set "LLAMA_MODEL=Qwen4-35B-A3B Q4_K_M"
-if "%LLM_PROFILE%"=="q4" set "LLAMA_ARGS=-m %M4% --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU --reasoning off %LLAMA_COMMON% --cache-ram 0 -ub 4096 -b 4096 -ncmoe 35 --moe-cache-mib 1800 --moe-cache-cpu-share 0.95 --spec-type draft-mtp --spec-draft-n-max 2"
+if "%LLM_PROFILE%"=="q4" set "LLAMA_ARGS=-m %M4% --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU --reasoning off %LLAMA_COMMON% --cache-ram 0 -ub 4096 -b 4096 -ncmoe 35 --moe-cache-mib 1800 --moe-cache-cpu-share 0.95 --spec-type draft-mtp --spec-draft-n-max 3"
 set "PY=.venv\Scripts\python.exe"
 rem  Pinned host RAM for CPU-side experts (~13 GB) fails with "CUDA error: out of memory" on this PC.
 set "GGML_CUDA_NO_PINNED=1"
