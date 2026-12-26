@@ -61,7 +61,7 @@ def _other_unit(m) -> bool:
     return any(u != m["u"] for u in _NOTE_U.findall(note))
 
 
-_LABEL = re.compile(r"\s*[가-힣]{2,10}(?:\s[가-힣]{2,8})?\s+(?=\d)")
+_LABEL = re.compile(r"\s*(?![가-힣\s]*(?:감경|경감|감면|가산|가중|할인|할증|인상|인하|공제))[가-힣]{2,10}(?:\s[가-힣]{2,8})?\s+(?=\d)")
 _RESULT_FIRST = re.compile(rf"(?<![\d.,])({_AMT}\s*원)\s*\(\s*([^()=≒≈~→]*[×x✕*][^()=≒≈~→]*)\)")
 
 
@@ -75,7 +75,7 @@ def _expr(s: str):
             pass
         if s[i] in "([":
             toks.append("("); depth += 1; i += 1; continue
-        lb = _LABEL.match(s, i) if toks and toks[-1] in ("*", "/") else None      # "80만원 × 위반면적 30㎡ × 비율 100분의 70"
+        lb = _LABEL.match(s, i) if toks and toks[-1] == "*" else None      # "80만원 × 위반면적 30㎡ × 비율 100분의 70"
         i = lb.end() if lb else i
         m = _TERM.match(s, i)
         if not m or m.end() == i:
@@ -138,7 +138,9 @@ def arith_errors(answer: str) -> list:
     """ "A × B × C = D" 가 틀린 곳 [(식, 적힌 값, 맞는 값)]. 날짜·시각이 든 줄은 보지 않습니다."""
     out = []
     lines = _MARK.sub("", str(answer or "")).split("\n")
-    lines += [f"{m[2].strip()} = {m[1]}" for ln in lines for m in _RESULT_FIRST.finditer(_COMMA.sub("", ln))]      # "168만원(80만원 × 30㎡ × 70%)"
+    lines += [f"{m[2].strip()} = {m[1]}" + (" 버림" if re.search(r"절사|버리|버림|버립|올림|끝수|단수", ln) else "") for ln in lines for m in _RESULT_FIRST.finditer(_COMMA.sub("", ln))
+              if not re.search(r"상한|한도|최대", ln) and amount(re.sub(r"\s*원$", "", m[1])) not in [amount(x[0]) for x in re.finditer(_AMT, m[2])]
+              and not re.search(r"\d\s*[십백천만억]*\s*원\s*[,，]", m[2])]      # "168만원(80만원 × 30㎡ × 70%)"
     for raw in lines:
         if "=" not in raw or re.search(r"\d{4}\s*[-.년]\s*\d{1,2}\s*[-.월]\s*\d|\d{1,2}:\d{2}|오전|오후", raw):
             continue
@@ -191,6 +193,8 @@ def arith_errors(answer: str) -> list:
                 tol = max(tol, min(val * .1, 10 ** (len(str(int(want))) - len(str(int(want)).rstrip("0")))))
             if abs(val - want) <= tol:
                 continue
+            if ru.startswith("원") and all(u == "" for u in units) and any(abs(val * k - want) <= want * 1e-6 for k in (1e3, 1e4, 1e8)):
+                continue                                  # "80 + 120 = 200만원"
             if ru in ("%", "％", "퍼센트") and abs(val - want * 100) <= max(0.999 * 10 ** -dec, val * .006):
                 continue                                  # "38 ÷ 20 × 100 = 190%"
             if ru in ("", "배") and abs(val * 100 - want) <= max(0.6, want * .006):
@@ -300,6 +304,21 @@ _DEP = re.compile(rf"(?<!환산)(?<!환산 )보증금(?:은|이|을|\s)*\s*({_AM
 _RENT = re.compile(rf"(?:월세|월\s*임대료|월\s*차임|(?<!연)(?<!연 )(?<!연간 )차임)(?:는|은|가|이|를|을|\s)*\s*({_AMT})\s*원")
 
 
+def _over_limit(q: str, total: float, context: str) -> str:
+    """환산보증금이 그 지역 한도를 넘는지와, 넘으면 적용되는 조문 목록. 가장 높은 서울 한도와 질문에 적힌 지역만 가름."""
+    cx = _COMMA.sub("", context)
+    seoul = re.search(rf"서울특별시\s*[:：]\s*({_AMT})\s*원", cx)
+    top = amount(seoul[1]) if seoul else None
+    arts = re.search(r"제1항\s*단서에도\s*불구하고\s*([^.\n]{10,200}?)(?:의\s*규정)?[은는]\s*제1항\s*단서에\s*따른\s*보증금액을\s*초과하는", cx)
+    if not top or not arts:
+        return ""
+    if total > top:
+        lst = arts[1].strip()
+        no = "" if re.search(r"제11조(?!의)", lst) else " 증액 상한 5%를 정한 제11조는 이 목록에 없으므로 적용되지 않는다(갱신 때의 증감은 제10조의2)."
+        return f" 이 금액은 가장 높은 서울 한도 {_won(top)}원도 넘으므로 한도를 넘는 임대차다 → 적용되는 것은 {lst} 뿐이다.{no}"
+    return f" 서울이면 한도({_won(top)}원) 이내라 법 전체가 적용된다." if "서울" in q else ""
+
+
 def rent_hint(question: str, context: str) -> str:
     """상가 임대차의 환산보증금(보증금 + 월세 × 100). 월세를 빼고 보증금만 기준과 견줘 답이 뒤집히던 것."""
     q = _COMMA.sub("", str(question or ""))
@@ -312,7 +331,7 @@ def rent_hint(question: str, context: str) -> str:
     if not a or not b:
         return ""
     return (f"- 환산보증금(「상가건물 임대차보호법 시행령」 제2조: 보증금 + 월세 × 100) = {_won(a)}원 + {_won(b)}원 × 100 = {_won(a + b * 100)}원. "
-            "지역별 보증금 한도와 견줄 때는 보증금만이 아니라 이 금액을 쓴다. 한도를 넘는 임대차에는 제2조제3항에 적힌 조문만 적용된다.")
+            "지역별 보증금 한도와 견줄 때는 보증금만이 아니라 이 금액을 쓴다. 한도를 넘는 임대차에는 제2조제3항에 적힌 조문만 적용된다." + _over_limit(q, a + b * 100, str(context or "")))
 
 
 _SPLIT = re.compile(r"(20\d\d)\s*(?:년|\.)\s*(\d{1,2})\s*(?:월|\.)\s*(\d{1,2})\s*(?:일|\.)?\s*까지(?P<x>[^\n]{0,90}?)(?P<b>(20\d\d)\s*(?:년|\.)\s*(\d{1,2})\s*(?:월|\.)\s*(\d{1,2})\s*(?:일|\.)?\s*부터(?P<y>[^\n]{0,60}))")
@@ -434,28 +453,63 @@ _MULTI_Q = re.compile(r"(?:두|세|네|2|3|4)\s*(?:가지|건|개)[^.?\n]{0,24}(
 _MULTI_R = re.compile(r"(?:위반\s*행위|위반\s*사항)[^.]{0,16}(?:둘|2)\s*(?:이상|개)|(?:둘|2)\s*이상의\s*(?:위반|처분|과태료)")
 
 
-def multi_hint(question: str, context: str) -> str:
+def multi_hint(question: str, context: str, full: dict = None) -> str:
     """
     위반이 둘 이상일 때 처분을 어떻게 합치는지 정한 별표의 일반기준 줄. 물음이 여러 위반을 함께 물을 때만.
     ("가장 중한 처분에 나머지의 2분의 1을 더한다" 는 줄을 두고 "중한 쪽만 적용한다" 고 답함 — 행3-05)
+    full: {(법 이름, "별표 11"): 별표 전문}. 분량 때문에 잘린 끝수·30일 셈 줄을 여기서 찾음(33.5일을 33일로 — 행6-01).
     """
     q = str(question or "")
     kind = "정지" if re.search(r"정지", q) else "과태료|부과" if re.search(r"과태료|과징금", q) else "처분" if re.search(r"처분", q) else ""
     if not kind or not _MULTI_Q.search(q) or re.search(r"하나의\s*위반|한\s*건(?:으로|인가)|별개", q):      # 하나로 볼지를 묻는 물음에 띄우면 "둘 이상" 쪽으로 기욺(해석21)
         return ""
-    text, out = str(context or ""), []
-    ms = [m for m in re.finditer(r"(?m)^\[[^\]\n]{2,60}\]\s*(?:제\s*\d+\s*조|\[(?:별표|별지|서식))|^===", text)] + [None]
-    for a, b in zip(ms, ms[1:]):
-        m = _SEC.match(text, a.start())
-        if not m:
+    out = []
+    for name, no, body in _sections(context):
+        body = (full or {}).get((name, no)) or body
+        lns = [re.sub(r"\s+", " ", x).strip() for x in body.split("\n")]
+        i = next((i for i, ln in enumerate(lns) if not ln.startswith("│") and _MULTI_R.search(ln) and "차수" not in ln and re.search(kind, ln)
+                  and not re.search(r"(?:하나의|한)\s*(?:위반\s*)?(?:행위|사항)", ln[:120]) and ("과징금" in q or "과징금" not in ln)), None)
+        if i is None:
             continue
-        lns = text[a.start():b.start() if b else len(text)].split("\n")
-        for i, ln in enumerate(lns):
-            ln = re.sub(r"\s+", " ", ln).strip()
-            if ln.startswith("│") or not _MULTI_R.search(ln) or "차수" in ln or not re.search(kind, ln):
-                continue
-            if re.search(r"다음 각 목|다음 각 호", ln):      # "다음 각 목의 어느 하나에 해당하는 경우" 는 그 목까지
-                ln += " " + " ".join(re.sub(r"\s+", " ", x).strip() for x in lns[i + 1:i + 4] if re.match(r"\s*(?:[가-라]|\d)[.)]", x))
-            out.append(f"- 「{m[1]}」 {m[2].strip()} 일반기준: \"{ln[:380]}\"")
-            break
+        ln = lns[i]
+        if re.search(r"다음 각 목|다음 각 호|다음의 어느", ln):      # "다음 각 목의 어느 하나에 해당하는 경우" 는 그 목까지
+            ln += " " + " ".join(x for x in lns[i + 1:i + 4] if re.match(r"(?:[가-라]|\(?\d)[.)]", x))
+        unit = [x for x in lns if not x.startswith("│") and len(x) < 160 and (re.search(r"소수점|끝수|1개월은\s*30일|30일을?\s*기준", x) if kind == "정지" else re.search(r"끝수|소수점", x))][:2]
+        out.append(f"- 「{name}」 {no} 일반기준: \"{ln[:380]}\"" + "".join(f" / \"{x}\"" for x in unit))
     return "\n".join(out[:2])
+
+
+def _sections(context: str) -> list:
+    """받은 글에 든 별표들 [(법 이름, "별표 11", 본문)]."""
+    text = str(context or "")
+    ms = [m for m in re.finditer(r"(?m)^\[[^\]\n]{2,60}\]\s*(?:제\s*\d+\s*조|\[(?:별표|별지|서식))|^===", text)] + [None]
+    return [(m[1], m[2].strip(), text[a.start():b.start() if b else len(text)]) for a, b in zip(ms, ms[1:]) if (m := _SEC.match(text, a.start()))]
+
+
+def kinds_hint(question: str, context: str, words=(), full: dict = None) -> str:
+    """
+    같은 위반이 업종별 표마다 다른 값으로 되풀이되는 별표에서, 질문과 맞는 행의 값을 업종과 함께 나란히 보여 줌.
+    (식육판매업인데 "식육포장처리업" 묶음의 15일을 읽음 — 맞는 값은 "축산물판매업" 묶음의 7일. 행6-01)
+    """
+    ws = [re.sub(r"\s+", "", str(w)) for w in words if len(str(w)) >= 2]
+    out = []
+    for name, no, body in _sections(context):
+        lns = ((full or {}).get((name, no)) or body).split("\n")
+        head, rows = "", {}
+        for i, ln in enumerate(lns):
+            ln = ln.strip()
+            if not ln.startswith("│"):
+                if re.match(r"(?:[가-하]|\d{1,2})[.)]\s*[^│]{2,90}$", ln) and re.search(r"(?:업|업자|시설|장|소)\s*(?:\([^)]*\))?$", ln) and any(x.strip().startswith("│") for x in lns[i + 1:i + 4]):
+                    head = re.sub(r"\s+", " ", ln)
+                continue
+            cells = [x.strip() for x in ln.strip("│").split("│")]
+            vals = [x for x in cells[1:] if x and not re.match(r"(?:법|영|규칙|같은)\s*(?:제|\d)", x)]
+            vals = vals if vals and len(vals[0]) < 60 and re.search(r"\d\s*(?:일|개월|월|년|만\s*원|원)|취소|폐쇄|경고|시정|명령|정지", vals[0]) else []
+            key = re.sub(r"\s+", "", re.sub(r"^(?:[가-하]|거|너|더|러|머|버|서|어|저|처|커|터|퍼|허|\d{1,2})[.)]\s*|^\d{1,2}\)\s*", "", cells[0]))
+            if head and vals and 8 <= len(key) <= 120:
+                rows.setdefault(key, {}).setdefault(head, vals[0])
+        best = sorted(((sum(w in k for w in ws), k) for k, v in rows.items() if len(v) >= 2 and len(set(v.values())) >= 2), reverse=True)
+        for s, k in best[:2]:
+            if s >= 2 and s >= best[0][0]:
+                out.append(f"- 「{name}」 {no} \"{k[:70]}\" 1차: " + " / ".join(f"[{h[:60]}] {v}" for h, v in list(rows[k].items())[:7]))
+    return "\n".join(out[:3])

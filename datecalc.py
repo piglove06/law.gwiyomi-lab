@@ -150,6 +150,28 @@ def _line(x: D, n: int, u: str, work: bool, back: bool, over: bool = False) -> s
     return got
 
 
+_HOL_OFF = r"(?:공휴일(?:과|ㆍ|·|및|,|\s)*토요일|토요일(?:과|ㆍ|·|및|,|\s)*공휴일)[은는을를]?\s*(?:제외(?!하지)|산입하지|빼)"
+
+
+def _off_days(x: D, n: int, u: str, rules: str) -> str:
+    """
+    조문이 "…받은 날부터 5일(공휴일과 토요일은 제외한다) 이내" 라고 정한 기간은 답이 하나뿐이라 그 날짜만 알려 줌(네 값을 늘어놓으니 첫날을 넣은 것을 고름 — 행6-03).
+    제외한다는 말이 그 N일 바로 뒤 괄호에 있거나 "N일을 말하며, 공휴일…" 일 때만. "10일(토요일 및 공휴일은 제외한다) 전에" 는 거꾸로 세므로 뺌.
+    """
+    if u != "일" or n > 60:
+        return ""
+    num = rf"(?<![\d.,]){n}\s*일"
+    own = rf"{num}\s*(?:이내\s*)?\((?:[^()\n]*?[,，]?\s*)?{_HOL_OFF}[^()\n]*\)(?!\s*전)|{num}을\s*말하며,?\s*{_HOL_OFF}"
+    if not re.search(own, rules) or re.search(r"첫날[은을]?\s*(?:산입하|포함하|넣)|초일[은을]?\s*산입|(?:날|당일)[을를]\s*포함하여", rules):
+        return ""
+    y, a = add_workdays(x, n, False), x + _ONE * n
+    if not y:
+        return ""
+    # 같은 N일이 다른 문장에는 제외 없이도 나오면("사유가 소멸된 날부터 3일 이내") 그 날짜도 적음
+    etc = f" 공휴일·토요일을 뺀다는 말이 없는 다른 문장의 {n}일이면 {say(a)}{_next_work(a)}." if re.search(num + r"(?=\s*(?:이내|안에|까지|전|간))", re.sub(own, " ", rules)) else ""
+    return f"- {say(x)}부터 {n}일: 공휴일과 토요일을 뺀다고 정한 {n}일이면, 첫날을 넣는다는 규정이 따로 없는 한 「민법」 제157조에 따라 다음 날부터 1일째로 센다 → **{say(y)}** 까지.{etc}"
+
+
 def _where(n: int, u: str, rules: str) -> str:
     """그 기간이 적힌 원문 조각 — 어느 규정의 기간인지 알고 고르게."""
     m = re.search(rf"[^\n]{{0,22}}(?<![\d.,]){n}\s*{u}[^\n]{{0,14}}", rules)
@@ -235,7 +257,9 @@ def hint(question: str, rules: str, today: D = None) -> str:
     h = _hours(q, rules, today)
     if h:
         lines.append(h)
-    ds = dates_in(q, today)[:2]
+    # "1월 1일(금) 말고는 공휴일이 없습니다" 의 날짜는 셈의 시작일이 아님(글을 지우면 뒤 날짜의 해를 잃으므로 날짜만 뺌)
+    skip = {y for m in re.finditer(_DATE_RE.pattern + r"\s*(?:\([^()]*\))?\s*(?:말고|외에|을\s*제외|를\s*제외|빼고)", q) for y in dates_in(q[:m.end()], today)[-1:]}
+    ds = [y for y in dates_in(q, today) if y not in skip][:2]
     if ds and _ASK_RE.search(q):
         ps = []
         for p in periods_in(q) + periods_in(rules):
@@ -247,7 +271,10 @@ def hint(question: str, rules: str, today: D = None) -> str:
             for n, u in ps[:6 if len(ds) == 1 else 4]:
                 back = bool(re.search(rf"(?<!\d){n}\s*{u}\s*전(?!후|체|부(?!터)|문|단)", q + rules))
                 over = bool(re.search(rf"(?<!\d){n}\s*{u}[이을]?\s*(?:경과|지난)[한]?\s*날", rules))
-                lines.append(_line(x, n, u, work, back, over) + _where(n, u, rules))
+                one = "" if back or over else _off_days(x, n, u, rules)
+                lines.append((one or _line(x, n, u, work, back, over)) + _where(n, u, rules))
+                if one:
+                    continue
                 if eom and u != "일":                     # "상속개시일이 속하는 달의 말일부터 6개월"
                     e = add_months(D(x.year, x.month, 1), 1) - _ONE
                     y = add_months(D(e.year, e.month, 1), n * (12 if u == "년" else 1) + 1) - _ONE

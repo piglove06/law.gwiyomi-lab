@@ -963,6 +963,15 @@ def _scope_part_ok(part: str, question: str) -> bool:
     return sum(1 for g in grams if g in q) >= SCOPE_PART_MIN_OVERLAP * len(grams)
 
 
+def _scope_cuts_facts(part: str, other: str, question: str) -> bool:
+    """뺀 부분이 부탁이 아니라 계산에 쓸 사실인지. "기준금리는 연 2.5%라고 보고 계산해 주세요" 를 법령과 무관한 부탁으로 보고 빼서 월세 상한을 계산하지 못했음."""
+    sq = lambda t: re.sub(r"[\s,]+", "", t)
+    unit = r"\d+(?:\.\d+)?(?:%|％|퍼센트|원|만원|억|㎡|제곱미터|㎥|톤|kg|킬로|리터|명|일|개월|년|시간|미터|m|배|회|차)"
+    # 뺀 숫자가 사실·가정을 말하는 문장에 있을 때만("5명이 갈 맛집 추천" 은 부탁)
+    left = [s for s in re.split(r"(?<=[.?!])\s+|\n", question) if re.search(r"보고|가정|계산|이고|입니다|이며|였고|했고", s) and any(x not in sq(part) for x in re.findall(unit, sq(s)))]
+    return bool(left) or bool(re.search(r"계산|가정|금리|이율|기준|요건|금액|기한", other))
+
+
 def scope_split(question: str) -> dict:
     """★ v1.50 — {"legal": bool, "reason": str, "law_part": str, "other": str}.
     law_part 가 비어 있지 않으면 '법령 부분 + 무관한 부탁'이 섞인 질문 — 법령 부분만 검색·답변에 씁니다.
@@ -982,7 +991,7 @@ def scope_split(question: str) -> dict:
     out["reason"] = str(obj.get("reason", ""))[:80]
     part = str(obj.get("law_part") or "").strip()
     other = str(obj.get("other") or "").strip()
-    if out["legal"] and other and _scope_part_ok(part, str(question or "")):
+    if out["legal"] and other and _scope_part_ok(part, str(question or "")) and not _scope_cuts_facts(part, other, str(question or "")):
         out["law_part"], out["other"] = part, other[:60]
     return out
 

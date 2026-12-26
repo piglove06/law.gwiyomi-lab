@@ -615,6 +615,24 @@ def run_lab(path: str) -> int:
             sc = it["schema"] if isinstance(it["schema"], dict) else lab["schemas"][it["schema"]]
             body["response_format"] = {"type": "json_schema", "json_schema": {"name": "out", "schema": sc, "strict": True}}
         t0, r = time.time(), {"id": it.get("id", str(i))}
+        if it.get("think") is not None:           # 답변만, 추론 세기를 바꿔 가며(서비스와 같은 경로). "" 는 끔
+            try:
+                import settings
+                settings.load()
+                import ai_client
+                import kv_reuse
+                bud, eff = ai_client.THINK_LEVELS.get(it["think"], (0, ""))
+                ai_client.set_think(it["think"])
+                if bud:
+                    r["text"], inf = kv_reuse.think_call(prompt, it.get("temperature", 0), int(it.get("max_tokens", 1600)), int(it.get("budget", bud)), eff)
+                    r.update(think_tokens=inf["tokens"], think_sec=inf["sec"], think_cut=inf["cut"], think_text=inf["text"][-1500:])
+                else:
+                    r["text"] = kv_reuse.answer_call(prompt, it.get("temperature", 0), int(it.get("max_tokens", 1600)))
+                r["n_out"] = ai_client.count_tokens(r["text"])
+            except Exception as e:                # noqa: BLE001
+                r["error"] = f"{type(e).__name__}: {e}"
+            _lab_keep(out, out_path, r, t0, i, len(items))
+            continue
         if it.get("stage"):                       # 실제 서비스와 같은 호출 경로(조문 묶음 상태 재사용 포함)
             try:
                 import settings

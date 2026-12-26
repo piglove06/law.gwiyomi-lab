@@ -600,8 +600,52 @@ def _join_tables(text: str) -> str:
     return "\n".join(out)
 
 
+_FRAC_BAR = re.compile(r"\s*[─━]{2,8}(?:\s+[─━]{2,8})*\s*")
+
+
+def _cols(s: str) -> list:
+    """글자마다 화면에서 시작하는 칸. 한글은 두 칸."""
+    out, c = [], 0
+    for ch in s:
+        out.append(c)
+        c += 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+    return out + [c]
+
+
+def _fold_fractions(text: str) -> str:
+    """
+    세 줄로 그려진 분수를 한 줄로. "지정수량의   1    이하" / "───" / "10" → "지정수량의 1/10 이하".
+    (그대로 두면 "지정수량의 1 이하의 위험물에 대하여는 적용하지 아니한다" 로 읽힘 — 위험물 시행규칙 별표 19 부표 2)
+    """
+    ls = str(text or "").split("\n")
+    if not any(_FRAC_BAR.fullmatch(x) for x in ls):
+        return text
+    for i, ln in enumerate(ls):
+        if not _FRAC_BAR.fullmatch(ln):
+            continue
+        up = next((j for j in range(i - 1, max(-1, i - 4), -1) if ls[j].strip()), None)
+        dn = next((j for j in range(i + 1, min(len(ls), i + 4)) if ls[j].strip()), None)
+        if up is None or dn is None or not re.fullmatch(r"\s*\d{1,5}(?:\s+\d{1,5})*\s*", ls[dn]):
+            continue
+        cu, cd, cb = _cols(ls[up]), _cols(ls[dn]), _cols(ln)
+        near = lambda x, c, b: c[x.start()] <= cb[b.end()] + (b.end() - b.start()) + 1 and c[x.end()] >= cb[b.start()] - 1
+        bars, new = list(re.finditer(r"[─━]+", ln)), []
+        for b in bars:
+            n = [x for x in re.finditer(r"(?<=\s)\d{1,5}(?=\s)", ls[up]) if near(x, cu, b)]
+            d = [x for x in re.finditer(r"\d{1,5}", ls[dn]) if near(x, cd, b)]
+            if len(n) == 1 and len(d) == 1:
+                new.append((n[0], d[0][0]))
+        if len(new) != len(bars) or len({x.start() for x, _ in new}) != len(new):
+            continue
+        for x, d in sorted(new, key=lambda y: -y[0].start()):
+            ls[up] = ls[up][:x.start()].rstrip() + f" {x[0]}/{d} " + ls[up][x.end():].lstrip()
+        ls[i] = ls[dn] = ""
+    return "\n".join(ls)
+
+
 def _compact_bp(text: str, records: bool = True) -> str:
     """별표 원문에서 표 테두리·정렬 공백·빈 줄을 걷어냅니다. 글자(내용)는 그대로입니다."""
+    text = _fold_fractions(text)
     join = TABLE_JOIN and records and not flags.has("table_join_off")
     t = _join_prose(text) if join else text
     t = _linearize_tables(t) if (TABLE_RECORDS and records) else t
@@ -839,6 +883,8 @@ def _line_tree(lines: list, jo: bool = False) -> tuple:
             item = bool(m)
         elif note and (ln.startswith("▶") or (ln.startswith("│") and not boxed)):
             note = False                                  # 비고 뒤에 새 표가 시작됨
+        elif note and raw[i] < 9 and (b := re.match(r"[│ ]*(\d{1,2})의\s*\d{1,2}[.)]", ln)) and int(b[1]) in (nn, nn + 1):
+            nn, raw[i], item = int(b[1]), 9, True         # "1의2. 위 표에도 불구하고 …" — 개정으로 끼워 넣은 항목. 여기서 끊으면 뒤의 비고가 모두 일반 항목이 됨(대기 시행규칙 별표 11 비고 7)
         elif note and raw[i] < 9:
             no = _row_no(ln)
             if nn == 0:
@@ -1169,18 +1215,29 @@ def _stale_case_note(c: dict, found: list) -> str:
     return ""
 
 
+_COND_WORD = re.compile(r"야\s|만\s|뒤|후에|전에|먼저|경우|때|면\s|동의|에\s*한해|한하여|없|않|못|아니|제한|금지|거부|취소될|부과|압류|처분")
+
+
 def _fix_first_word(question: str, text: str) -> str:
-    """ "…취소할 수 있나요?" 에 "아니요, 취소할 수 있습니다" 처럼 첫말이 바로 뒤 문장과 반대면 첫말만 바꿈. 물음과 답이 같은 "수 있다" 꼴일 때만."""
+    """
+    "…취소할 수 있나요?" 에 "아니요, 취소할 수 있습니다", "대상에 들어가나요?" 에 "아니요, … 대상에 들어갑니다" 처럼 첫말이 바로 뒤와 반대면 "네" 로.
+    "아니요, 허가를 받아야 설치할 수 있습니다" 처럼 조건이 붙거나 임자말이 다른 문장은 "아니요" 가 맞으므로 건드리지 않음. "네" 를 "아니요" 로 바꾸는 일은 없음.
+    """
     q = re.sub(r"[\s?？.!]+$", "", str(question or ""))
-    m = re.search(r"(【결론】\s*(?:\*\*|__)?)(아니요|아니오|아뇨|네|예)((?:\*\*|__)?\s*[,.]\s*)([^\n]*)", text or "")
-    if not m or not re.search(r"수\s*있(?:나요|습니까|을까요|는지요?|는가요)$", q):
+    m = re.search(r"(【결론】\s*(?:\*\*|__)?)(아니요|아니오|아뇨)((?:\*\*|__)?\s*[,.]\s*)([^\n]*)", text or "")
+    if not m:
         return text
+    yes, nz = text[:m.start(2)] + "네" + text[m.end(2):], lambda t: re.sub(r"\s+", "", t)
     first = re.sub(r"\*\*|__", "", re.split(r"(?<=[.다])\s", m[4], maxsplit=1)[0]).rstrip(" .")
-    no = m[2] in ("아니요", "아니오", "아뇨")
-    if no and re.search(r"수\s*있습니다$", first) and not re.search(r"없|않|못|아니|제한|금지|거부|취소될|부과", first):
-        return text[:m.start(2)] + "네" + text[m.end(2):]
-    if not no and re.search(r"(?:수\s*없습니다|안\s*됩니다|불가능합니다)$", first):
-        return text[:m.start(2)] + "아니요" + text[m.end(2):]
+    if re.search(r"수\s*있(?:나요|습니까|을까요|는지요?|는가요)$", q):
+        v = re.search(r"([가-힣]{2,})(?:할|될|을|를\s*할)\s*수\s*있습니다$", first)      # 답의 동사가 물음에 있어야 함
+        return yes if v and v[1][-2:] in nz(q) and not _COND_WORD.search(first) and not re.search(r"[가-힣]{2,}(?:은|는|이|가)\s", first) else text
+    t = re.search(r"([가-힣]{2,})\s*대상(?:에|인|이)?\s*(?:들어가|해당하|해당되|포함되|되|인가|맞|나요|가요)[가-힣]*$", q)
+    if t:                                                 # "신고 대상에 해당하나요?" → "아니요, … 허가 대상입니다" 는 맞는 말이라 "○○ 대상" 이 같을 때만
+        c = nz(re.sub(r"\*\*|__", "", (_CONCL_BLOCK_RE.search(text) or [""])[0]))
+        if re.search(re.escape(t[1]) + r"[가-힣]{0,6}대상(?:에|이)?(?:들어갑니다|해당합니다|포함됩니다|됩니다|입니다)", c) \
+                and not re.search(r"아니라|아닙|아닌|않습니다\.?$|제외|면제|예외|대상에서|해당하지|들어가지|포함되지", re.sub(r"보지않습니다", "", c)):
+            return yes
     return text
 
 
@@ -1438,6 +1495,9 @@ def _best_notes_pos(t: str, keywords, default: int) -> int:
     return sum(len(ln) + 1 for ln in lines[:heads[best]])
 
 
+_TABLE_OFF_RE = re.compile(r"(?:이|위)\s*표[는의를에]?[^.]{0,80}(?:적용하지|적용한다|제외)")
+
+
 def _fit_keep_notes(text: str, limit: int, keywords=None) -> str:
     """
     limit 자 안으로 줄이되, 표 뒤의 **비고**(보정·예외·적용 범위)는 남깁니다.
@@ -1491,6 +1551,16 @@ def _fit_keep_notes(text: str, limit: int, keywords=None) -> str:
             break
         keep.add(q)
         used += len(lines[q]) + 1
+    # 비고가 여러 군데면 하나만 남기므로, 고른 행이 든 표의 비고에서 표 전체를 끄거나 바꾸는 줄은 더 넣음(혼재기준 표의 × 만 남고 "지정수량의 1/10 이하에는 적용하지 아니한다" 가 잘렸음)
+    more = 0
+    for q, ln in enumerate(lines):
+        if is_note[q] and q not in keep and q not in in_notes and _TABLE_OFF_RE.search(ln) and more + len(ln) < 500:
+            h = next((j for j in range(q, -1, -1) if _NOTES_HEAD.match(lines[j])), q)
+            e = next((j for j in range(h - 1, -1, -1) if lines[j].startswith("│")), None)
+            s0 = next((j for j in range(e, -1, -1) if not lines[j].startswith("│")), -1) if e is not None and h - e <= 2 else None
+            if s0 is not None and any(s0 < j <= e for j in keep):
+                keep |= {h, q}
+                more += len(ln)
     # 비고도 원문 순서대로 끼워 넣음 — 따로 뒤에 붙이면, 비고보다 뒤에 있는 표의 행이 앞 표의 제목 아래에 놓임(물환경 시행규칙 별표 10)
     out, prev = [], -1
     for q in sorted(keep | in_notes):
@@ -1782,7 +1852,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.93"
+VERSION = "1.94"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -2590,6 +2660,9 @@ def _item_claims(a: str, context: str) -> list:
             head, tail = s[:m.start()], s[m.end():m.end() + 60]
             n = list(re.finditer(r"제\s*(\d+)\s*호(?!의|\s*(?:부터|까지|[~∼～]))", head))
             lo, hi = int(m[1]), int(m[2])
+            # 그 호가 문장의 임자일 때만("제2호(…)는 …"). "제2호에 해당할 뿐, 제1호부터 제4호까지의 다른 호에는" 은 맞는 말
+            if n and (not re.fullmatch(r"\s*(?:\([^()]*\))?\s*[은는]\s[^,.]{0,40}", head[n[-1].end():]) or re.match(r"[^.]{0,10}(?:다른|나머지|그\s*밖)", tail)):
+                continue
             if not n or not lo <= int(n[-1][1]) <= hi or re.search(r"제\s*\d+\s*[조항]|별표|별지|시행령|시행규칙|」", head[n[-1].end():]) \
                     or not re.match(r"(?:의\s*(?:어느\s*)?(?:사유|규정|경우|하나)\S{0,4})?(?:\s*[,·ㆍ및와과]?\s*제\s*\d+\s*호)*[^.]{0,14}?(?:해당하지|포함되지|들지|속하지)\s*않", tail):
                 continue
@@ -2600,6 +2673,24 @@ def _item_claims(a: str, context: str) -> list:
     return []
 
 
+def _no_value(question: str, a: str) -> list:
+    """ ⑰ "얼마인가요" 에 "월세 상한 = 6천만원 × (기준금리 + 2%) ÷ 12 입니다" 처럼 식만 적고 값을 안 낸 결론. 질문이 넣을 금액을 줬을 때만."""
+    c = (_CONCL_BLOCK_RE.search(a) or [""])[0].replace("【결론】", "")
+    ask = re.search(r"몇\s*(만원|원|퍼센트|%|일|개월|명|㎡|톤)", question)
+    if not re.search(r"[×✕÷]", c) or not ask and "얼마" not in question or not re.search(r"\d\s*[십백천만억]*\s*원", question):
+        return []
+    nz, unit = lambda t: re.sub(r"[\s,]+", "", t), "원|일|개월|명|㎡|톤|%|％|퍼센트"
+    amt, s = rf"\d[\d.십백천만억]*(?:{unit})", nz(c)
+    if re.search(rf"{amt}(?:까지|이하|이상|정도)?\([^()]*[×✕÷]", s) or re.search(rf"[=＝](?:약)?{amt}(?![×✕÷])", s):      # "840만원(80만원 × …)", "… = 225,000원"
+        return []
+    s = re.sub(amt + r"[×✕÷]|[×✕÷]" + amt, " ", re.sub(r"\([^()]*\)", " ", s))      # 식에 든 수는 뺌
+    ends = {"퍼센트": ("%", "％", "퍼센트"), "%": ("%", "％", "퍼센트"), "만원": ("원",)}.get(ask[1], (ask[1],)) if ask else ("원",)
+    if {x for x in re.findall(amt, s) if x.endswith(ends)} - set(re.findall(amt, nz(question))):
+        return []
+    return [{"kind": "계산", "quote": c.strip()[:160], "warn": "계산 결과가 적혀 있지 않습니다.",
+             "fix": "질문이 물은 값을 식으로만 적고 계산하지 않았다. 질문에 적힌 수치(가정으로 준 것 포함)를 넣어 끝까지 계산하고, 【결론】 첫 문장에 그 값을 적는다. 조문에 비율이 둘이면 각각 셈해 조문이 정한 쪽(낮은 쪽·높은 쪽)을 고른다"}]
+
+
 def _calc_claims(a: str, context: str, hint: str, user: str = "") -> list:
     """셈이 틀린 곳(calcheck). ⑬ 식의 값 ⑭ 날짜의 요일·미리 계산한 날짜와 다른 기한 ⑮ 수치가 들지 않는 구간."""
     out = []
@@ -2608,7 +2699,7 @@ def _calc_claims(a: str, context: str, hint: str, user: str = "") -> list:
         if not any(x[1:] == y[1:] for y in errs):
             errs.append(x)
     for ex, got, want in errs[:2]:
-        left = [f"100분의 {n}" for n in dict.fromkeys(re.findall(r"100분의\s*(\d+)", a)) if not re.search(rf"(?<![\d.]){n}\s*(?:%|％|퍼센트)|분의\s*{n}(?!\d)|(?<![\d.])0?\.{n.rstrip('0') or n}(?!\d)", ex)]
+        left = [f"100분의 {n}" for n in dict.fromkeys(x[1] for x in re.finditer(r"100분의\s*(\d+)(?![^.\n]{0,14}(?:가중|감경|경감|범위|낮출|이내))", a)) if not re.search(rf"(?<![\d.]){n}\s*(?:%|％|퍼센트)|분의\s*{n}(?!\d)|(?<![\d.])0?\.{n.rstrip('0') or n}(?!\d)", ex)]
         miss = f" 답에 적은 비율 {'·'.join(left[:2])} 이 이 식에는 없다. 조문이 함께 곱하라고 한 것인지 확인하고, 그렇다면 식에 넣어 다시 셈한다." if left else ""
         out.append({"kind": "계산", "quote": f"{ex} = {got}", "warn": f"계산이 틀렸습니다: {ex} 은(는) {got} 이(가) 아니라 {want} 입니다.",
                     "fix": f"\"{ex} = {got}\" 는 셈이 맞지 않는다(적힌 수로는 {want}). 식에 넣은 기준값·횟수가 이 사안의 구간·지역·비고에 맞는 것인지 표에서 먼저 다시 확인하고, 맞으면 결과를 고친다.{miss} 그 값을 쓴 【결론】·【계산】·【설명】의 금액과 비교를 모두 고친다"})
@@ -2649,6 +2740,7 @@ def verify_claims(question: str, answered: str, answer: str, laws: list, context
       ⑫ 조문을 늘어놓은 항("제3조, 제10조 … 는 적용한다")에 없는 조문을 적용된다고 씀
       ⑪ 표의 옆 줄 값 — "30명 이상 50명 미만" 행의 1차 40만원을 30만원으로
       ⑬⑭⑮ 셈 — 곱셈 값, 날짜의 요일, 수치가 들지 않는 구간(_calc_claims)
+      ⑰ 식만 있고 값이 없는 결론(_no_value)
       ⑯ 호 범위 — "제2호는 제1호부터 제4호까지에 해당하지 않는다"(_item_claims)
     맞는 답을 다시 쓰게 만드는 쪽이 더 해롭습니다. 조금이라도 애매하면 아무 말도 하지 않습니다.
     """
@@ -2787,7 +2879,7 @@ def verify_claims(question: str, answered: str, answer: str, laws: list, context
     if bad:
         out.append(bad)
 
-    out += _calc_claims(a, context, hint, user)
+    out += _calc_claims(a, context, hint, user) + _no_value(question, a)
     # ⑫ 조문을 늘어놓은 항에 없는 조문을 있다고 씀
     bad = _bad_enum(a, laws)
     if bad:
@@ -4659,7 +4751,7 @@ def _answer_live(req: AskRequest, q: str, context: str, steps) -> tuple[str, dic
 
 
 MISSING_LAW = os.getenv("MISSING_LAW", "1") != "0"
-_NOT_GIVEN_RE = re.compile(r"(?:제공된|받은|주어진|제시된)\s*(?:조문|원문|자료)[^.\n]{0,60}(?:없|않|못|어렵|불가)|(?:조문|원문|규정)이\s*(?:필요|없)|확인할\s*수\s*없|확인이\s*불가|확인되지\s*않|포함되어\s*있지\s*않")
+_NOT_GIVEN_RE = re.compile(r"(?:제공된|받은|주어진|제시된)\s*(?:조문|원문|자료)[^.\n]{0,60}(?:없|않|못|어렵|불가)|(?:조문|원문)이\s*(?:필요|없)|확인할\s*수\s*없|확인이\s*불가|확인되지\s*않|포함되어\s*있지\s*않")
 
 
 def _missing_law(text: str, found: list) -> str:
@@ -5431,11 +5523,13 @@ def _ask_sync(req: AskRequest, progress: list):
                                   "detail": f"'{top}' 비중 {_share_top:.0%}, AI 추측과 같음 — 빼는 후보: {', '.join(_cut_l[:3])}"})
 
         _named_q = [] if user_resolved else _laws_named(req.question)
+        _common_n = 0                                     # 공통 절차법은 자리를 하나 더 써서 다른 후보를 밀어내지 않게
         _named_new = [x for x in _named_q if not any(_law_key(x) == _law_key(c) for c in cand[:_sure_n or LAW_CANDIDATES])][:2]
         _common = [] if user_resolved else [law for rx, law in rules.COMMON_LAWS if rx.search(req.question)
                                             and not any(_law_key(law) == _law_key(x) for x in cand[:_sure_n or LAW_CANDIDATES] + _named_new)][:1]
         if _common:
             _named_new = _named_new + _common
+            _common_n = 1
             steps.append({"name": "공통 절차법 추가", "detail": f"{_common[0]} — 어느 법의 과태료이든 가산금·이의제기·자진납부는 이 법에 있음"})
         if _named_new:                                    # 질문이 이름으로 가리킨 법은 꼭 받음(해석35: 지방계약법 시행령 제25조를 못 받아 "확인할 수 없다" 고 답함)
             cand = cand[:1] + _named_new + [c for c in cand[1:] if not any(_law_key(c) == _law_key(x) for x in _named_new)]
@@ -5473,7 +5567,7 @@ def _ask_sync(req: AskRequest, progress: list):
                                           if not any(_law_key(c) == _law_key(u) for u in user_resolved)]
             cand_limit = max(LAW_CANDIDATES, len(user_resolved) + 1)
         else:
-            cand_limit = _sure_n or max(LAW_CANDIDATES, len(asp_plan), 1 + len(_named_new)) + len(_dom) + len(_rare_law) + len(extra_pick)
+            cand_limit = _sure_n or max(LAW_CANDIDATES, len(asp_plan), 1 + len(_named_new)) + len(_dom) + len(_rare_law) + len(extra_pick) + (0 if _sure_n else _common_n)
         if user_resolved and ai_hits:
             # ★ v1.65 (A1) — 사용자가 고른(또는 앞 답에서 이어 받은) 법령이 있으면, 지능형 검색 조문 중 그 법령군 것만
             #   '맨 앞·보호' 대상으로 둡니다. 11-17 [R18] 이어 묻기: "그럼 그 검사를 안 받으면?" 만으로 검색해
@@ -6618,14 +6712,19 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         try:
             _ph = "\n".join(x for x in (calcheck.unit_hint(req.question), calcheck.rent_hint(req.question, context), calcheck.split_hint(context)) if x)
             _rh = calcheck.range_hint(f"{req.question} {answered or ''}", context, _kl)
-            _mh = calcheck.multi_hint(f"{req.question} {answered or ''}", context)
+            _full = {(f.get("name"), b[1]): _lex_lines(f, a)[0] for f in found for a in f.get("articles") or [] if (b := re.match(r"\[(별표[^\]\n]{0,16})\]", str(a.get("조문제목") or ""))) and f"[{f.get('name')}] [{b[1]}]" in context}
+            _full = {k: "\n".join(v) for k, v in _full.items()}
+            _mh = calcheck.multi_hint(f"{req.question} {answered or ''}", context, _full)
+            _sh = calcheck.kinds_hint(req.question, context, [w for w in _row_kw(req.question, _q_terms(steps)) if w not in _KW_WEAK and w not in _CASE_SKIP], _full)
         except Exception as e:                            # noqa: BLE001
             applog.warn(f"값 미리 계산 실패 — 건너뜁니다: {type(e).__name__}: {e}")
-            _ph = _rh = _mh = ""
+            _ph = _rh = _mh = _sh = ""
         if _ph:
             _dh += "\n\n[서버가 미리 계산한 값 — 다시 계산하지 말고 그대로 쓴다]\n" + _ph
         if _rh:
             _dh += "\n\n[질문의 수치가 드는 구간 — 서버가 별표의 구간과 맞춰 본 것. 그 별표로 판단할 때 이 구간의 줄·칸을 읽는다. 비고·단서가 다른 구간의 기준을 쓰라고 하면 비고·단서를 따른다]\n" + _rh
+        if _sh:
+            _dh += "\n\n[업종마다 값이 다른 표 — 서버가 같은 위반의 1차 처분을 업종 묶음별로 나란히 옮긴 것. 질문의 업종이 드는 묶음의 값만 쓴다(판매업은 '…판매업' 묶음, 제조·가공업은 '…가공업' 묶음)]\n" + _sh
         if _mh:
             _dh += "\n\n[위반이 둘 이상일 때 처분을 합치는 방법 — 서버가 별표의 일반기준에서 옮긴 것. 위반행위가 정말 둘 이상이면 이 줄대로 셈하고 식을 적는다. 단서·최대한도도 함께 본다]\n" + _mh
         if _dh:
@@ -6648,6 +6747,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         text, _think = _answer_live(req, q_for_answer, context, steps)
     except ai_client.AiError as e:
         return _err(str(e))
+    _trunc = applog.last_finish("answer") == "length"      # 다시 답하면 마지막 호출이 바뀌므로 먼저 봐 둠
     if MISSING_LAW and not getattr(steps, "refetched", False) and not (_user_laws(req) and _laws_mode(req) == "only"):
         try:
             _need = _missing_law(text, found)
@@ -6658,11 +6758,21 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             steps.refetched = True                        # 한 번만
             steps.append({"name": "빠진 법 더 찾기", "detail": f"답이 '{_need}' 을(를) 받지 못해 확인할 수 없다고 함 → 그 법까지 받아 다시 답함"})
             steps.live.append(("reset", ""))
-            _again = _ask_sync(req.model_copy(update={"laws": [_need], "laws_mode": "prefer", "skip_clarify": True}), steps)
-            if isinstance(_again, dict) and "【결론】" in str(_again.get("answer") or ""):
-                return _again
+            # 사용자가 고른 법(없으면 첫 답이 실제로 인용한 법)은 그대로 두고 그 법을 더함
+            _keep_l = _user_laws(req) or list(dict.fromkeys(_law_base(c["law"]) for c in verify_citations(text, found) if c.get("ok")))
+            _keep_l = [x for x in _keep_l if _law_key(x) != _law_key(_need)][:2]
+            try:
+                _again = _ask_sync(req.model_copy(update={"laws": _keep_l + [_need], "laws_mode": "prefer", "skip_clarify": True,
+                                                          "answered": _strip_prev(answered, _make_prev_note(req))}), steps)
+                _t2 = str(_again.get("answer") or "") if isinstance(_again, dict) else ""
+                _better = "【결론】" in _t2 and not _missing_law(_t2, _again.get("laws") or []) and any(c.get("ok") for c in _again.get("citations") or []) \
+                    and not re.search(r"확인할\s*수\s*없|(?:조문|원문)에\s*(?:는\s*)?없", (_CONCL_BLOCK_RE.search(_t2) or [""])[0])
+            except Exception as e:                        # noqa: BLE001
+                applog.warn(f"빠진 법을 더해 다시 답하지 못해 처음 답을 씁니다: {type(e).__name__}: {e}")
+                _better = False
+            if _better:
+                return {**_again, **_pending}
             steps.append({"name": "빠진 법 더 찾기", "detail": "다시 답하지 못해 처음 답을 씁니다"})
-    _trunc = applog.last_finish("answer") == "length"
     if ai_client.ANSWER_CONCL_LAST and "【결론】" not in text and len(text) > 80:
         # ★ v1.63 — 결론을 맨 끝에 쓰게 한 뒤로, 출력이 잘리거나 빠뜨리면 【결론】이 없을 수 있습니다. 본문으로 만들어 붙입니다.
         _c0 = ai_client.fix_conclusion(req.question + (f"\n(확인된 조건: {answered})" if answered else ""), text.strip())
