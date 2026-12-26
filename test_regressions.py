@@ -2493,6 +2493,29 @@ class V184(unittest.TestCase):
         self.assertEqual(f("2026년 11월 24일까지입니다."), [])                     # 어느 기간으로 센 것인지 모름
         self.assertEqual(f("14일과 30일을 더해 2026년 12월 24일까지입니다."), [])
 
+    def test_labelled_and_result_first_formulas_are_checked(self):
+        e = main.calcheck.arith_errors
+        self.assertEqual(e("1㎡ 시가표준액 **80만원** × 위반면적 **30㎡** × 비율 **100분의 70** = **1,680,000원**")[0][2], "1,680만원")
+        self.assertEqual(e("이행강제금은 **1,680,000원**(80만원 × 30㎡ × 70%)입니다.")[0][2], "1,680만원")
+        for ok in ("이행강제금은 840만원(80만원 × 50% × 30㎡ × 70%)입니다.", "과태료는 100만원(1차 위반)입니다.", "가산금 6만원(1만2천원 × 5개월)을 더합니다."):
+            self.assertEqual(e(ok), [], ok)
+        p = main._calc_claims("【결론】 1,680,000원(80만원 × 30㎡ × 70%)입니다.\n【설명】 시가표준액의 100분의 50에 면적을 곱하고 100분의 70을 곱합니다.", "", "")
+        self.assertIn("100분의 50 이 이 식에는 없다", p[0]["fix"])
+
+    def test_combined_violation_rule_is_shown(self):
+        cx = ("[공중위생관리법 시행규칙] [별표 7] 행정처분기준(제19조관련)\nⅠ. 일반기준\n1. 위반행위가 2 이상인 경우로서 2 이상의 처분기준이 영업정지에 해당하는 경우에는 가장 중한 정지처분기간에 "
+              "나머지 각각의 정지처분기간의 2분의 1을 더하여 처분한다.\n나. 가중처분의 적용 차수는 처분이 둘 이상 있었던 경우에는 높은 차수로 한다.")
+        h = main.calcheck.multi_hint("같은 점검에서 장부 열람까지 거부했습니다. 두 가지 모두 처음입니다. 영업정지 기간을 모두 합쳐 얼마인가요?", cx)
+        self.assertIn("별표 7", h); self.assertIn("2분의 1을 더하여", h); self.assertNotIn("차수", h)
+        self.assertEqual(main.calcheck.multi_hint("영업정지 기간은 며칠인가요?", cx), "")
+        self.assertEqual(main.calcheck.multi_hint("대장균군과 일반세균이 모두 넘었습니다. 하나의 위반으로 보나요? 정지 기간은?", cx), "")
+
+    def test_common_procedure_law_for_fines(self):
+        f = lambda q: [l for rx, l in main.rules.COMMON_LAWS if rx.search(q)]
+        self.assertEqual(f("과태료 100만원을 부과받고 이의제기도 하지 않은 채 납부기한을 넘겼습니다. 가산금은?"), ["질서위반행위규제법"])
+        for q in ("정화조 청소를 안 하면 과태료가 얼마인가요?", "취득세 납부기한을 넘기면 가산세는?", "재활용 의무를 어기면 과태료 얼마인가요?"):
+            self.assertEqual(f(q), [], q)
+
     def test_first_word_matches_the_verdict(self):
         f = lambda q, a: main._fix_first_word(q, "【결론】\n" + a + "\n\n【근거】\n- x").split("\n")[1]
         self.assertEqual(f("지금 취소하고 돈을 돌려받을 수 있나요?", "아니요, 취소할 수 있습니다. 14일 이내입니다."), "네, 취소할 수 있습니다. 14일 이내입니다.")

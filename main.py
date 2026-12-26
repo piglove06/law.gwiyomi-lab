@@ -89,6 +89,7 @@ import bp_grid  # noqa: E402
 import calcheck  # noqa: E402
 import datecalc  # noqa: E402
 import flags  # noqa: E402
+import rules  # noqa: E402
 
 # ══ 설정 (settings.env 에서 바꿈 — 우선순위: 환경변수 > .env > settings.env > 아래 기본값) ══
 # ── 되묻기 ──
@@ -1781,7 +1782,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.91"
+VERSION = "1.92"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -2582,9 +2583,15 @@ def _bad_enum(answer: str, laws: list):
 def _calc_claims(a: str, context: str, hint: str, user: str = "") -> list:
     """셈이 틀린 곳(calcheck). ⑬ 식의 값 ⑭ 날짜의 요일·미리 계산한 날짜와 다른 기한 ⑮ 수치가 들지 않는 구간."""
     out = []
-    for ex, got, want in calcheck.arith_errors(a)[:2]:
+    errs = []
+    for x in calcheck.arith_errors(a):                    # 같은 셈을 결론과 계산에 두 번 적은 것은 한 번만
+        if not any(x[1:] == y[1:] for y in errs):
+            errs.append(x)
+    for ex, got, want in errs[:2]:
+        left = [f"100분의 {n}" for n in dict.fromkeys(re.findall(r"100분의\s*(\d+)", a)) if not re.search(rf"(?<![\d.]){n}\s*(?:%|％|퍼센트)|분의\s*{n}(?!\d)|(?<![\d.])0?\.{n.rstrip('0') or n}(?!\d)", ex)]
+        miss = f" 답에 적은 비율 {'·'.join(left[:2])} 이 이 식에는 없다. 조문이 함께 곱하라고 한 것인지 확인하고, 그렇다면 식에 넣어 다시 셈한다." if left else ""
         out.append({"kind": "계산", "quote": f"{ex} = {got}", "warn": f"계산이 틀렸습니다: {ex} 은(는) {got} 이(가) 아니라 {want} 입니다.",
-                    "fix": f"\"{ex} = {got}\" 는 셈이 맞지 않는다(적힌 수로는 {want}). 식에 넣은 기준값·횟수가 이 사안의 구간·지역·비고에 맞는 것인지 표에서 먼저 다시 확인하고, 맞으면 결과를 고친다. 그 값을 쓴 【결론】·【계산】·【설명】의 금액과 비교를 모두 고친다"})
+                    "fix": f"\"{ex} = {got}\" 는 셈이 맞지 않는다(적힌 수로는 {want}). 식에 넣은 기준값·횟수가 이 사안의 구간·지역·비고에 맞는 것인지 표에서 먼저 다시 확인하고, 맞으면 결과를 고친다.{miss} 그 값을 쓴 【결론】·【계산】·【설명】의 금액과 비교를 모두 고친다"})
     rows = [x for x in str(hint or "").split("\n") if x.startswith("- ") and re.search(r"\d{4}\. \d{1,2}\. \d{1,2}\.", x)]
     concl = (_CONCL_BLOCK_RE.search(a) or [""])[0]
     used = set(re.findall(r"(\d+)\s*(?:영업)?일", re.sub(r"\d+\s*월\s*\d+\s*일", " ", concl)))
@@ -4631,7 +4638,7 @@ def _answer_live(req: AskRequest, q: str, context: str, steps) -> tuple[str, dic
 
 
 MISSING_LAW = os.getenv("MISSING_LAW", "1") != "0"
-_NOT_GIVEN_RE = re.compile(r"(?:제공된|받은|주어진|제시된)\s*(?:조문|원문|자료)[^.\n]{0,40}(?:없|않|못|어렵|불가)|(?:조문|원문|규정)이\s*(?:필요|없)|확인할\s*수\s*없|확인이\s*불가|확인되지\s*않|포함되어\s*있지\s*않")
+_NOT_GIVEN_RE = re.compile(r"(?:제공된|받은|주어진|제시된)\s*(?:조문|원문|자료)[^.\n]{0,60}(?:없|않|못|어렵|불가)|(?:조문|원문|규정)이\s*(?:필요|없)|확인할\s*수\s*없|확인이\s*불가|확인되지\s*않|포함되어\s*있지\s*않")
 
 
 def _missing_law(text: str, found: list) -> str:
@@ -4642,8 +4649,10 @@ def _missing_law(text: str, found: list) -> str:
     nz = lambda x: re.sub(r"[\s·ㆍ]+", "", str(x or ""))
     have = [nz(f.get("name")) for f in found or [] if f.get("articles")]
     t = re.sub(r"\*\*|__", "", str(text or ""))
+    # 결론이 "확정할 수 없다" 이면 "「○○법」의 규정을 확인하셔야 합니다" 라고만 적은 문장도 봄
+    unsure = re.search(r"(?:확정|산출|계산|산정|판단|확인|답)\S{0,4}\s*수\s*없|(?:조문|원문)에\s*(?:는\s*)?없", (_CONCL_BLOCK_RE.search(t) or [""])[0])
     for s in re.split(r"(?<=[다요음함]\.)\s|\n", t):
-        if not _NOT_GIVEN_RE.search(s) or not re.search(r"(?:법|법률)(?![가-힣]*(?:인|적))", s):
+        if not (_NOT_GIVEN_RE.search(s) or unsure and re.search(r"」[^.]{0,40}(?:확인|참조|따라야|살펴)", s)) or not re.search(r"(?:법|법률)(?![가-힣]*(?:인|적))", s):
             continue
         for name in _laws_named(s):
             if not any(nz(name) == h or h.startswith(nz(name)) for h in have):
@@ -5402,6 +5411,11 @@ def _ask_sync(req: AskRequest, progress: list):
 
         _named_q = [] if user_resolved else _laws_named(req.question)
         _named_new = [x for x in _named_q if not any(_law_key(x) == _law_key(c) for c in cand[:_sure_n or LAW_CANDIDATES])][:2]
+        _common = [] if user_resolved else [law for rx, law in rules.COMMON_LAWS if rx.search(req.question)
+                                            and not any(_law_key(law) == _law_key(x) for x in cand[:_sure_n or LAW_CANDIDATES] + _named_new)][:1]
+        if _common:
+            _named_new = _named_new + _common
+            steps.append({"name": "공통 절차법 추가", "detail": f"{_common[0]} — 어느 법의 과태료이든 가산금·이의제기·자진납부는 이 법에 있음"})
         if _named_new:                                    # 질문이 이름으로 가리킨 법은 꼭 받음(해석35: 지방계약법 시행령 제25조를 못 받아 "확인할 수 없다" 고 답함)
             cand = cand[:1] + _named_new + [c for c in cand[1:] if not any(_law_key(c) == _law_key(x) for x in _named_new)]
             _sure_n = _sure_n and _sure_n + len(_named_new)
@@ -6583,13 +6597,16 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         try:
             _ph = "\n".join(x for x in (calcheck.unit_hint(req.question), calcheck.rent_hint(req.question, context), calcheck.split_hint(context)) if x)
             _rh = calcheck.range_hint(f"{req.question} {answered or ''}", context, _kl)
+            _mh = calcheck.multi_hint(f"{req.question} {answered or ''}", context)
         except Exception as e:                            # noqa: BLE001
             applog.warn(f"값 미리 계산 실패 — 건너뜁니다: {type(e).__name__}: {e}")
-            _ph = _rh = ""
+            _ph = _rh = _mh = ""
         if _ph:
             _dh += "\n\n[서버가 미리 계산한 값 — 다시 계산하지 말고 그대로 쓴다]\n" + _ph
         if _rh:
             _dh += "\n\n[질문의 수치가 드는 구간 — 서버가 별표의 구간과 맞춰 본 것. 그 별표로 판단할 때 이 구간의 줄·칸을 읽는다. 비고·단서가 다른 구간의 기준을 쓰라고 하면 비고·단서를 따른다]\n" + _rh
+        if _mh:
+            _dh += "\n\n[위반이 둘 이상일 때 처분을 합치는 방법 — 서버가 별표의 일반기준에서 옮긴 것. 위반행위가 정말 둘 이상이면 이 줄대로 셈하고 식을 적는다. 단서·최대한도도 함께 본다]\n" + _mh
         if _dh:
             q_for_answer += _dh
             steps.append({"name": "날짜·일수 미리 계산", "detail": _dh.split("]\n", 1)[-1].replace("\n", " / ")[:300]})

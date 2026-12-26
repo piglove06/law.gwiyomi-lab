@@ -61,6 +61,10 @@ def _other_unit(m) -> bool:
     return any(u != m["u"] for u in _NOTE_U.findall(note))
 
 
+_LABEL = re.compile(r"\s*[가-힣]{2,10}(?:\s[가-힣]{2,8})?\s+(?=\d)")
+_RESULT_FIRST = re.compile(rf"(?<![\d.,])({_AMT}\s*원)\s*\(\s*([^()=≒≈~→]*[×x✕*][^()=≒≈~→]*)\)")
+
+
 def _expr(s: str):
     """ "6,000만원 × 1000분의 0.8 × 20일" → (값, 곱셈 있음, 단위들). 끝까지 다 읽히지 않으면 None. 괄호는 한 겹만."""
     s = _COMMA.sub("", s.strip())
@@ -71,6 +75,8 @@ def _expr(s: str):
             pass
         if s[i] in "([":
             toks.append("("); depth += 1; i += 1; continue
+        lb = _LABEL.match(s, i) if toks and toks[-1] in ("*", "/") else None      # "80만원 × 위반면적 30㎡ × 비율 100분의 70"
+        i = lb.end() if lb else i
         m = _TERM.match(s, i)
         if not m or m.end() == i:
             return None
@@ -131,7 +137,9 @@ def _partial(head: str, val: float, want: float) -> bool:
 def arith_errors(answer: str) -> list:
     """ "A × B × C = D" 가 틀린 곳 [(식, 적힌 값, 맞는 값)]. 날짜·시각이 든 줄은 보지 않습니다."""
     out = []
-    for raw in _MARK.sub("", str(answer or "")).split("\n"):
+    lines = _MARK.sub("", str(answer or "")).split("\n")
+    lines += [f"{m[2].strip()} = {m[1]}" for ln in lines for m in _RESULT_FIRST.finditer(_COMMA.sub("", ln))]      # "168만원(80만원 × 30㎡ × 70%)"
+    for raw in lines:
         if "=" not in raw or re.search(r"\d{4}\s*[-.년]\s*\d{1,2}\s*[-.월]\s*\d|\d{1,2}:\d{2}|오전|오후", raw):
             continue
         parts = re.split(r"\s*(?:=|＝)\s*", raw)
@@ -419,3 +427,35 @@ def range_hint(question: str, context: str, near: str = "") -> str:
             else:
                 out.append(([lab], say))
     return "\n".join(f"- {'·'.join(labs)}: {say}" for labs, say in out[:5])
+
+
+# ── 둘 이상 위반 ──────────────────────────────────────
+_MULTI_Q = re.compile(r"(?:두|세|네|2|3|4)\s*(?:가지|건|개)[^.?\n]{0,24}(?:모두|다\b|합|각각|함께|동시|위반|처음|적발|걸)|둘\s*다|(?:모두|다)\s*합(?:쳐|하|해)|합쳐서?|합산|같은\s*(?:점검|단속|날)[^.?\n]{0,12}(?:에서|에)?[^.?\n]{0,30}(?:도|까지)\b|한꺼번에\s*(?:적발|걸)|동시에\s*(?:적발|위반|걸)|(?:둘|여러|2)\s*(?:개\s*)?(?:이상의|가지)?\s*위반|(?:과|와)\s[^.?\n]{2,16}(?:이|가|을|를)\s*(?:모두|둘\s*다|함께|동시에)")
+_MULTI_R = re.compile(r"(?:위반\s*행위|위반\s*사항)[^.]{0,16}(?:둘|2)\s*(?:이상|개)|(?:둘|2)\s*이상의\s*(?:위반|처분|과태료)")
+
+
+def multi_hint(question: str, context: str) -> str:
+    """
+    위반이 둘 이상일 때 처분을 어떻게 합치는지 정한 별표의 일반기준 줄. 물음이 여러 위반을 함께 물을 때만.
+    ("가장 중한 처분에 나머지의 2분의 1을 더한다" 는 줄을 두고 "중한 쪽만 적용한다" 고 답함 — 행3-05)
+    """
+    q = str(question or "")
+    kind = "정지" if re.search(r"정지", q) else "과태료|부과" if re.search(r"과태료|과징금", q) else "처분" if re.search(r"처분", q) else ""
+    if not kind or not _MULTI_Q.search(q) or re.search(r"하나의\s*위반|한\s*건(?:으로|인가)|별개", q):      # 하나로 볼지를 묻는 물음에 띄우면 "둘 이상" 쪽으로 기욺(해석21)
+        return ""
+    text, out = str(context or ""), []
+    ms = [m for m in re.finditer(r"(?m)^\[[^\]\n]{2,60}\]\s*(?:제\s*\d+\s*조|\[(?:별표|별지|서식))|^===", text)] + [None]
+    for a, b in zip(ms, ms[1:]):
+        m = _SEC.match(text, a.start())
+        if not m:
+            continue
+        lns = text[a.start():b.start() if b else len(text)].split("\n")
+        for i, ln in enumerate(lns):
+            ln = re.sub(r"\s+", " ", ln).strip()
+            if ln.startswith("│") or not _MULTI_R.search(ln) or "차수" in ln or not re.search(kind, ln):
+                continue
+            if re.search(r"다음 각 목|다음 각 호", ln):      # "다음 각 목의 어느 하나에 해당하는 경우" 는 그 목까지
+                ln += " " + " ".join(re.sub(r"\s+", " ", x).strip() for x in lns[i + 1:i + 4] if re.match(r"\s*(?:[가-라]|\d)[.)]", x))
+            out.append(f"- 「{m[1]}」 {m[2].strip()} 일반기준: \"{ln[:380]}\"")
+            break
+    return "\n".join(out[:2])
