@@ -2478,6 +2478,75 @@ class V184(unittest.TestCase):
         self.assertIn("날짜를 모른다", main._undated_note({"date": ""}))
         self.assertEqual(main._undated_note(c), "")
 
+    def test_ministry_answer_keeps_the_conclusion(self):
+        """부처 회신은 인사말로 시작하고 결론이 뒤에 있음 → 앞 480자만 넣으면 정작 답이 잘렸음(해석16)."""
+        s = "○ 안녕하십니까? 환경보전에 대한 귀하의 관심에 감사드립니다. 귀하께서 국민신문고를 통해 질의하신 민원에 대하여 아래와 같이 안내드립니다. ○ 위탁업소만 변경하는 경우는 제외됩니다. ○ 만족스러운 답변이 되었기를 바라며, 궁금하신 사항은 폐자원관리과(044-000-0000)로 연락주시면 안내해 드리도록 하겠습니다. 감사합니다. [본 회신내용은 해당 질의에만 국한되며 다른 해석이 있을 수 있습니다.]"
+        got = main._case_answer(s)
+        self.assertIn("위탁업소만 변경하는 경우는 제외됩니다", got)
+        for w in ("안녕하십니까", "감사합니다", "본 회신내용"):
+            self.assertNotIn(w, got)
+        long_ = "전제를 설명합니다. " * 150 + "따라서 무기계약으로 간주되지 않습니다."
+        self.assertTrue(main._case_answer(long_).endswith("간주되지 않습니다."))
+        self.assertLess(len(main._case_answer(long_)), 1100)
+        self.assertEqual(main._case_answer("신고 대상입니다."), "신고 대상입니다.")
+
+    def test_titles_starting_with_a_number_are_kept(self):
+        """ "2년간 영업실적 …", "5인 미만 사업장 …" 을 회답 조각으로 보고 버리던 것."""
+        import unittest.mock as um
+        row = lambda i, x: f"<cgmExpc><법령해석일련번호>{i}</법령해석일련번호><안건명>{x}</안건명></cgmExpc>"
+        xml = "<r>" + row(1, "2년간 영업실적 부재 시 폐수처리업 등록 취소") + row(2, "5인 미만 사업장의 연차미사용수당") + row(3, "1) 도로포장공사의 경우") + row(4, ") 따라서 신고") + row(5, "2. 위 규정에 따라") + "</r>"
+        with um.patch.object(main.law_client, "_get", lambda *a, **k: xml):
+            self.assertEqual([r["id"] for r in main.law_client.case_search("meCgmExpc", "폐수")], ["1", "2"])
+
+    def test_slow_response_does_not_stall_the_answer(self):
+        """체계도 하나가 82초 걸려 답 전체가 멈췄음 → 지난 것을 쓰거나, 없으면 정한 시간까지만 기다림. 뒤에서 마저 받아 저장."""
+        import law_cache, tempfile, time as tm, unittest.mock as um
+        with tempfile.TemporaryDirectory() as d, um.patch.object(law_cache, "enabled", lambda: True), um.patch.object(law_cache, "_text_path", lambda k, n: os.path.join(d, k, n + ".xml")):
+            slow = lambda: (tm.sleep(0.5), "<새것/>")[1]
+            t0 = tm.time()
+            with self.assertRaises(TimeoutError):
+                law_cache.text("lsStmd", "1", 60, slow, slow=0.05, hard=0.15)
+            self.assertLess(tm.time() - t0, 0.4)
+            tm.sleep(0.6)
+            self.assertEqual(law_cache.text("lsStmd", "1", 60, lambda: 1 / 0, slow=0.05, hard=0.15), "<새것/>")      # 뒤에서 마저 받은 것
+            p = os.path.join(d, "lsStmd", "1.xml")
+            os.utime(p, (tm.time() - 100, tm.time() - 100))
+            self.assertEqual(law_cache.text("lsStmd", "1", 60, lambda: (tm.sleep(0.5), "<더새것/>")[1], slow=0.05, hard=0.15), "<새것/>")      # 늦으면 지난 것
+            tm.sleep(0.6)
+            with self.assertRaises(ZeroDivisionError):
+                law_cache.text("lsStmd", "2", 60, lambda: 1 / 0, slow=0.2, hard=0.3)
+
+    def test_calc_checks(self):
+        """코드로 셈을 다시 해 보는 검사(calcheck). 저장된 답 1,123개에서 걸린 7건이 모두 오답이었음 — 맞는 답을 건드리지 않는 것이 먼저."""
+        import calcheck as c
+        import datetime
+        self.assertEqual([c.amount(x) for x in ("9억5천만", "6억5천", "1천5백만", "32만5천", "4,000만", "0.8", "가")], [950000000, 650000000, 15000000, 325000, 40000000, 0.8, None])
+        self.assertEqual(c.arith_errors("② 지연배상금: 6,000만원 × **1000분의 0.8** × **20일** = **960만원**")[0][2], "96만원")
+        self.assertEqual(c.arith_errors("(기본 1만원 + 11일째부터 19일 × 4,000원 = 44,000원)")[0][2], "7만 6,000원")
+        for ok in ("① 기준: 1억 − 4,000만 = 6,000만원", "= 80만원 × 50% × 30㎡ × 70% = 840만원 이하", "- 총액 = 1만원 + 20일 × 4천원 = 9만원", "3억 + 6억5천 = 9억5천만원", "2.5 ÷ 0.3 = 8.33배", "30만원 × 2/3 = 20만원",
+                   "기준일 2024-07-01 + 2년 = 2026-06-30", "오전 9시 + 24시간 = 24시간", "100 × 1/3 = 약 33", "1년 + 6개월 = 18개월", "5% ÷ 2 = 2.5%", "(1억원 - 4,000만원) × 0.0008 × 20일 = 96만원", "합계 = 제1호 + 제2호 = 5",
+                   "800만원 − 10% = 720만원", "7.1 + 10일 = 7.11", "38 ÷ 20 × 100 = 190%", "1일 100kg × 30일 = 3톤", "1시간 30분 + 30분 = 2시간"):
+            self.assertEqual(c.arith_errors(ok), [], ok)
+        self.assertEqual(c.weekday_errors("늦어도 **2026년 11월 21일(금)**, 2026. 11. 19.(목), 2026-11-02(월)"), [("2026년 11월 21일(금)", "토")])
+        self.assertTrue(c.range_errors('- **200리터** → "1킬로리터 이상 20킬로리터 미만" 구간 → 과태료'))
+        self.assertTrue(c.range_errors("1일 처리용량 30㎥ → 50㎥ 이상 구간(별표 3)"))
+        for ok in ("하루 폐수배출량 900㎥는 700㎥ 이상, 2,000㎥ 미만이므로 제2종", "30명은 50명 이상에 해당하지 않아", "경유 10,000리터(합계 25,000리터)는 2만 리터 이상이므로", "40명은 30명 이상 50명 미만에 해당", "30톤은 20㎥ 이상 50㎥ 미만 구간"):
+            self.assertEqual(c.range_errors(ok), [], ok)
+        head = "│위반행위│1백리터 미만│1백리터 이상 4백리터 미만│1킬로리터이상 20킬로리터 미만│"
+        self.assertEqual(c.right_rows("200리터", "1킬로리터 이상 20킬로리터 미만", head), ['"1백리터 이상 4백리터 미만" 칸'])
+        self.assertIn("9억 5,000만원", c.rent_hint("서울에서 상가를 보증금 3억원, 월세 650만원에 빌려", "상가건물 임대차보호법 차임액에 1분의 100을 곱하여"))
+        self.assertEqual(c.rent_hint("아파트 보증금 3억원, 월세 650만원", "상가건물 차임액에 1분의 100"), "")
+        s = "2024년 12월 31일까지는 5dB(A)을 더한 값을 적용하고, 2025년 1월 1일부터는 2dB(A)을 더한 값을 적용한다."
+        self.assertIn("2025년 1월 1일부터는 2dB(A)", c.split_hint(s, datetime.date(2026, 12, 26)))
+        self.assertIn("5dB(A)", c.split_hint(s, datetime.date(2024, 5, 1)))
+        self.assertEqual(c.split_hint("2011. 12. 31.까지│2012. 1. 1.부터 2012. 12. 31.까지", datetime.date(2026, 12, 26)), "")
+        got = main.verify_claims("얼마인가요?", "", "【결론】\n지연배상금은 960만원입니다.\n\n【계산】\n6,000만원 × 1000분의 0.8 × 20일 = 960만원\n\n【설명】\n1. 끝.", [], "", [], "")
+        self.assertEqual([p["kind"] for p in got][:1], ["계산"])
+        hint = "- 2026. 11. 2.(월)부터 5일: 첫날을 빼고 세면 2026. 11. 7.(토)\n- 2026. 11. 2.(월)부터 14일: 토요일·공휴일을 빼고 첫날을 넣어 세면 2026. 11. 19.(목)"
+        p = main._calc_claims("【결론】\n늦어도 2026년 11월 21일(금)까지입니다. 14일을 센 결과입니다.\n\n【계산】\n- 2~6일 → 5일", "", hint)[0]
+        self.assertIn("11. 19.(목)", p["fix"])
+        self.assertNotIn("부터 5일", p["fix"])
+
     def test_ministry_interpretations_are_searched(self):
         """소관부처가 비어 '환경' 든 법만 부처 해석을 찾던 것, 제목이 긴 법제처 해석이 자리를 다 차지하던 것."""
         import unittest.mock as um
@@ -2495,7 +2564,8 @@ class V184(unittest.TestCase):
             got = main._case_candidates(q, ["일반음식점영업", "영업신고", "폐업신고"], [{"name": "식품위생법", "ministry": "식품의약품안전처"}])
             self.assertIn("mfdsCgmExpc", used)
             self.assertEqual(got[0]["id"], "1")
-            self.assertEqual([sum(1 for c in got if c["target"] == t) for t in ("mfdsCgmExpc", "expc", "prec")][1:], [5, 2])
+            self.assertGreaterEqual(sum(1 for c in got if c["target"] == "expc"), 7)
+            self.assertEqual(sum(1 for c in got if c["target"] == "prec"), 2)
             DB["expc"].append(row("expc", 999, "차임연체액이 3기에 달한 때의 계약해지"))
             self.assertIn("999", [c["id"] for c in main._case_candidates("가게 월세를 두 달 밀렸어요", ["차임연체"], [])])      # 질문과 글자가 안 겹쳐도 법령 용어로 찾은 것
             used.clear()

@@ -82,6 +82,7 @@ NAME_KEYS = {
 
 # 요청 타임아웃(초). 법제처가 느릴 때가 있어 넉넉히 잡았습니다.
 TIMEOUT = 20.0
+STMD_SLOW, STMD_HARD = 5.0, 12.0                         # 체계도: 5초 넘으면 지난 것, 없으면 12초까지
 
 # ★ v1.62 — 법제처 호출용 공용 클라이언트(연결 재사용). httpx.get() 은 부를 때마다 클라이언트·연결을 새로 만들어
 #   한 질문에 15~20번 부르면 그만큼 연결 시간이 쌓입니다. 법제처가 끊은 묵은 연결에 걸리면 _get 이 1초 뒤 한 번 더 부릅니다.
@@ -785,8 +786,11 @@ def get_hierarchy(law_mst: str) -> dict:
 
     반환: {"laws": [법률·시행령·시행규칙], "admruls": [위임행정규칙]}
     """
-    xml_text = law_cache.text("lsStmd", law_mst, DAY, lambda: _get(SERVICE_URL, {"target": "lsStmd", "MST": law_mst}),
-                              good=lambda t: "기본정보" in t)
+    try:
+        xml_text = law_cache.text("lsStmd", law_mst, DAY, lambda: _get(SERVICE_URL, {"target": "lsStmd", "MST": law_mst}),
+                                  good=lambda t: "기본정보" in t, slow=STMD_SLOW, hard=STMD_HARD)
+    except TimeoutError as e:
+        raise LawApiError(f"체계도가 늦음({e}) — 다음 후보로") from None
     try:
         root = ET.fromstring(xml_text)
     except ET.ParseError as e:
@@ -1307,7 +1311,8 @@ def case_search(target: str, query: str, display: int = 50) -> list[dict]:
             org = r.get("해석기관명", "")
         title = _case_text(title)
         # 실측: 부처 해석 목록 중 안건명 칸에 회답 본문 조각이 들어간 레코드가 있습니다 → 버림
-        if not cid or not title or len(title) > 150 or re.match(r"^[\d\)\]’'\-·.,]", title):
+        # "2년간 영업실적 …", "5인 미만 사업장 …" 처럼 숫자로 시작하는 제목은 살림(예전에는 통째로 버려 정답 해석을 놓침)
+        if not cid or not title or len(title) > 150 or re.match(r"^(?:\d{1,2}\s*[).\]]|[\)\]’'\-·.,])", title):
             continue
         out.append({"target": target, "id": cid, "title": title, "date": date, "org": org,
                     "kind": r.get("사건종류명", "")})

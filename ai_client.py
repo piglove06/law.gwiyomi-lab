@@ -1057,7 +1057,7 @@ def confirm_cases(question: str, items: list):
     # 법령해석의 질의는 앞부분이 조문 설명이고 묻는 말은 끝에 있음 → 제목은 넉넉히, 질의는 뒷부분을 보여 줌(앞 300자만 보고 같은 사건 27건 중 7건을 버렸음)
     tail = lambda t, n=300: t if len(t) <= n else "…" + t[-n:]
     cands = "\n\n".join(f"{i + 1}. {str(c.get('title', ''))[:240]}\n   질의: {tail(str(c.get('q', '')))}\n"
-                         f"   회답: {str(c.get('a', ''))[:300]}" for i, c in enumerate(items))
+                         f"   회답: {str(c.get('a', ''))[:160]}{' …' + str(c.get('a', ''))[-220:] if len(str(c.get('a', ''))) > 380 else str(c.get('a', ''))[160:]}" for i, c in enumerate(items))
     try:
         obj, _ = call_json(CASE_CONFIRM_PROMPT.format(question=str(question or "")[:500], cands=cands),
                            CASE_CONFIRM_SCHEMA, temperature=0, max_tokens=30, stage="case_confirm")

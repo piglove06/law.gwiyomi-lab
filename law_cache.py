@@ -168,36 +168,87 @@ def _text_path(kind: str, key: str) -> str:
     return os.path.join(CACHE_DIR, "api", _safe(kind), h + ".xml")
 
 
-def text(kind: str, key: str, ttl: float, fetch, good=None):
+_FLY: dict = {}                                           # 받는 중인 것 {경로: [스레드, 상자, 시작 시각]} — 기다리다 만 것을 다시 부르지 않고 이어서 기다림
+
+
+def _wait(path: str, work, sec: float, hard: float):
+    """work() 를 다른 스레드에서 돌리고 sec 초까지만 기다림. 반환 (끝났는지, 결과). 다 못 기다려도 계속 받아 저장하므로 다음에는 바로 나옴."""
+    with _LOCK:
+        fly = _FLY.get(path)
+        if not fly:
+            box: dict = {}
+
+            def run():
+                try:
+                    box["ok"] = work()
+                except BaseException as e:                # noqa: BLE001
+                    box["err"] = e
+                finally:
+                    with _LOCK:
+                        _FLY.pop(path, None)
+            th = threading.Thread(target=run, daemon=True)
+            fly = _FLY[path] = [th, box, time.time()]
+            th.start()
+    fly[0].join(min(sec, max(0.3, hard - (time.time() - fly[2]))))      # 앞서 기다리다 만 것이면 남은 시간만
+    if fly[0].is_alive():
+        return False, None
+    if "err" in fly[1]:
+        raise fly[1]["err"]
+    return True, fly[1].get("ok")
+
+
+def text(kind: str, key: str, ttl: float, fetch, good=None, slow: float = 0, hard: float = 0, stale: float = 7 * 86400):
     """
     거의 안 바뀌는 법제처 응답(체계도·위임)을 ttl 초 동안 파일로 기억합니다. fetch: 새로 받을 함수, good: 저장해도 되는 응답인지.
     꺼져 있거나 캐시 쪽 오류면 fetch 와 똑같이 동작합니다. 오류·빈 응답은 저장하지 않습니다.
+    slow·hard: slow 초 안에 안 오면 지난 것(stale 초 안)을 쓰고, 없으면 hard 초까지 기다린 뒤 TimeoutError. 0 이면 끝까지 기다림.
+    (하위법령 74개짜리 체계도가 82초 걸려 그 답 전체가 멈췄음. 조금씩 계속 오는 응답은 접속 시간 제한에 안 걸림)
     """
     if not enabled():
         return fetch()
     path = _text_path(kind, key)
-    try:
-        if time.time() - os.path.getmtime(path) < ttl:
-            with open(path, encoding="utf-8") as fp:
-                t = fp.read()
-            if t.strip():
-                STATS["hit"] += 1
-                return t
-    except (OSError, ValueError):
-        pass
-    t = fetch()
-    STATS["miss"] += 1
-    if isinstance(t, str) and t.strip() and (good is None or good(t)):
+
+    def read(age):
         try:
-            with _LOCK:
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                with open(path + ".tmp", "w", encoding="utf-8") as fp:
-                    fp.write(t)
-                os.replace(path + ".tmp", path)
-                _prune_text(os.path.dirname(path))
-        except OSError:
-            STATS["error"] += 1
-    return t
+            if time.time() - os.path.getmtime(path) < age:
+                with open(path, encoding="utf-8") as fp:
+                    t = fp.read()
+                return t if t.strip() else None
+        except (OSError, ValueError):
+            pass
+        return None
+
+    def work():
+        t = fetch()
+        STATS["miss"] += 1
+        if isinstance(t, str) and t.strip() and (good is None or good(t)):
+            try:
+                with _LOCK:
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path + ".tmp", "w", encoding="utf-8") as fp:
+                        fp.write(t)
+                    os.replace(path + ".tmp", path)
+                    _prune_text(os.path.dirname(path))
+            except OSError:
+                STATS["error"] += 1
+        return t
+    t = read(ttl)
+    if t is not None:
+        STATS["hit"] += 1
+        return t
+    if not slow:
+        return work()
+    done, t = _wait(path, work, slow, hard)
+    if done:
+        return t
+    old = read(stale)
+    if old is not None:
+        STATS["hit"] += 1
+        return old
+    done, t = _wait(path, work, hard, hard)
+    if done:
+        return t
+    raise TimeoutError(f"{hard:.0f}초 안에 오지 않음")
 
 
 def _prune_text(folder: str, keep: int = 400) -> None:

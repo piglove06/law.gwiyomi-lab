@@ -86,6 +86,7 @@ import law_cache  # noqa: E402
 import answer_cache  # noqa: E402
 import ctx_guard  # noqa: E402
 import bp_grid  # noqa: E402
+import calcheck  # noqa: E402
 import datecalc  # noqa: E402
 import flags  # noqa: E402
 
@@ -141,7 +142,7 @@ CONCL_FIX = os.getenv("CONCL_FIX", "1") != "0"
 THRESHOLD_CHECK = os.getenv("THRESHOLD_CHECK", "1") != "0"
 # ── 참고 사례(해석례·판례) ──
 RELATED_CASES = os.getenv("RELATED_CASES", "1") != "0"
-CASE_LLM_POOL = int(os.getenv("CASE_LLM_POOL", "13"))
+CASE_LLM_POOL = int(os.getenv("CASE_LLM_POOL", "19"))
 CASE_IN_ANSWER = os.getenv("CASE_IN_ANSWER", "1") != "0"
 
 # 되묻기 '어느 법' 질문 문구. 여러 함수가 같이 쓰고, 다음 라운드에는 answered 안에서 이 글자로 그 응답을 찾음
@@ -1765,7 +1766,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.87"
+VERSION = "1.88"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -2563,7 +2564,28 @@ def _bad_enum(answer: str, laws: list):
     return None
 
 
-def verify_claims(question: str, answered: str, answer: str, laws: list, context: str = "", keys=()) -> list:
+def _calc_claims(a: str, context: str, hint: str, user: str = "") -> list:
+    """셈이 틀린 곳(calcheck). ⑬ 식의 값 ⑭ 날짜의 요일·미리 계산한 날짜와 다른 기한 ⑮ 수치가 들지 않는 구간."""
+    out = []
+    for ex, got, want in calcheck.arith_errors(a)[:2]:
+        out.append({"kind": "계산", "quote": f"{ex} = {got}", "warn": f"계산이 틀렸습니다: {ex} 은(는) {got} 이(가) 아니라 {want} 입니다.",
+                    "fix": f"\"{ex} = {got}\" 는 틀린 계산이다. 바른 값은 {want} 이다. 이 값을 쓴 【결론】·【계산】·【설명】의 금액과 비교를 모두 고친다"})
+    rows = [x for x in str(hint or "").split("\n") if x.startswith("- ") and re.search(r"\d{4}\. \d{1,2}\. \d{1,2}\.", x)]
+    concl = (_CONCL_BLOCK_RE.search(a) or [""])[0]
+    used = set(re.findall(r"(\d+)\s*(?:영업)?일", re.sub(r"\d+\s*월\s*\d+\s*일", " ", concl)))
+    rows = [x for x in rows if (n := re.search(r"부터 (\d+)일", x)) and n[1] in used] or rows      # 답이 쓴 기간의 줄만
+    said = re.sub(r"\s+", "", user)
+    for wrote, wd in [x for x in calcheck.weekday_errors(a) if re.sub(r"\s+", "", x[0]) not in said][:1]:      # 질문에 그렇게 적혀 있던 것은 뺌
+        out.append({"kind": "날짜", "quote": wrote, "warn": f"날짜와 요일이 맞지 않습니다: {wrote} 은(는) {wd}요일입니다.",
+                    "fix": f"\"{wrote}\" 는 요일이 틀렸다({wd}요일). 날을 잘못 세었으니 다시 센다. " + ("서버가 계산한 아래 값에서 조문이 정한 셈 방법에 맞는 날짜를 그대로 쓴다: " + " / ".join(rows[:3])[:1200] if rows else "한 날씩 요일을 붙여 센다")})
+    for sent, val, rng in calcheck.range_errors(a)[:1]:
+        near = calcheck.right_rows(val, rng, context)
+        out.append({"kind": "구간", "quote": sent, "warn": f"{val} 은(는) \"{rng}\" 에 들지 않습니다.",
+                    "fix": f"{val} 은 \"{rng}\" 에 들지 않는다. 표에서 {val} 이 드는 줄을 다시 찾아 그 줄의 값으로 【결론】·【계산】·【설명】을 모두 고친다" + (f". 그 수치가 드는 줄: {' / '.join(near)[:500]}" if near else "")})
+    return out
+
+
+def verify_claims(question: str, answered: str, answer: str, laws: list, context: str = "", keys=(), hint: str = "") -> list:
     """
     결론에서 자주 틀리는 것을 조문 원문과 코드로 맞춰 봅니다(LLM 검토가 여러 번 놓친 것들, 12-26 오답 분석). 반환: [{"kind","quote","fix","warn"}].
       ① 기산일 — "설치 후 10년이 지난 날부터 매 8년" 인데 검사일을 기준으로 셈
@@ -2578,6 +2600,7 @@ def verify_claims(question: str, answered: str, answer: str, laws: list, context
       ⑩ 비율 계산 — "1000분의 0.8 → 6,000만원 × 0.008 × 20일"
       ⑫ 조문을 늘어놓은 항("제3조, 제10조 … 는 적용한다")에 없는 조문을 적용된다고 씀
       ⑪ 표의 옆 줄 값 — "30명 이상 50명 미만" 행의 1차 40만원을 30만원으로
+      ⑬⑭⑮ 셈 — 곱셈 값, 날짜의 요일, 수치가 들지 않는 구간(_calc_claims)
     맞는 답을 다시 쓰게 만드는 쪽이 더 해롭습니다. 조금이라도 애매하면 아무 말도 하지 않습니다.
     """
     a = re.sub(r"\*\*|__", "", answer or "")
@@ -2715,6 +2738,7 @@ def verify_claims(question: str, answered: str, answer: str, laws: list, context
     if bad:
         out.append(bad)
 
+    out += _calc_claims(a, context, hint, user)
     # ⑫ 조문을 늘어놓은 항에 없는 조문을 있다고 씀
     bad = _bad_enum(a, laws)
     if bad:
@@ -3892,7 +3916,7 @@ def _case_words(question: str) -> list:
         if not re.fullmatch(r"[가-힣]{2,15}", w) or w in _CASE_SKIP or w in out or (len(w) <= 3 and re.search(r"[고게는은서려쳐면지며던야을를]$", w)) or re.search(r"(?:나요|누가|까요|세요|됐는|상)$", w):
             continue
         out.append(w)
-    return out[:7]
+    return sorted(out, key=lambda w: -len(w))[:8]         # 긴 낱말("영업신고"·"미사용수당")부터. 짧은 말은 목록이 100건에서 잘려 딱 맞는 제목이 빠짐
 
 
 def _title_rank(question: str, rows: list) -> list:
@@ -3920,7 +3944,7 @@ def _title_rank(question: str, rows: list) -> list:
 def _case_candidates(question: str, terms_words: list, found: list) -> list:
     """
     ★ v1.38 — 참고 사례 **후보** 모으기(API 만, 다른 스레드에서). 관련성은 답변 뒤에 LLM 이 고릅니다(_case_finalize).
-    검색어 = 검색어 변환 단계의 법령 용어(LLM) + 부처 해석은 질문 낱말까지. 후보 자리는 부처 해석 6 · 법제처 해석 5 · 판례 2 로 나눕니다
+    검색어 = 검색어 변환 단계의 법령 용어(LLM) + 부처 해석은 질문 낱말까지. 후보 자리는 부처 해석 10 · 법제처 해석 7 · 판례 2 로 나눕니다
     (한데 섞어 제목에 겹친 낱말 수로 줄 세우면 제목이 긴 법제처 해석·판례가 자리를 다 차지해, 딱 맞는 부처 해석이 19문항 중 3문항만 뽑혔음).
     """
     from concurrent.futures import ThreadPoolExecutor
@@ -3942,7 +3966,7 @@ def _case_candidates(question: str, terms_words: list, found: list) -> list:
         cgms = ["meCgmExpc"]
     cgms = cgms[:2]
     more = [w for w in _case_words(question) if w not in queries]
-    jobs = [(t, q) for t in cgms for q in queries + more] + [(t, q) for t in ("expc", "prec") for q in queries]
+    jobs = [(t, q) for t in cgms for q in queries + more] + [("expc", q) for q in queries + more[:3]] + [("prec", q) for q in queries]
     with ThreadPoolExecutor(max_workers=8) as ex:
         res = list(ex.map(lambda tq: (tq[0], _case_search_cached(*tq)), jobs))
     by, seen = {}, set()
@@ -3955,9 +3979,21 @@ def _case_candidates(question: str, terms_words: list, found: list) -> list:
             seen.add((t, r["id"]))
             seen.add(tk)
             by.setdefault(g, []).append(r)
-    ranked = {g: [{**r, "score": s} for s, r in _title_rank(question, rows) if s > 0 or any(q in re.sub(r"\s+", "", r["title"]) for q in queries)] for g, rows in by.items()}
-    pick = [c for g, n in (("cgm", 6), ("expc", 5), ("prec", 2)) for c in ranked.get(g, [])[:n]]
-    rest = ranked.get("expc", [])[5:] + ranked.get("cgm", [])[6:]
+    qfr = {w[i:i + 2] for w in re.findall(r"[가-힣]{2,}", str(question or "")) for i in range(len(w) - 1)}
+
+    def order(rows, n1, n2):
+        """BM25 순 n1 개 + 검색어가 제목에 든 순 n2 개(부수적인 말 "태양광"·"종합병원" 이 드물다고 점수를 가져가 짧고 딱 맞는 제목이 밀리는 것을 막음)."""
+        flat = lambda r: re.sub(r"[\s·ㆍ]+", "", r["title"])
+        hit = lambda r: 2 * sum(1 for q in queries if q in flat(r)) + sum(1 for q in more if q in flat(r)) + 0.2 * sum(1 for f in qfr if f in flat(r)) - 0.02 * len(flat(r))
+        a = [r for s, r in _title_rank(question, rows) if s > 0]
+        b = sorted((r for r in rows if any(q in flat(r) for q in queries + more)), key=lambda r: -hit(r))
+        out = a[:n1]
+        out += [r for r in b if r not in out][:n2]
+        return out + [r for r in a if r not in out]
+    n = {"cgm": (6, 4), "expc": (4, 3), "prec": (1, 1)}
+    ranked = {g: order(rows, *n[g]) for g, rows in by.items()}
+    pick = [c for g in ("cgm", "expc", "prec") for c in ranked.get(g, [])[:sum(n[g])]]
+    rest = ranked.get("expc", [])[sum(n["expc"]):] + ranked.get("cgm", [])[sum(n["cgm"]):]
     return (pick + rest)[:CASE_LLM_POOL]
 
 
@@ -3994,6 +4030,16 @@ def _head_tail(t: str, head: int, tail: int) -> str:
     return t if len(t) <= head + tail + 20 else t[:head].rstrip() + " … " + t[-tail:].lstrip()
 
 
+_LETTER_RE = re.compile(r"[○ㅇ\-\s]*안녕하십니까[^.?]{0,30}[.?][^.]{0,60}감사드립니다\.?|[○ㅇ\-\s]*귀하께서[^.]{0,80}(?:질의|문의|신청)하신[^.]{0,80}(?:안내|답변|회신)[^.]{0,20}(?:드립니다|드리겠습니다)\.?"
+                        r"|[○ㅇ\-\s]*만족스러운 답변이.{0,300}?(?:감사합니다\.?|\Z)|\[?본 회신내용은 해당 질의에만.*\Z|[○ㅇ\-\s]*(?:기타|추가로?)[^.]{0,40}(?:궁금|문의)[^.]{0,120}(?:바랍니다|드리겠습니다)\.?", re.S)
+
+
+def _case_answer(a: str) -> str:
+    """부처 회신에서 인사말·맺음말을 빼고, 길면 앞(전제)과 뒤(결론)를 남김. 앞 800자만 두면 결론이 잘림(해석16: "공개채용이라 재계약 기대가 낮고 …" 가 뒤에 있었음)."""
+    t = re.sub(r"\s{2,}", " ", _LETTER_RE.sub(" ", str(a or ""))).strip()
+    return _head_tail(t or str(a or "").strip(), 300, 700)
+
+
 def _case_finalize(question: str, cands: list) -> dict:
     """답변 뒤: LLM 이 후보 제목 중 같은 쟁점만 고르고(최대 3) 본문을 붙입니다. {"items", "detail"}."""
     from concurrent.futures import ThreadPoolExecutor
@@ -4021,7 +4067,7 @@ def _case_finalize(question: str, cands: list) -> dict:
             "org": c.get("org", ""),
             "date": f"{date[:4]}.{date[4:6]}.{date[6:8]}" if len(date) == 8 else "",
             "q": _head_tail(d.get("q") or "", 160, 440),
-            "a": (d.get("a") or "")[:800],
+            "a": _case_answer(d.get("a")),
             "url": _CASE_URL[t].format(id=c["id"]) if t in _CASE_URL else "",
         })
     return {"items": items,
@@ -5262,7 +5308,7 @@ def _ask_sync(req: AskRequest, progress: list):
                 # "축하중" 이 나오는 법이 몇 안 되는데 후보에 하나도 없으면, 그 말을 다루는 법을 빠뜨린 것(도로법 — 화물자동차법·도로교통법만 보고 과태료 6만원이라 답함)
                 _w, _ns = min(_rare, key=lambda x: len(x[1]))
                 _frag = {k[i:i + 2] for k in [str(x) for x in _bp_keywords(req.question)] + list(words) for i in range(len(k) - 1)}
-                _rare_law = [max(sorted(n for n in _ns if re.search(r"(?:법|법률)$", n)) or [""], key=lambda n: (hits_all.get(n, 0), sum(p in n for p in _frag)))]
+                _rare_law = [max(sorted(n for n in _ns if re.search(r"(?:법|법률)$", n)) or [""], key=lambda n: (ai_score.get(n, 0.0), hits_all.get(n, 0), sum(p in n for p in _frag)))]      # 지능형 검색에도 나온 법(도로법 0.19)이 먼저. 용어만 같은 건설기계관리법이 뽑혔음
                 _rare_law = [x for x in _rare_law if x]
                 _rare_note = f"'{_w}' 이(가) 나오는 법 {len(_ns)}개가 후보에 없어 '{(_rare_law or [''])[0]}' 을(를) 더함"
         if (asp_plan or asp_same) and not user_resolved:
@@ -6415,6 +6461,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                 else:
                     _n0 = len(_ci)
                     _ci = [_ci[k] for k in _keep]
+                    _ci.sort(key=lambda c: c.get("kind") != "법제처 법령해석")      # 법제처 해석을 앞에(둘만 넣고, 다르면 이쪽을 따르게)
                     _pre_cases = {"items": _ci, "detail": (_pre_cases.get("detail", "") +
                                                            f" → 본문 대조 {_n0}건 중 {len(_ci)}건")}
                     steps.append({"name": "참고 해석례 확인", "detail": f"본문 대조 — {_n0}건 중 {len(_ci)}건 같은 쟁점"})
@@ -6424,9 +6471,10 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                           "\"(참고: 기관 해석 날짜)\" 로 밝힌다. 조문을 달리 읽어 반대로 답하거나 \"조문에서 확인할 수 없다\" 고 쓰지 않는다.\n"
                           "② 그 문구가 지금 [조문 원문]에서 바뀌었으면(대상·요건·'…내에서' 같은 제한) 현행 조문 문언대로 결론 내고 "
                           "\"(참고: ○○ 해석은 개정 전 조문 기준)\" 이라고 밝힌다.\n"
-                          "③ 질문과 사실관계가 다르면 쓰지 않는다]\n"
+                          + ("③ 두 회답의 결론이 다르면 **법제처 법령해석**의 결론을 따른다.\n" if len({c["kind"] for c in _ci[:2]}) > 1 else "")
+                          + "④ 질문과 사실관계가 다르면 쓰지 않는다]\n"
                           + "\n".join(f"{k + 1}) [{c['kind']}] {c['title'][:160]} ({c.get('org', '')} {c.get('date', '')})\n"
-                                      f"   질의: {_head_tail(c['q'], 0, 260)}\n   회답: {c['a'][:480]}" + (f"\n{_sn}" if (_sn := _stale_case_note(c, found) or _moved_case_note(c, found) or _undated_note(c)) else "")
+                                      f"   질의: {_head_tail(c['q'], 0, 260)}\n   회답: {_head_tail(c['a'], 160, 440)}" + (f"\n{_sn}" if (_sn := _stale_case_note(c, found) or _moved_case_note(c, found) or _undated_note(c)) else "")
                                       for k, c in enumerate(_ci[:2])))
                 _st = [c for c in _ci[:2] if _stale_case_note(c, found) or _moved_case_note(c, found)]
                 if _st:
@@ -6482,6 +6530,13 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             _dh = datecalc.hint(f"{req.question} {answered or ''}", _date_rules(context, _kl, _row_kw(req.question, _q_terms(steps))))
         except Exception as e:                            # noqa: BLE001
             applog.warn(f"날짜 미리 계산 실패 — 건너뜁니다: {type(e).__name__}: {e}")
+        try:
+            _ph = "\n".join(x for x in (calcheck.rent_hint(req.question, context), calcheck.split_hint(context)) if x)
+        except Exception as e:                            # noqa: BLE001
+            applog.warn(f"값 미리 계산 실패 — 건너뜁니다: {type(e).__name__}: {e}")
+            _ph = ""
+        if _ph:
+            _dh += "\n\n[서버가 미리 계산한 값 — 다시 계산하지 말고 그대로 쓴다]\n" + _ph
         if _dh:
             q_for_answer += _dh
             steps.append({"name": "날짜·일수 미리 계산", "detail": _dh.split("]\n", 1)[-1].replace("\n", " / ")[:300]})
@@ -6519,7 +6574,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
     def _claims(t):
         """코드로 확인되는 결론 오류. 검사 자체가 실패하면 없는 것으로 봅니다."""
         try:
-            return verify_claims(req.question, answered, t, found, context, _keys_now) if CLAIM_CHECK else []
+            return verify_claims(req.question, answered, t, found, context, _keys_now, _dh) if CLAIM_CHECK else []
         except Exception as e:                            # noqa: BLE001
             applog.warn(f"결론 코드 검사 실패 — 건너뜁니다: {type(e).__name__}: {e}")
             return []
