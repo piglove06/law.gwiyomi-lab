@@ -29,6 +29,7 @@ import intent  # noqa: E402
 import law_client  # noqa: E402
 import kv_reuse
 import main  # noqa: E402
+main.daily_terms.MODE = "0"                                # 시험 중에 법제처를 부르지 않게
 
 
 class CleanOutput(unittest.TestCase):
@@ -3627,7 +3628,8 @@ class V203Tests(unittest.TestCase):
         import unittest.mock as um
         d = main.daily_terms
         x = "<R><키워드>세입자</키워드><일상용어><일상용어명>세입자</일상용어명><연계용어><법령용어명>임차인</법령용어명><용어관계>동의어</용어관계></연계용어></일상용어></R>"
-        self.assertIn({"법령용어명": "임차인", "용어관계": "동의어"}, d.parse(x))
+        self.assertEqual(d.parse(x), [["임차인", "동의어"]])
+        self.assertEqual(d._slim([{"법령용어명": "임차인", "용어관계": "동의어", "링크": "?OC=x"}, {"키워드": "세입자"}, ["임차인", "동의어"]]), [["임차인", "동의어"]])
         self.assertEqual(d.clean(["세입자", "3개", "a", "가", "세입자", "아주아주긴낱말입니다요"]), ["세입자"])
         with tempfile.TemporaryDirectory() as td, um.patch.object(d, "PATH", os.path.join(td, "c", "t.json")), um.patch.object(d, "_DB", {"알바": []}), \
                 um.patch.object(d, "GAP", 0), um.patch.object(main.law_client, "_get", um.Mock(return_value=x)) as g:
@@ -3647,6 +3649,45 @@ class V203Tests(unittest.TestCase):
         self.assertTrue(rx.search("시의회에서 근린공원에 엘리베이터를 만들라고 요청했어"))
         for q in ("국회에서 요구한 자료", "시의회가 조례안을 의결했습니다", "군의원이 도서관장을 맡으려고 합니다"):
             self.assertFalse(rx.search(q), q)
+
+
+class V204Tests(unittest.TestCase):
+    def test_title_hints(self):
+        fl = [({"name": "가법"}, {"조문제목": f"조문 {i}", "조문내용": "흔한말 " + ("휴게시설 바닥면적" if i == 3 else "다른 글")}) for i in range(30)]
+        fl[5][1]["조문제목"] = "휴게시설의 설치"
+        fl[5][1]["조문내용"] += " 휴게시설"
+        got = main._title_hints(fl, ["휴게시설", "바닥면적", "흔한말", "없는말"])
+        self.assertEqual(got, {3: " (바닥면적, 휴게시설)"})           # 드문 것부터, 제목에 있는 말·흔한 말은 뺌
+        self.assertEqual(main._title_hints(fl[:10], ["휴게시설"]), {})
+
+    def test_now_and_span(self):
+        import datetime
+        D, d = datetime.date, main.datecalc
+        h = d.now_hint("86년생 남자인데 내년에도 가야 돼?", D(2026, 12, 27))
+        self.assertIn("내년 = 2027년", h)
+        self.assertIn("1986년생: 올해(2026년)가 **40세가 되는 해**, 내년(2027년)은 41세", h)
+        self.assertIn("다음 달 = 2027년 1월", d.now_hint("다음 달에 갱신", D(2026, 12, 27)))
+        self.assertEqual(d.now_hint("2년 전에 산 차", D(2026, 12, 27)), "")
+        self.assertEqual([x[0] for x in d.span_errors("2026-12-16부터 **15일** = 2027-01-29")], ["2026-12-16부터 15일 = 2027-01-29"])
+        for ok in ("2026-12-16부터 15일 = 2026-12-31", "2026-12-01부터 60일 = 2027-01-30", "2026-12-01부터 60일 = 2027-02-01", "2026. 12. 1.부터 15일 이내는 2026. 12. 15."):
+            self.assertEqual(d.span_errors(ok), [], ok)
+        out = main._calc_claims("【결론】\n1월 29일까지입니다.\n\n【계산】\n2026-12-16부터 15일 = 2027-01-29", "", "")
+        self.assertEqual([p["kind"] for p in out], ["날짜"])
+
+    def test_inherit(self):
+        c = "피상속인의 배우자의 상속분은 직계비속과 공동으로 상속하는 때에는 직계비속의 상속분의 5할을 가산하고"
+        h = main.calcheck.inherit_hint("아버지가 돌아가셨습니다. 어머니와 두 자녀, 재산은 3억 5천만원", c)
+        self.assertIn("자녀 2명: 전체를 3.5 로 나눔 → 배우자 1.5/3.5 = 150,000,000원, 자녀 한 명 1/3.5 = 100,000,000원", h)
+        self.assertEqual(main.calcheck.inherit_hint("아버지가 돌아가셨는데 유류분은 얼마", c), "")
+        self.assertEqual(main.calcheck.inherit_hint("아버지가 돌아가셨습니다", "다른 조문"), "")
+
+    def test_ref_cond(self):
+        nk = lambda x: str(x or "").lstrip("0")
+        f = {"name": "지방공무원법"}
+        a = {"조문번호": "73", "조문가지번호": "2", "조문내용": "제73조의2(시효) ① 1. 징계 등 사유가 제69조의2제1항 각 호의 어느 하나에 해당하는 경우: 5년\n2. 제72조에 따라 요구한 경우: 3년"}
+        b, c = {"조문번호": "69", "조문가지번호": "2", "조문내용": "향응"}, {"조문번호": "72", "조문가지번호": "", "조문내용": "절차"}
+        idx = {("지방공무원법", nk(x["조문번호"]), nk(x["조문가지번호"])): (f, x) for x in (a, b, c)}
+        self.assertEqual([u[1]["조문번호"] for u, _ in main._same_law_refs([(f, a)], idx, nk, 2, cond=True)], ["69"])
 
 
 if __name__ == "__main__":

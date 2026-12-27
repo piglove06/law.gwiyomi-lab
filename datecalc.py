@@ -259,7 +259,7 @@ def hint(question: str, rules: str, today: D = None) -> str:
         lines.append(h)
     # "1월 1일(금) 말고는 공휴일이 없습니다" 의 날짜는 셈의 시작일이 아님(글을 지우면 뒤 날짜의 해를 잃으므로 날짜만 뺌)
     skip = {y for m in re.finditer(_DATE_RE.pattern + r"\s*(?:\([^()]*\))?\s*(?:말고|외에|을\s*제외|를\s*제외|빼고)", q) for y in dates_in(q[:m.end()], today)[-1:]}
-    ds = [y for y in dates_in(q, today) if y not in skip][:2]
+    ds = [y for y in dates_in(q, today) if y not in skip][:3]
     if ds and _ASK_RE.search(q):
         ps = []
         for p in periods_in(q) + periods_in(rules):
@@ -268,7 +268,7 @@ def hint(question: str, rules: str, today: D = None) -> str:
         work = bool(_WORK_RE.search(rules) or _WORK_RE.search(q))
         eom = bool(re.search(r"속하는\s*달의\s*(?:말일|마지막\s*날)", rules))
         for x in ds:
-            for n, u in ps[:6 if len(ds) == 1 else 4]:
+            for n, u in ps[:{1: 6, 2: 4}.get(len(ds), 3)]:
                 back = bool(re.search(rf"(?<!\d){n}\s*{u}\s*전(?!후|체|부(?!터)|문|단)", q + rules))
                 over = bool(re.search(rf"(?<!\d){n}\s*{u}[이을]?\s*(?:경과|지난)[한]?\s*날", rules))
                 one = "" if back or over else _off_days(x, n, u, rules)
@@ -286,6 +286,50 @@ def hint(question: str, rules: str, today: D = None) -> str:
 
 
 _ROW = re.compile(r"^- (20\d\d)\. (\d{1,2})\. (\d{1,2})\.\(.\)부터 (\d+)일:")
+
+
+_NOW_RE = re.compile(r"올해|금년|내년|내후년|작년|지난해|재작년|이번\s*달|다음\s*달|지난\s*달|오늘|내일|어제|이번\s*주|다음\s*주")
+_BORN_RE = re.compile(r"(?<!\d)((?:19|20)?\d\d)\s*년\s*생")
+
+
+def now_hint(question: str, today: D = None) -> str:
+    """"내년에도"·"86년생" — 오늘 날짜를 몰라 내년을 2026년으로 셈(행10-02). 상대 날짜의 해와 출생연도의 나이를 적어 줌. 없으면 ""."""
+    q, t = str(question or ""), today or D.today()
+    rel, born = _NOW_RE.search(q), list(dict.fromkeys(_BORN_RE.findall(q)))[:2]
+    if not rel and not born:
+        return ""
+    ln = [f"- 오늘은 {say(t)}. 작년 = {t.year - 1}년, 올해 = {t.year}년, 내년 = {t.year + 1}년"
+          + (f". 이번 달 = {t.year}년 {t.month}월, 다음 달 = {t.year + t.month // 12}년 {t.month % 12 + 1}월" if re.search(r"달", rel[0] if rel else "") else "")]
+    for b in born:
+        y = int(b) if len(b) == 4 else (2000 + int(b) if int(b) <= t.year % 100 else 1900 + int(b))
+        if 0 <= t.year - y <= 110:
+            ln.append(f"- {y}년생: 올해({t.year}년)가 **{t.year - y}세가 되는 해**, 내년({t.year + 1}년)은 {t.year + 1 - y}세가 되는 해 (만 나이는 생일 전이면 한 살 적음)")
+    return "\n\n[오늘 날짜 — 서버가 적은 것. '올해·내년' 과 나이는 이대로 쓴다]\n" + "\n".join(ln)
+
+
+_SPAN_RE = re.compile(r"(20\d\d)\s*(?:[-.]|년)\s*(\d{1,2})\s*(?:[-.]|월)\s*(\d{1,2})\s*[.일]?\s*(?:\([^)]{1,6}\))?\s*(?:부터|에서|\+|로부터)\s*(\d{1,3})\s*일(?:간|\s*이내|\s*후|째)?\s*(?:\([^)]{0,20}\)\s*)?(?:=|→|은|는|이면|:)\s*"
+                      r"(20\d\d)\s*(?:[-.]|년)\s*(\d{1,2})\s*(?:[-.]|월)\s*(\d{1,2})")
+
+
+def span_errors(answer: str) -> list:
+    """답이 쓴 "2026-12-16부터 15일 = 2027-01-29" 가운데 어느 셈으로도(첫날 넣기·빼기, 다음 근무일, 근무일만 세기) 안 나오는 것 [(적은 글, 맞는 줄)]."""
+    out = []
+    for m in _SPAN_RE.finditer(re.sub(r"\*\*|__", "", str(answer or ""))):
+        try:
+            a, n, b = D(int(m[1]), int(m[2]), int(m[3])), int(m[4]), D(int(m[5]), int(m[6]), int(m[7]))
+        except ValueError:
+            continue
+        near = {a + _ONE * k for k in (n - 1, n, n + 1)}
+        if b in near or b < a or not n:
+            continue
+        z = a + _ONE * n
+        while _known(z, z) and not is_workday(z):         # 끝날이 토요일·공휴일이면 다음 근무일
+            z += _ONE
+        work = [x for f in (True, False) for x in [add_workdays(a, n, f)] if x] if _known(a, a + _ONE * (n * 2 + 20)) else []
+        if b == z or b in work or not _known(a, b):
+            continue
+        out.append((re.sub(r"\s+", " ", m[0]).strip(), _line(a, n, "일", False, False).lstrip("- ")))
+    return out
 
 
 def petition(text: str, context: str) -> str:

@@ -688,6 +688,19 @@ def fine_cut_hint(question: str, context: str) -> str:
             + (f" → 둘 다 최대로 하면 {a:,.0f}원 × 50% = {a / 2:,.0f}원, 여기서 20% 를 더 빼 **{a * .4:,.0f}원**." if a else "."))
 
 
+def inherit_hint(question: str, context: str) -> str:
+    """법정 상속분. "5할을 가산" 을 (1 + 0.5 + 0.5) 로 나누어 배우자 몫을 부풀림(시10-08: 1억 5천만원을 2억 6,250만원으로)."""
+    q = _COMMA.sub("", str(question or ""))
+    if "직계비속의상속분의5할을가산" not in re.sub(r"\s+", "", str(context or "")) or not re.search(r"상속|유산|유언|돌아가|물려", q) or re.search(r"유류분|태아|대습|포기|재혼|이혼|먼저\s*(?:돌아|사망|세상)", q):
+        return ""
+    ms = {amount(x) for x in re.findall(rf"({_AMT})\s*원", q)} - {None, 0}
+    p = ms.pop() if len(ms) == 1 else None
+    won = lambda v: f" = {p * v:,.0f}원" if p else ""
+    rows = [f"  · 배우자 + 자녀 {n}명: 전체를 {1.5 + n:g} 로 나눔 → 배우자 1.5/{1.5 + n:g}{won(1.5 / (1.5 + n))}, 자녀 한 명 1/{1.5 + n:g}{won(1 / (1.5 + n))}" for n in (1, 2, 3, 4)]
+    return ("- 법정 상속분(「민법」 제1009조): 자녀는 한 명에 1, 배우자는 1.5 의 비율이고 **분모는 그 비율을 모두 더한 수**다. 나눈 몫을 모두 더하면 전체 재산과 같아야 한다. "
+            "가족 수에 맞는 줄 하나만 쓴다(자녀가 없고 부모가 살아 있으면 자녀 자리에 부모를 넣음).\n" + "\n".join(rows))
+
+
 _FROM_D = re.compile(r"(20\d\d)\s*년\s*(\d{1,2})\s*월\s*(?:(\d{1,2})\s*일)?\s*부터")
 _TO_D = re.compile(r"(20\d\d)\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일(?:이면|에|까지|이|로)?")
 

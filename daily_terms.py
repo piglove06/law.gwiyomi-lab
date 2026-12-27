@@ -29,7 +29,14 @@ def _load() -> dict:
                 _DB = json.load(fp)
         except (OSError, ValueError):
             _DB = {}
+        _DB = {w: _slim(v) for w, v in _DB.items()}
     return _DB
+
+
+def _slim(rows) -> list:
+    """[[법령용어, 관계]] 만 남김 — 응답의 링크에는 인증값(OC)이 들어 있어 저장하지 않음."""
+    out = [[r["법령용어명"], r.get("용어관계", "")] if isinstance(r, dict) else list(r)[:2] for r in rows or [] if not isinstance(r, dict) or r.get("법령용어명")]
+    return [list(x) for x in dict.fromkeys(map(tuple, out))]
 
 
 def _save() -> None:
@@ -40,14 +47,14 @@ def _save() -> None:
 
 
 def parse(xml_text: str) -> list:
-    """응답 XML → [{태그: 글}]. 잎(자식 없는 칸)을 둘 이상 가진 묶음마다 하나."""
+    """응답 XML → [[법령용어, 관계(동의어·하위어·연관어·반의어 …)]]."""
     root = ET.fromstring(law_client._fix_html_entities(xml_text))
     rows = []
     for el in root.iter():
         leaf = {c.tag: (c.text or "").strip()[:80] for c in el if len(c) == 0 and (c.text or "").strip()}
         if len(leaf) >= 2:
             rows.append(leaf)
-    return rows[:60]
+    return _slim(rows)[:60]
 
 
 def clean(words) -> list:

@@ -126,6 +126,8 @@ NAMED_FIRST = os.getenv("NAMED_FIRST", "1") != "0"
 CHILD_MAX, CHILD_PER = 5, 2          # 위임 조문 자동 포함: 전체 / 법률 조문 하나당
 BYL_AI_HINT = int(os.getenv("BYL_AI_HINT", "0"))
 SAME_LAW_REFS = int(os.getenv("SAME_LAW_REFS", "0"))
+REF_COND = int(os.getenv("REF_COND", "2"))
+SELECT_HINT = os.getenv("SELECT_HINT", "1") != "0"
 BP_CTX_CHARS = int(os.getenv("BP_CTX_CHARS", "3500"))
 BP_KW_RATIO = float(os.getenv("BP_KW_RATIO", "3"))
 BP_KEEP_FULL = int(os.getenv("BP_KEEP_FULL", "1"))
@@ -1355,7 +1357,7 @@ REFUSE_HINT = ("\n\n[이 질문이 바라는 것 — 서버가 덧붙임] 질문
                "1. 의무인지 — 반드시 해야 한다고 정한 조문이 있는지, 할 수 있다(재량)인지\n"
                "2. 지금 할 수 없는 사유 — 넘은 기준·금지 규정(조문과 수치). '금지한다' 는 말이 없어도, '…에 적합할 것'·'… 이하' 로 정한 기준을 **이미 넘은 상태에서 더하는 것**은 기준에 맞지 않으므로 할 수 없는 사유다. 이를 '금지 규정이 없다' 고 쓰지 않는다\n"
                "3. 하려면 먼저 거쳐야 하는 절차 — 계획 변경·심의·의견 듣기 등. 통과하지 못하면 할 수 없는 것\n"
-               "4. 이 근거가 통하지 않는 경우 — 기준을 맞추거나 예외 규정에 해당할 때\n"
+               "4. 이 근거가 통하지 않는 경우 — 기준을 맞추거나 예외 규정에 해당할 때. 예외 조문이 '다음 각 호의 어느 하나' 로 한정하면 그 경우들을 함께 적는다(심의만 거치면 언제나 되는 것처럼 쓰지 않는다)\n"
                "누가 요청했는지(의회·상급기관·주민)가 질문에 있으면, 그 요청에 따라야 한다고 정한 조문이 있는지도 1번에 적는다")
 
 
@@ -1522,6 +1524,26 @@ def _prefilter(question: str, terms, flat: list, top: int = 0) -> list:
         k = 1.2 * (.25 + .75 * len(bo) / av)
         out.append((sum(idf[b] * v * 2.2 / (v + k) for b, v in fr.items()) + sum(idf[b] * (1.5 if b in tq else 1.0) for b in ti), -i))
     return [-i for _, i in sorted(out, reverse=True)][:top or n]
+
+
+def _title_hints(flat: list, kws, most: int = 3) -> dict:
+    """
+    {번호: " (낱말, 낱말)"} — 조문 선별 목록에서 제목 옆에 붙일, 본문에만 있는 질문 낱말(드문 것부터 most 개).
+    제목이 "신고 등"·"벌칙" 이면 제목만으로는 고를 수 없음. 110문항에서 근거 조문을 고른 비율 197/214 → 209/214, 선별 시간 +0.4초.
+    """
+    ks = list(dict.fromkeys(str(w) for w in kws or [] if len(str(w)) >= 2))
+    if not ks or len(flat) < 20:
+        return {}
+    body = [_PF_NZ.sub("", str(a.get("별표전문") or a.get("조문내용") or ""))[:6000] for _, a in flat]
+    df = {w: sum(w in b for b in body) for w in ks}
+    ks = sorted((w for w in ks if 0 < df[w] <= len(flat) * .15), key=lambda w: df[w])
+    out = {}
+    for i, (_, a) in enumerate(flat):
+        ti = _PF_NZ.sub("", str(a.get("조문제목") or ""))
+        hv = [w for w in ks if w in body[i] and w not in ti][:most]
+        if hv:
+            out[i] = f" ({', '.join(hv)})"
+    return out
 
 
 def _lex_warm(flat: list) -> None:
@@ -1975,7 +1997,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.03"
+VERSION = "2.04"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -2919,6 +2941,10 @@ def _calc_claims(a: str, context: str, hint: str, user: str = "") -> list:
         if bad:
             out.append({"kind": "날짜", "quote": bad[0], "warn": f"서버가 센 날짜와 다릅니다: {bad[0]}.",
                         "fix": f"기한 {bad[0]} 은 어느 셈 방법으로도 나오지 않는다. 직접 다시 세지 말고, 서버가 계산한 아래 값에서 조문이 정한 셈 방법에 맞는 날짜를 그대로 쓴다: {bad[1]}"})
+    if not any(p["kind"] == "날짜" for p in out):
+        for wrote, right in datecalc.span_errors(a)[:1]:
+            out.append({"kind": "날짜", "quote": wrote, "warn": f"날짜 계산이 틀렸습니다: {wrote}.",
+                        "fix": f"\"{wrote}\" 는 셈이 틀렸다. 맞는 값: {right}. 이 날짜로 어느 기한이 더 빠른지 다시 견주고, 【결론】·【계산】·【설명】의 날짜와 판정을 모두 고친다"})
     for wrote, right in calcheck.compare_errors(a)[:1]:
         out.append({"kind": "숫자비교", "quote": wrote, "warn": f"크기 비교가 틀렸습니다: {wrote} (맞는 것: {right}).",
                     "fix": f"\"{wrote}\" 는 틀렸다. 맞는 비교는 {right} 이다. 이 비교에서 나온 판정(한도 적용·대상 여부 등)을 뒤집어 【결론】·【계산】·【설명】을 모두 고친다"})
@@ -4563,7 +4589,11 @@ _SELF_REF_RE = re.compile(r"제\s*(\d+)\s*조(?:\s*의\s*(\d+))?((?:\s*제\s*\d+
 _REF_USE_RE = re.compile(r"^[^.\n]{0,25}?(따른|따라|따르|불구하고|준용|위반|해당하는|각\s*호|본문|단서|규정|정하는|적용)")
 
 
-def _same_law_refs(use: list, flat_idx: dict, nk, limit: int, top: int = 6) -> list:
+# "제69조의2제1항 각 호의 어느 하나에 해당하는 경우: 5년" — 경우를 가르는 내용이 통째로 다른 조문에 있는 꼴
+_REF_COND_RE = re.compile(r"\s*(?:제\s*\d+\s*항)?\s*(?:각\s*호(?:의\s*어느\s*하나)?|제\s*\d+\s*호(?:\s*(?:부터|및|또는|,|ㆍ|·)[^.\n]{0,16}호)?)\s*(?:까지\s*)?(?:의\s*어느\s*하나)?\s*에\s*해당")
+
+
+def _same_law_refs(use: list, flat_idx: dict, nk, limit: int, top: int = 6, cond: bool = False) -> list:
     """뽑힌 조문(앞의 top 개)이 "제○조에 따라·불구하고·준용" 으로 가리키는 **같은 법령**의 조문 중 아직 없는 것.
     "「다른 법」 제○조", "법 제○조", "영 제○조"(다른 단계)는 뺍니다. 반환: [(조문, 가리킨 조문의 순서)], 최대 limit 개."""
     have = {(f["name"], nk(a.get("조문번호")), nk(a.get("조문가지번호"))) for f, a in use}
@@ -4574,7 +4604,7 @@ def _same_law_refs(use: list, flat_idx: dict, nk, limit: int, top: int = 6) -> l
         body = re.sub(r"<[^>\n]{2,60}>", "", str(a.get("조문내용", "")))
         for m in _SELF_REF_RE.finditer(body):
             before = body[max(0, m.start() - 12):m.start()].rstrip()
-            if m.start() < 8 or re.search(r"(」|법|영|령|규칙|규정|조례|부칙)$", before) or not _REF_USE_RE.match(body[m.end():m.end() + 60]):
+            if m.start() < 8 or re.search(r"(」|법|영|령|규칙|규정|조례|부칙)$", before) or not (_REF_COND_RE if cond else _REF_USE_RE).match(body[m.end():m.end() + 60]):
                 continue
             k = (f["name"], nk(m.group(1)), nk(m.group(2)))
             if k in have or k not in flat_idx or len(str(flat_idx[k][1].get("조문내용", ""))) > 2500:
@@ -6200,6 +6230,12 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                 except Exception as e:                    # noqa: BLE001
                     applog.warn(f"후보 줄이기 실패 — 모두 보여 줍니다: {type(e).__name__}: {e}")
                     _top = None
+            _hw = {}
+            if SELECT_HINT and _how == "title" and not flags.has("select_hint_off"):
+                try:
+                    _hw = _title_hints(flat, _row_kw(req.question, _q_terms(steps)))
+                except Exception as e:                    # noqa: BLE001
+                    applog.warn(f"제목 옆 낱말 붙이기 실패 — 제목만 보여 줍니다: {type(e).__name__}: {e}")
             for i, (f, a_) in enumerate(flat):
                 if not _form_ask and _is_form_article(a_, f):
                     n_form += 1
@@ -6208,7 +6244,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                     continue
                 if not groups or groups[-1][0] != f["name"]:
                     groups.append((f["name"], []))
-                groups[-1][1].append((i + 1, (a_.get("조문제목") or "").strip() or label_of(a_) if _how == "title" else label_of(a_)))
+                groups[-1][1].append((i + 1, ((a_.get("조문제목") or "").strip() or label_of(a_)) + _hw.get(i, "") if _how == "title" else label_of(a_)))
 
             def _cat(gs, compact=True):
                 if not compact:
@@ -6455,6 +6491,13 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         if _defs:
             steps.append({"name": "정의 조문 추가", "detail": ", ".join(f"{_ctx_key(f, a)}({', '.join(w)})" for f, a, w in _defs)})
 
+    if REF_COND and picked:
+        _rc = _same_law_refs(use, flat_idx, _nk, REF_COND, top=4, cond=True)
+        for u, i_use in _rc:
+            use = use + [u]
+            parent_rank[id(u[1])] = i_use + 0.25
+        if _rc:
+            steps.append({"name": "경우를 정한 조문 추가", "detail": ", ".join(_ctx_key(*u) for u, _ in _rc) + " — 앞쪽 조문이 '제○조 각 호에 해당하는 경우' 로 가리킴"})
     _n_ref = SAME_LAW_REFS or (2 if flags.has("same_law_refs") else 0)
     if _n_ref > 0 and picked:
         _refs = _same_law_refs(use, flat_idx, _nk, _n_ref)
@@ -7073,6 +7116,10 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             steps.append({"name": "핵심 줄 다시 적기", "detail": f"질문 낱말이 함께 나오는 원문 줄 {_kl.count(chr(10) + '- ')}개"})
 
     _dh = ""
+    try:
+        q_for_answer += datecalc.now_hint(f"{req.question} {_known_only(answered)}")
+    except Exception as e:                                # noqa: BLE001
+        applog.warn(f"오늘 날짜 적기 실패: {type(e).__name__}: {e}")
     if _REFUSE_RE.search(req.question) and not flags.has("refuse_hint_off"):
         q_for_answer += REFUSE_HINT
         steps.append({"name": "질문의 뜻", "detail": "하지 않을 수 있는 법적 근거를 묻는 질문 — 의무인지 / 할 수 없는 사유 / 거쳐야 할 절차 / 통하지 않는 경우로 나눠 답하게 함"})
@@ -7102,7 +7149,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         _qa = f"{req.question} {answered or ''}"
         _dk = [w for w in _row_kw(req.question, _q_terms(steps)) if w not in _KW_WEAK and w not in _CASE_SKIP]
         _ph = "\n".join(x for x in [_h(calcheck.unit_hint, req.question), _h(calcheck.split_hint, context)]
-                        + [_h(f, req.question, context) for f in (calcheck.rent_hint, calcheck.broker_fee_hint, calcheck.holiday_pay_hint, calcheck.sick_pay_hint, calcheck.fine_cut_hint, calcheck.lease_years_hint)] if x)
+                        + [_h(f, req.question, context) for f in (calcheck.rent_hint, calcheck.broker_fee_hint, calcheck.holiday_pay_hint, calcheck.sick_pay_hint, calcheck.fine_cut_hint, calcheck.lease_years_hint, calcheck.inherit_hint)] if x)
         _rh = _h(calcheck.range_hint, _qa, context, _kl)
         _mh = _h(calcheck.multi_hint, _qa, context, _full)
         _sh = _h(calcheck.kinds_hint, req.question, context, _dk, _full)
