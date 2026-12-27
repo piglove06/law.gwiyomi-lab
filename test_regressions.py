@@ -2575,7 +2575,7 @@ class V184(unittest.TestCase):
         cx = ("[자동차관리법 시행령] [별표 2] 과태료의 부과기준\n│구. 이륜 자동차 정기검사를 받지 않은 경우││\n│2) 검사 지연기간이 30일 초과 84일 이 내인 경우│2만원에 31일째부터 더한 금액│\n│3) 검사 지연기간이 85일 이상인 경우│20│\n"
               "│소. 정기검사를 받지 않은 경우││\n│2) 검사 지연기간이 30일 초과 114일 이내인 경우│4만원에 31일째부터 더한 금액│\n│버. 정기검사 결과 보고││\n│2) 지연 보고 기간이 10일 이상 1개월 미만인 경우│100│")
         h = main.calcheck.delay_hint("오토바이 정기검사가 95일이나 지났습니다. 과태료는?", cx, ["이륜자동차", "정기검사"])
-        self.assertLess(h.index("85일 이상"), h.index("114일 이내")); self.assertNotIn("1개월 미만", h); self.assertNotIn("84일", h)
+        self.assertNotIn("114일 이내", h); self.assertNotIn("1개월 미만", h); self.assertNotIn("84일", h)
 
     def test_holiday_work_pay(self):
         cx = "② 휴일근로에 대하여는 1. 8시간 이내의 휴일근로: 통상임금의 100분의 50 2. 8시간을 초과한 휴일근로: 통상임금의 100분의 100"
@@ -3311,6 +3311,129 @@ class V196Tests(unittest.TestCase):
                 ai_client.answer("q", "c", think=lv)
         self.assertEqual(calls, [(1100, True), (1500, False)])
         self.assertIn("</think>", kv_reuse.THINK_BRIEF_STOP)
+
+    def test_hints_stay_silent(self):
+        """7차 검토: 표현이 조금만 달라도 틀린 값을 확정처럼 알려 주던 입력들. 모르면 말하지 않음."""
+        import calcheck
+        hol = "② 휴일근로에 대하여는 1. 8시간 이내의 휴일근로: 통상임금의 100분의 50 2. 8시간을 초과한 휴일근로: 통상임금의 100분의 100"
+        for q in ("하루 8시간 근무하는 직원이 일요일(주휴일)에 3명인 가게에서 4시간 일했습니다. 통상시급은 12,000원", "월 통상임금 250만원인 직원이 휴일에 8시간 일했습니다.",
+                  "평일에 12시간 근무했습니다. 휴일이 아닌 날이고 시급 12,000원입니다.", "직원이 3명인 가게입니다. 시급 12,000원 알바가 휴일에 8시간 일했는데", "휴일에 토요일 6시간, 일요일 9시간 일했습니다. 통상시급 10,000원"):
+            self.assertEqual(calcheck.holiday_pay_hint(q, hol), "", q)
+        self.assertEqual(calcheck.holiday_pay_hint("하루 8시간 근무하는 직원이 있습니다. 일요일(주휴일)에 4시간 일했습니다. 통상시급은 12,000원", hol).count("**72,000원**"), 1)
+        sick = "제52조 1일당 지급액은 평균임금의 100분의 70. 다만, 취업하지 못한 기간이 3일 이내이면 지급하지 아니한다."
+        for q in ("산재로 3일 입원한 뒤 20일을 더 다녔습니다. 휴업급여가 나오나요?", "산재로 14일 동안 치료받았는데 그중 4일은 출근해서 일했습니다. 휴업급여는?"):
+            self.assertEqual(calcheck.sick_pay_hint(q, sick), "", q)
+        # 조건을 조이면서 원래 되던 물음(env6·env7 의 실제 문장)이 막히지 않게
+        self.assertIn("**192,000원**", calcheck.holiday_pay_hint("직원 80명인 부품공장입니다. 직원 한 명이 지난 일요일(주휴일)에 아침 8시부터 저녁 7시까지, 휴게시간 1시간을 빼고 10시간 일했습니다. 통상시급은 12,000원이고", hol))
+        self.assertIn("**1,050,000원**", calcheck.sick_pay_hint("산재 승인을 받았고, 치료받느라 딱 10일 동안 일을 못 했습니다. 평균임금은 하루 15만원이에요. 그 10일 중에 잠깐이라도 나와서 일한 날은 없습니다.", sick))
+        self.assertIn("**240,000원**", calcheck.fine_cut_hint("60만원짜리 과태료를 낼 사람이 기초생활수급자이고, 밀린 과태료는 없어요. 의견제출 기한 안에 바로 내겠다고 해서 수급자 감경 50%와 자진납부 감경 20%를", "법 제18조에 따른 감경을 제외하고는 거듭 감경할 수 없다"))
+        self.assertIn("첫날부터 30일 전부", calcheck.sick_pay_hint("3월 2일 입원해서 30일 동안 일을 못 했습니다. 산재 휴업급여는?", sick))
+        self.assertNotIn("원**", calcheck.sick_pay_hint("산재로 10일 동안 일을 못 했습니다. 평균임금은 하루 6만원입니다.", sick))
+        fine = "법 제18조에 따른 감경을 제외하고는 거듭 감경할 수 없다"
+        for q in ("장애인전용주차구역에 세웠다가 과태료 10만원. 자진납부하면 얼마?", "수급자나 장애인은 아닙니다. 과태료 20만원을 바로 내면", "미성년자에게 담배를 팔아 과태료 100만원, 미리 내면",
+                  "과태료가 100만원 이상이면 자진납부할 때", "수급자인데 지난 과태료 30만원은 밀려 있고 새 과태료 60만원을 자진납부하면"):
+            self.assertEqual(calcheck.fine_cut_hint(q, fine), "", q)
+        lease = "전체 임대차기간이 10년을 초과하지 아니하는 범위에서만 행사할 수 있다"
+        h = calcheck.lease_years_hint("2016년 3월 1일부터 상가를 빌려 2021년 3월 1일에 재계약했고 2026년 2월 28일에 끝납니다.", lease)
+        self.assertIn("권리가 없다", h)
+        self.assertEqual(calcheck.lease_years_hint("2018년 5월 20일부터 가게를 빌렸는데 2028년 5월 1일에 건물주가 나가라고 합니다.", lease), "")
+        sales = "[식품위생법 시행령] [별표 1] 과징금 산정기준\n가. 식품 제조업 외의 영업\n│등급│연간매출액(단위: 백만원)│과징금의 금액 (단위: 만원)│\n│1│30 초과 50 이하│10│\n│2│50 초과 700 이하│66│"
+        for q in ("한 달 매출이 4천만원인 식당 과징금은?", "자본금 1억원인 업체 과징금은?", "매출이 줄어 힘든데 과징금 500만원이", "작년에 매출이 3억원 줄어 지금은 5억원", "상반기 매출액 2억원, 하반기 매출액 3억원"):
+            self.assertEqual(calcheck.money_table_hint(q, sales), "", q)
+        self.assertIn("66", calcheck.money_table_hint("연 매출 5억원인 식당 과징금은?", sales))
+        delay = ("[자동차관리법 시행령] [별표 2] 과태료의 부과기준\n│위반행위│근거│과태료 금액 (만원)│\n│구. 이륜 자동차 정기검사를 받지 않은 경우││\n│3) 검사 지연기간이 85일 이상인 경우│20│\n"
+                 "│소. 정기검사 또는 종합검사를 받지 않은 경우││\n│3) 검사 지연기간이 115일 이상인 경우│60│\n│허. 자동차 하자 보고를 하지 않은 경우││\n│2) 지연기간이 50일 이상인 경우│500│")
+        w = ["자동차 정기검사", "과태료"]
+        h = calcheck.delay_hint("자동차 정기검사가 120일 늦었습니다. 과태료는?", delay, w)
+        self.assertIn("→ 60", h); self.assertIn("만원", h); self.assertNotIn("→ 20", h)
+        for q in ("자동차 정기검사 유효기간이 5월 3일이 지났습니다.", "31일이 지나고 40일이 더 흘렀습니다. 자동차 정기검사"):
+            self.assertEqual(calcheck.delay_hint(q, delay, w), "", q)
+        for q in ("계약금액 5천만원이 살짝 넘는데 계약서 생략?", "계약금액 5천만원에 못 미치는 계약, 계약서 생략?", "계약금액 월 480만원, 1년 계약인데 계약서 생략?", "계약금액이 5천만원에서 100만원 넘습니다. 계약 계약서 생략?"):
+            self.assertEqual(calcheck.facts_hint(q, self._CX, ["계약", "계약서", "생략"]), "", q)
+        self.assertEqual(calcheck.facts_hint("100세대 아파트에서 근로자를 고용", "[근로기준법] 제64조(최저 연령)\n① 15세 미만인 사람은 근로자로 고용하지 못한다.", ["근로자", "고용"]), "")
+
+    def test_sanction_only_from_start_day(self):
+        import datecalc, datetime
+        b, t = "제6조 ② 1. 기간을 일, 주, 월 또는 연으로 정한 경우에는 기간의 첫날을 산입한다.", datetime.date(2026, 12, 27)
+        for q in ("2026년 11월 3일에 영업정지 1개월 처분을 통지받았습니다. 행정심판은 언제까지 청구해야 하나요?", "영업정지 15일이 12월 20일에 끝났습니다. 언제부터 열 수 있나요?",
+                  "영업정지 7일을 받은 업소가 또 위반해 영업정지 1개월이 12월 1일부터 시작됩니다. 언제 끝나나요?", "11월 16일에 영업정지 15일 사전통지를 받았습니다. 의견제출은 며칠까지?"):
+            self.assertEqual(datecalc.sanction(q, b, t), "", q)
+        self.assertIn("**2027. 2. 14.(일)**", datecalc.sanction("영업정지 14일 처분을 하면서 시작일을 2027년 2월 1일(월)로 정했습니다. 이 업소는 2월 며칠까지 문을 닫아야 하나요?", b, t))
+        self.assertIn("**2026. 11. 8.(일)**", datecalc.sanction("2026년 11월 2일부터 영업정지 7일인데 며칠까지 쉬나요?", b, t))
+
+    def test_topic_word_boundaries(self):
+        import rules
+        for q, law in (("시설이 3개가 있는데", "동물보호법"), ("소비자가 환불을", "출입국관리법"), ("원산지 표시", "산지관리법"), ("설계사무소", "가축분뇨의 관리 및 이용에 관한 법률"),
+                       ("설비계획", "산업안전보건법"), ("공공기관정보", "지하수법")):
+            self.assertNotIn(law, [x for x, _ in rules.topic_laws(q, 9)], q)
+        self.assertIn("동물보호법", [x for x, _ in rules.topic_laws("옆집 개가 물었어요", 9)])
+        self.assertNotIn("배우자의 부모", rules.synonyms("공장인데 신고해야 하나요"))
+        self.assertIn("배우자의 부모", rules.synonyms("장인 어른이 돌아가셨어요"))
+
+
+class V197Tests(unittest.TestCase):
+    """v1.97 — 서버 계산과 결론 맞춰 보기, 분수 읽기, 중개보수 거래금액, 부등호"""
+
+    def test_fraction_words(self):
+        import calcheck
+        for t in ("상한요율 **1천분의 5** × 3,300만원 = **165,000원**", "1,000분의 5 × 3,300만원 = 165,000원", "만분의 5 × 2억원 = 10만원", "3,300만원 × 1천분의 5 = 165,000원"):
+            self.assertEqual(calcheck.arith_errors(t), [], t)
+        self.assertTrue(calcheck.arith_errors("1천분의 5 × 3,300만원 = 175,000원"))
+
+    def test_conclusion_follows_server_value(self):
+        import calcheck
+        h = calcheck.fine_cut_hint("수급자입니다. 과태료 60만원을 자진납부하면", "법 제18조에 따른 감경을 제외하고는 거듭 감경할 수 없다")
+        self.assertEqual(calcheck.off_value("실제로 낼 돈은 **180,000원**입니다.", h)[1], "240,000원")
+        for c in ("낼 돈은 24만원입니다.", "낼 돈은 **240,000원**입니다.", "두 감경을 함께 받을 수 있습니다."):
+            self.assertIsNone(calcheck.off_value(c, h), c)
+        p = main._calc_claims("【결론】\n실제로 낼 돈은 **180,000원**입니다.\n\n【근거】\n- 없음", "", h)
+        self.assertEqual([x["kind"] for x in p], ["계산"]); self.assertIn("240,000원", p[0]["fix"])
+
+    def test_broker_fee(self):
+        import calcheck
+        cx = "월 단위의 차임액에 100을 곱한 금액. 다만, 합산한 금액이 5천만원 미만인 경우에는 월 단위의 차임액에 70을 곱한 금액과 보증금을 합산한 금액"
+        h = lambda q: calcheck.broker_fee_hint(q, cx)
+        self.assertIn("**3,300만원**", h("보증금 500에 월세 40 복비 얼마예요?")); self.assertIn("**3,300만원**", h("보증금 500만원에 월세 40만원인데 중개보수는?"))
+        self.assertIn("= 1억 5,000만원으로 5천만원 이상", h("보증금 1억에 월세 50이면 복비 얼마?")); self.assertIn("= 9,000만원으로 5천만원 이상", h("보증금 2천에 월 70 복비"))
+        self.assertEqual(h("전세 2억 복비"), ""); self.assertEqual(h("보증금 500에 월세 40인데 월세가 밀렸어요"), "")
+
+    def test_compare_signs(self):
+        import calcheck
+        self.assertEqual(calcheck.compare_errors("165,000원 > 200,000원이므로 한도액이 적용됨")[0][1], "16만 5,000원 < 20만원")
+        for t in ("4,500만원 < 5,000만원", "62명 > 50명", "90일 > 3개월", "3명 ≥ 5명은 아닙니다", "500만원 + 40만원 × 100 = 4,500만원 < 5천만원"):
+            self.assertEqual(calcheck.compare_errors(t), [], t)
+
+    def test_whole_text_decree(self):
+        """조 번호 없이 한 문장뿐인 대통령령이 '전문' 이라 버려졌음(시8-03: 최고이자율 20%)."""
+        import xml.etree.ElementTree as ET
+        import law_client, law_cache
+        x = ET.fromstring("<법령><조문><조문단위><조문번호></조문번호><조문여부>전문</조문여부><조문내용>「이자제한법」 제2조제1항에 따른 최고이자율은 연 20퍼센트로 한다.</조문내용></조문단위></조문></법령>")
+        d = law_cache.get_detail("eflaw", "", "", "", lambda: {"articles": law_client._extract_articles(x)})
+        self.assertEqual([(a["조문여부"], a["조문제목"]) for a in d["articles"]], [("조문", law_client.WHOLE_TITLE)])
+        two = [{"구분": "조문", "조문여부": "전문", "조문내용": "제1장 총칙"}, {"구분": "조문", "조문여부": "조문", "조문내용": "제1조 …"}]
+        self.assertEqual(law_client.promote_whole(two)[0]["조문여부"], "전문")      # 조문이 있는 법의 장 제목은 그대로
+        self.assertTrue(main._UNIT_HEAD_RE.match(f"[이자제한법 제2조제1항의 최고이자율에 관한 규정] {law_client.WHOLE_TITLE}"))
+
+    _YP = ("[청소년 보호법] 제2조(정의)\n이 법에서 사용하는 용어의 뜻은 다음과 같다.\n5. \"청소년유해업소\"란 다음 각 목의 업소를 말한다.\n가. 청소년 출입ㆍ고용금지업소\n1) 「게임산업진흥에 관한 법률」에 따른 일반게임제공업\n"
+           "나. 청소년고용금지업소\n1) 삭제 <2026.4.7>\n8) 「음악산업진흥에 관한 법률」에 따른 노래연습장업\n6. \"유통\"이란 …\n")
+
+    def test_listed_item_denied(self):
+        f = lambda a: main._listed_claims(a, self._YP)
+        self.assertEqual(f("- 「청소년 보호법」 제2조제5호나목제8) | 노래연습장업은 나목8)에 열거되지 않음")[0]["kind"], "목록")
+        self.assertEqual(f("「청소년 보호법」 제2조제5호의 나목8)은 2026. 4. 7. 삭제되어 지금은 없습니다.")[0]["kind"], "목록")
+        for a in ("「청소년 보호법」 제2조제5호의 나목1)은 2026. 4. 7. 삭제되었습니다.", "「청소년 보호법」 제2조제5호가목에 인터넷컴퓨터게임시설제공업은 열거되어 있지 않습니다.",
+                  "「청소년 보호법」 제2조제5호나목에 노래연습장업이 열거되어 있습니다.", "「건축법」 제2조에 노래연습장업은 열거되지 않습니다.", "청소년 출입에는 영향이 없습니다."):
+            self.assertEqual(f(a), [], a)
+
+    def test_old_interpretation_followed(self):
+        law = {"name": "농지법", "articles": [{"조문번호": "42", "조문가지번호": "", "조문여부": "조문", "구분": "조문",
+               "조문내용": "①시장은 다음 각 호의 어느 하나에 해당하면 그 행위를 한 자, 해당 농지의 소유자ㆍ점유자 또는 관리자에게 기간을 정하여 원상회복을 명할 수 있다. <개정 2024.1.2>"}]}
+        c = {"title": "양수인에게 「농지법」 제42조제1항에 따른 원상회복을 명할 수 있는지", "date": "2022.12.06", "q": "「농지법」 제42조제1항에서 \"그 행위를 한 자\"에게 원상회복을 명할 수 있다고 하는데",
+             "a": "이 사안의 경우, 양수인에게 원상회복을 명할 수 없습니다."}
+        self.assertTrue(main._stale_case_note(c, [law]))
+        self.assertEqual(main._stale_follow("【결론】\n양수인에게는 원상회복을 명할 수 없습니다.", [c], [law])[0]["kind"], "개정전해석")
+        self.assertEqual(main._stale_follow("【결론】\n양수인에게도 원상회복을 명할 수 있습니다.", [c], [law]), [])
+        self.assertEqual(main._stale_follow("【결론】\n명할 수 없습니다.", [], [law]), [])
 
 
 if __name__ == "__main__":

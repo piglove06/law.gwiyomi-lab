@@ -633,7 +633,8 @@ def run_lab(path: str) -> int:
                 bud, eff = ai_client.THINK_LEVELS.get(it["think"], (0, ""))
                 ai_client.set_think(it["think"])
                 if bud:
-                    r["text"], inf = kv_reuse.think_call(prompt, it.get("temperature", 0), int(it.get("max_tokens", 1600)), int(it.get("budget", bud)), eff)
+                    r["text"], inf = kv_reuse.think_call(prompt, it.get("temperature", 0), int(it.get("max_tokens", 1600)), int(it.get("budget", bud)), eff,
+                                                            brief=it["think"] == "low" and not it.get("stop") and not it.get("seed"))
                     r.update(think_tokens=inf["tokens"], think_sec=inf["sec"], think_cut=inf["cut"], think_text=inf["text"][-1500:])
                 else:
                     r["text"] = kv_reuse.answer_call(prompt, it.get("temperature", 0), int(it.get("max_tokens", 1600)))

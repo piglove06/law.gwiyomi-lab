@@ -309,14 +309,18 @@ def petition(text: str, context: str) -> str:
 _SANCTION = re.compile(r"(?:영업|업무|자격|면허|사용|조업|운행)\s*(?:의\s*)?정지\s*(?:처분\s*)?(\d{1,3})\s*(일|개월|월)(?!\s*(?:부터|까지))")
 
 
+_NOT_SANCTION = re.compile(r"행정심판|소송|이의|의견|과태료|과징금|납부|청구|재발급|끝났|지났")
+
+
 def sanction(question: str, context: str, today: D = None) -> str:
     """정지 처분의 마지막 날. 「행정기본법」 제6조제2항: 권익을 제한하는 기간은 첫날을 넣고, 끝나는 날이 토요일·공휴일이어도 그날로 끝남."""
     q, c = str(question or ""), re.sub(r"\s+", "", str(context or ""))
-    m = _SANCTION.search(q)
-    if not m or "기간의첫날을산입" not in c or not re.search(r"며칠|언제|몇\s*일|마지막|끝나", q):
+    ms = list(_SANCTION.finditer(q))
+    if len(ms) != 1 or "기간의첫날을산입" not in c or not re.search(r"며칠|언제|몇\s*일|마지막|끝나", q) or _NOT_SANCTION.search(q):
         return ""
-    ds = dates_in(q, today or D.today())
-    if len(ds) != 1:
+    m, ds = ms[0], dates_in(q, today or D.today())
+    # 통지받은 날·끝난 날이 아니라 시작하는 날일 때만
+    if len(ds) != 1 or not any(re.match(r"\s*(?:\([^)]*\)\s*)?(?:부터|자로|에?\s*시작)", q[x.end():]) or re.search(r"시작(?:일|하는\s*날|날)?[은이가을를]?\s*$", q[:x.start()]) for x in _DATE_RE.finditer(q)):
         return ""
     n, x = int(m[1]), ds[0]
     y = x + _ONE * (n - 1) if m[2] == "일" else month_end_of(x, n)

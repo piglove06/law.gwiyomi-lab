@@ -504,6 +504,22 @@ def _title_from_body(body: str) -> str:
 _ART_RE = re.compile(r"^\s*제\s*(\d+)\s*조(?:\s*의\s*(\d+))?\s*(?:\(([^)]{1,80})\))?")
 
 
+WHOLE_TITLE = "본문(조 번호 없음)"
+
+
+def promote_whole(articles: list) -> list:
+    """
+    조 번호 없이 한두 문장으로 된 법령(이자제한법 제2조제1항의 최고이자율에 관한 규정)은 조문여부가 "전문" 으로만 옴.
+    장·절 제목으로 보고 버리지 않게, 조문이 하나도 없는 법령이면 "전문" 을 조문으로 바꿈. 캐시에서 읽은 것에도 씀.
+    """
+    jo = [a for a in articles or [] if a.get("구분") == "조문"]
+    if jo and all(a.get("조문여부") == "전문" for a in jo):
+        for a in jo:
+            a["조문여부"] = "조문"
+            a["조문제목"] = a.get("조문제목") or WHOLE_TITLE
+    return articles
+
+
 def _extract_articles(root: ET.Element) -> list[dict]:
     """
     조문 목록 추출.

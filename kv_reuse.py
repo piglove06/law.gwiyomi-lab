@@ -412,7 +412,11 @@ def _prune_slots(keep_name: str = "") -> None:
     """저장한 앞부분 상태 파일(pfx_*.bin, 하나에 약 100~260MB)을 최근 SLOT_KEEP 개만 남기고 지웁니다."""
     try:
         files = [os.path.join(SLOT_DIR, f) for f in os.listdir(SLOT_DIR)
-                 if f.startswith("pfx_") and f.endswith(".bin") and f != keep_name and not f.startswith("pfx_lawpick")]      # 법 목록은 질문마다 씀
+                 if f.startswith("pfx_") and f.endswith(".bin") and f != keep_name]
+        if keep_name.startswith("pfx_lawpick"):           # 목록·지시문이 바뀌어 새로 저장함 — 옛 목록 상태는 다시 쓸 일이 없음
+            for f in [f for f in files if os.path.basename(f).startswith("pfx_lawpick")]:
+                os.remove(f)
+        files = [f for f in files if not os.path.basename(f).startswith("pfx_lawpick")]      # 법 목록은 질문마다 써서 남김
     except OSError:
         return
     files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
@@ -430,7 +434,13 @@ def prefix_call(prompt: str, temperature: float, max_tokens: int, stage: str, sc
     """되묻기 등 일반 호출에 ② 를 적용합니다. 쓸 수 없으면 None(→ 예전 방식)."""
     if stage not in PREFIX_STAGES or not enabled() or not _prefix_enabled():
         return None
-    tpl = template()
+    eff = getattr(_TL, "effort", "")
+    if stage == "lawpick":                               # 조문을 나눠 쓰지 않는 단계라 추론 세기와 상관없이 같은 앞부분을 씀
+        _TL.effort = ""
+    try:
+        tpl = template()
+    finally:
+        _TL.effort = eff
     if not tpl:
         return None
     head, tail, _ = tpl
@@ -450,7 +460,7 @@ THINK_SEED = "질문의 쟁점과 적용할 조문을 원문에서 하나씩 확
 THINK_CUT = "\n\n생각은 여기까지 하고, 확인한 내용으로 답을 쓴다."            # 길이를 다 썼을 때 붙이는 마무리
 THINK_STOP = ["</think>"]                          # 여기서 생각을 끝냄. 실험(--lab 의 "stop")에서 답안 초안을 쓰기 시작하는 말을 더해 볼 수 있음
 # 짧은 추론(세기 '낮음'): 답안 초안을 쓰기 시작하면 멈추고, 결론을 뒤집을 단서부터 보게 함.
-# 어려운 56문항 — 추론 끔 38~41, 예전 '낮음' 44(21.8초), 짧은 추론 44(13.8초)
+# 어려운 56문항 — 추론 끔 38~41, 예전 '낮음' 44(생각 8.0초), 짧은 추론 44(7.1초), '보통' 45(18.3초). 끄고 쓸 때보다 7초쯤 더 걸림
 THINK_BRIEF_STOP = ["</think>", "【적용 조건】", "【근거】", "【결론】", "답변 구성", "답변 작성", "답변을 작성"]
 THINK_BRIEF_SEED = ("질문이 묻는 것, 맞는 조문·별표 줄을 원문에서 찾고, 그 결론을 뒤집을 수 있는 단서·비고·제외·합산 규정이 "
                     "원문에 있는지 하나씩 확인한다.\n")

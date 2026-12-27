@@ -111,6 +111,15 @@ def _prune(folder: str) -> None:
 
 
 def get_detail(target: str, law_id: str, mst: str, enforced: str, fetch):
+    """본문을 받아(저장본이 있으면 저장본), 조 번호 없는 짧은 법령은 본문을 조문으로 바꿔 돌려줌(law_client.promote_whole)."""
+    d = _get_detail(target, law_id, mst, enforced, fetch)
+    if isinstance(d, dict):
+        import law_client
+        law_client.promote_whole(d.get("articles"))
+    return d
+
+
+def _get_detail(target: str, law_id: str, mst: str, enforced: str, fetch):
     """
     fetch: 캐시에 없을 때 부를 함수(보통 lambda: law_client.get_detail(target, law_id)).
     MST 를 모르면(검색 결과에 없으면) 캐시하지 않고 그냥 fetch 합니다.

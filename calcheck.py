@@ -6,10 +6,12 @@
 import datetime as _dt
 import re
 
+import datecalc
+
 _MARK = re.compile(r"\*\*|__|`")
 _COMMA = re.compile(r"(?<=\d),(?=\d{3})")
 _ZERO = {"십": 1e1, "백": 1e2, "천": 1e3}
-_AMT = r"\d+(?:\.\d+)?(?:\s*[십백천]?\s*[만억]|\s*[십백천])?(?:\s*\d+(?:\.\d+)?(?:\s*[십백천]?\s*만|\s*[십백천]))*(?:\s*\d+(?=\s*원))?"
+_AMT = r"\d{1,15}(?:\.\d+)?(?:\s*[십백천]?\s*[만억]|\s*[십백천])?(?:\s*\d+(?:\.\d+)?(?:\s*[십백천]?\s*만|\s*[십백천]))*(?:\s*\d+(?=\s*원))?"
 
 
 def amount(s: str):
@@ -37,14 +39,15 @@ def amount(s: str):
 
 # ── ① 곱셈·나눗셈·덧셈·뺄셈 검산 ─────────────────────────
 _UNIT = r"(?:원|영업일|일|개월|년|주|시간|분|명|인|건|회|대|필지|세대|호|㎡|㎥|제곱미터|세제곱미터|m²|m³|km|cm|mm|m|톤|리터|kg|㎏|g|dB\(A\)|㏈\(A\)|dB|㏈|데시벨|㎎/L|㎎/ℓ|mg/L|mg/kg|㎎/㎏|ppm|배|%|％|퍼센트)?(?:/(?:일|㎡|년|월|시간))?"
-_FRAC = r"(?P<d>\d+(?:\.\d+)?)\s*분의\s*(?P<n>\d+(?:\.\d+)?)|(?P<n2>\d+(?:\.\d+)?)\s*/\s*(?P<d2>\d+(?:\.\d+)?)(?!\s*\d)"
+_FRAC = r"(?P<d>\d{1,9}(?:\.\d+)?\s*[십백천]?만?|[백천만])\s*분의\s*(?P<n>\d+(?:\.\d+)?)|(?P<n2>\d+(?:\.\d+)?)\s*/\s*(?P<d2>\d+(?:\.\d+)?)(?!\s*\d)"
 _TERM = re.compile(rf"\s*(?:{_FRAC}|(?P<a>{_AMT})\s*(?P<u>{_UNIT}))(?:\s*\([^()=×÷]{{0,24}}\))?\s*")
 _OP = re.compile(r"\s*([×x✕*÷]|\+|−|–|-(?=\s))\s*")
 
 
 def _term(m):
     if m["d"]:
-        return float(m["n"]) / float(m["d"]) if float(m["d"]) else None
+        d = {"백": 1e2, "천": 1e3, "만": 1e4}.get(m["d"]) or amount(m["d"])      # "1천분의 5", "만분의 5"
+        return float(m["n"]) / d if d else None
     if m["d2"]:
         return float(m["n2"]) / float(m["d2"]) if float(m["d2"]) else None
     v = amount(m["a"])
@@ -161,7 +164,7 @@ def arith_errors(answer: str) -> list:
                 if got:
                     expr = left[st:].strip()
                     break
-            if not got or left[:st].rstrip().endswith(("×", "x", "÷", "+", "−", "-", "*")):
+            if not got or left[:st].rstrip().endswith(("분의", "×", "x", "÷", "+", "−", "-", "*")):
                 continue
             val, mul, units = got
             base = {re.sub(r"/.*", "", u) for u in units}
@@ -524,10 +527,13 @@ def money_table_hint(question: str, context: str, full: dict = None) -> str:
     """
     "연간매출액(단위: 백만원)" 표에서 질문의 금액이 드는 줄을 업종 묶음별로 나란히. 단위 바꿔 읽기와 묶음 고르기를 자주 틀림(5억2천만원인 식품제조업에 다른 표의 78만원 — 행6-02).
     """
-    m = _MON_Q.search(_COMMA.sub("", str(question or "")))
+    q = _COMMA.sub("", str(question or ""))
+    ms = [m for m in _MON_Q.finditer(q) if not re.search(r"과징금|과태료|벌금|줄어|늘어", m[0])]
+    m = ms[0] if ms else None
     v = amount(m[2]) if m else None
-    if not v or v < 1e5:
-        return ""
+    if not v or v < 1e5 or len({amount(x[2]) for x in ms}) > 1 or re.search(r"한\s*달|월\s*(?:평균\s*)?매출|매달|매월|상반기|하반기|분기|\s*원?\s*(?:이|가)?\s*(?:줄어|줄었|늘어|늘었)", q):
+        return ""                                         # 연매출이 아닌 금액이거나 값이 여럿이면 말하지 않음
+    kind = "매출|수입" if re.search(r"매출|수입", m[1]) else m[1][:2]
     out = []
     for name, no, body in _sections(context):
         lns = _COMMA.sub("", (full or {}).get((name, no)) or body).split("\n")
@@ -541,7 +547,7 @@ def money_table_hint(question: str, context: str, full: dict = None) -> str:
             cells = [x.strip() for x in ln.strip("│").split("│")]
             us = [(k, re.search(r"단위\s*[:：]?\s*(백만원|천만원|만원|억원|천원|원)", re.sub(r"(?<=\S)\s(?=원)", "", x))) for k, x in enumerate(cells)]
             if any(u for _, u in us) and re.search(r"매출|수입|금액|가액", ln):
-                k0 = next((k for k, u in us if u and u[1] in _UNIT_WON and re.search(r"매출|수입|자본|가액|공사|거래", cells[k])), None)
+                k0 = next((k for k, u in us if u and u[1] in _UNIT_WON and re.search(kind, cells[k])), None)
                 if k0 is not None:
                     col, unit = k0, _UNIT_WON[dict(us)[k0][1]]
                     val_unit = next((u[1] for k, u in us if u and k > k0), "")
@@ -561,7 +567,8 @@ def money_table_hint(question: str, context: str, full: dict = None) -> str:
     return "\n".join(out[:2])
 
 
-_LATE_Q = re.compile(r"(?<![\d.])(\d{1,4})\s*일(?:이나|이|을|째|\s*정도|\s*동안)?\s*(?:이?\s*(?:지났|지난|지나|늦|경과|초과|지연|넘|밀렸|안\s*(?:했|받)))")
+_LATE_Q = re.compile(r"(?<![\d.])(\d{1,4})\s*일(?:이나|이|을|째|\s*정도|\s*동안)?\s*(?:더\s*)?(?:이?\s*(?:지났|지난|지나|늦|경과|초과|지연|넘|밀렸|흘렀|안\s*(?:했|받)))")
+_LATE_SKIP = {"지난", "지나", "경과", "기간", "기한", "지연", "초과", "과태료", "신청", "보고", "만료", "만료일", "위반", "경우"}
 
 
 def delay_hint(question: str, context: str, words=(), full: dict = None) -> str:
@@ -569,13 +576,16 @@ def delay_hint(question: str, context: str, words=(), full: dict = None) -> str:
     "지연기간이 30일 초과 84일 이내" 처럼 날수로 나눈 표에서 질문의 날수가 드는 줄을, 어느 위반의 줄인지와 함께.
     (오토바이 정기검사 95일 지연에 자동차 정기검사 줄의 산식을 씀 — 이륜자동차는 "85일 이상 20만원". 시5-04)
     """
-    m = _LATE_Q.search(str(question or ""))
-    if not m:
+    q = datecalc._DATE_RE.sub(" ", str(question or ""))           # "5월 3일이 지났다" 의 3일은 지연 일수가 아님
+    ds = {int(x) for x in _LATE_Q.findall(q)}
+    if len(ds) != 1:
         return ""
-    d, ws, out = int(m[1]), [re.sub(r"\s+", "", str(w)) for w in words if len(str(w)) >= 2], []
+    d, out = ds.pop(), []
+    ws = {p for w in words for p in [re.sub(r"\s+", "", str(w))] + str(w).split() if len(p) >= 2 and p not in _LATE_SKIP}
+    bike = re.search(r"이륜|오토바이|스쿠터", q)
     for name, no, body in _sections(context):
         lns = ((full or {}).get((name, no)) or body).split("\n")
-        unit = re.search(r"단위\s*[:：]\s*(만\s*원|원)", body)
+        unit = re.search(r"단위\s*[:：]\s*(만\s*원|원)|\(\s*(만\s*원|원)\s*\)", "\n".join(lns))
         up, got = "", []
         for ln in lns:
             cells = [x.strip() for x in ln.strip().strip("│").split("│")]
@@ -588,18 +598,22 @@ def delay_hint(question: str, context: str, words=(), full: dict = None) -> str:
                     continue                              # "1개월" 은 28~31일이라 경계 가까이는 가르지 않음
                 if (lo is None or d > lo or r[3] == "이상" and d == lo) and (hi is None or d < hi or r[6] != "미만" and d == hi):
                     val = " / ".join(x for x in cells[1:] if x and not re.match(r"(?:법|영|규칙)\s*제", x))
-                    if val and up:
-                        got.append((sum(w in re.sub(r"\s+", "", up) for w in ws), f"[{up[:90]}] \"{first[:50]}\" → {val[:90]}"))
+                    if val and up and not ("이륜" in up and not bike):
+                        got.append((re.sub(r"\s+", "", up), f"[{up[:90]}] \"{first[:50]}\" → {val[:90]}"))
             elif re.match(r"(?:[가-힣]|\d{1,2})[.)]\s", first) and len(first) > 8:
                 up = re.sub(r"\s+", " ", first)
-        got = [x for s, x in sorted(got, key=lambda y: -y[0]) if s >= 1][:4]
-        if got:
-            out.append(f"- 「{name}」 {no}" + (f"(단위: {unit[1]})" if unit else "") + f" 에서 {d}일이 드는 줄: " + " ; ".join(got))
+        # 여러 제목에 나오는 말("자동차")보다 드문 말("정기검사")을 크게 침. 고른 줄이 다섯이 넘으면 어느 것인지 모르는 것이라 말하지 않음
+        df = {w: len({u for u, _ in got if w in u}) for w in ws}
+        sc = [(sum(1 / df[w] for w in ws if df[w] and w in u), x) for u, x in got]
+        top = max((s for s, _ in sc), default=0)
+        got = [x for s, x in sorted(sc, key=lambda y: -y[0]) if top and s >= top / 2]
+        if 0 < len(got) <= 4:
+            out.append(f"- 「{name}」 {no}" + (f"(단위: {unit[1] or unit[2]})" if unit else "") + f" 에서 {d}일이 드는 줄: " + " ; ".join(got))
     return "\n".join(out[:2])
 
 
 _HOUR_Q = re.compile(r"(\d{1,2}(?:\.\d+)?)\s*시간(?:을|\s*동안|\s*정도)?\s*(?:을\s*)?(?:일했|일하|일한|근무|근로|더\s*일)")
-_WAGE_Q = re.compile(rf"(?:통상\s*시급|통상임금|시급)[은는이가]?\s*(?:시간당\s*)?({_AMT})\s*원")
+_WAGE_Q = re.compile(rf"(?:시급|시간당(?:\s*통상임금)?|통상임금[은는이가]?\s*시간당)[은는이가]?\s*({_AMT})\s*원")
 
 
 def holiday_pay_hint(question: str, context: str) -> str:
@@ -607,9 +621,13 @@ def holiday_pay_hint(question: str, context: str) -> str:
     q = _COMMA.sub("", str(question or ""))
     if not re.search(r"휴일|주휴일", q) or not re.search(r"휴일근로[\s\S]{0,300}100분의\s*100", str(context or "")):
         return ""
-    h, w = _HOUR_Q.search(q), _WAGE_Q.search(q)
-    if not h or not w or not amount(w[1]):
+    if re.search(r"휴일이\s*아닌|평일|(?:직원|근로자|상시)[^.\n]{0,12}?(?<!\d)[1-4]\s*명|(?:5|다섯)\s*명\s*(?:미만|이\s*안)|밤\s*\d|야간|새벽|시급제|일용|노동절|근로자의\s*날|(?:22|23)\s*시", q):
+        return ""                                         # 가산이 없거나 야간 가산이 섞이는 경우
+    hs = [m for x in re.split(r"[.?!\n]", re.sub(r"(?:휴게|쉬는)\s*(?:시간)?[은이]?\s*\d+\s*(?:시간|분)", " ", q)) if re.search(r"휴일|[토일]요일|공휴일", x) and len(re.findall(r"\d\s*시간", x)) == 1 for m in _HOUR_Q.finditer(x)]
+    ws = [m for m in _WAGE_Q.finditer(q)]
+    if len(hs) != 1 or len({m[1] for m in ws}) != 1 or not amount(ws[0][1]):
         return ""
+    h, w = hs[0], ws[0]
     n, p = float(h[1]), amount(w[1])
     if not 0 < n <= 24:
         return ""
@@ -624,25 +642,29 @@ def sick_pay_hint(question: str, context: str) -> str:
     q = _COMMA.sub("", str(question or ""))
     if "취업하지못한기간이3일이내이면지급하지" not in re.sub(r"\s+", "", str(context or "")) or not re.search(r"휴업급여|산재", q):
         return ""
-    d = re.search(r"(?<![\d.])(\d{1,3})\s*일\s*(?:동안|간|을|정도|이나)?\s*(?:일을\s*)?(?:못|쉬|쉰|치료|요양|입원|휴업|결근)", q)
-    w = re.search(rf"평균임금[은는이가]?\s*(?:하루|1일|일)?\s*({_AMT})\s*원", q)
-    if not d:
+    if re.search(r"출근(?!을?\s*(?:못|안))(?![^.?!\n]{0,12}없)|나와서\s*일(?![^.?!\n]{0,12}없)|부분\s*(?:휴업|취업)|반나절", q):
         return ""
-    n, p = int(d[1]), amount(w[1]) if w else None
+    ds = {int(x) for x in re.findall(r"(?<![\d.])(\d{1,3})\s*일\s*(?:동안|간|을|정도|이나)?\s*(?:동안\s*)?(?:일을\s*|출근을?\s*)?(?:못|쉬|쉰|쉽|휴업|결근)", datecalc._DATE_RE.sub(" ", q))}
+    w = re.search(rf"평균임금[은는이가]?\s*(?:하루|1일|일)?\s*({_AMT})\s*원", q)
+    if len(ds) != 1:
+        return ""
+    n, p = ds.pop(), amount(w[1]) if w else None
+    low = p is not None and p < 120_000                   # 평균임금이 낮으면 제54조(저소득 근로자)로 금액이 달라짐
     if n <= 3:
         return f"- 휴업급여(「산업재해보상보험법」 제52조): 취업하지 못한 기간이 {n}일로 3일 이내라 지급하지 않는다(그 기간은 사업주가 「근로기준법」 제79조에 따라 휴업보상)."
     return (f"- 휴업급여(「산업재해보상보험법」 제52조): 취업하지 못한 기간이 {n}일로 3일을 넘으므로 **첫날부터 {n}일 전부** 지급한다(3일을 빼고 세는 것이 아님). 1일분은 평균임금의 70%"
-            + (f" → {p:,.0f}원 × 70% × {n}일 = **{p * .7 * n:,.0f}원**." if p else "."))
+            + ("이지만 임금이 낮은 근로자는 제54조에 따라 더 받을 수 있으니 함께 본다." if low else f" → {p:,.0f}원 × 70% × {n}일 = **{p * .7 * n:,.0f}원**." if p else "."))
 
 
 def fine_cut_hint(question: str, context: str) -> str:
     """과태료의 사회적 약자 감경(50% 범위)과 자진납부 감경(20% 범위)은 겹쳐 적용됨. "거듭 감경할 수 없다" 만 보고 하나만 적용함(행7-05)."""
     q, c = _COMMA.sub("", str(question or "")), re.sub(r"\s+", "", str(context or ""))
     if "법제18조에따른감경을제외하고는거듭감경할수없다" not in c or "과태료" not in q \
-            or not re.search(r"수급자|장애인|한부모|국가유공자|상이|미성년", q) or not re.search(r"자진\s*납부|바로\s*(?:내|납부)|의견\s*제출\s*기한|미리\s*(?:내|납부)|일찍\s*내", q):
+            or not re.search(r"수급자|장애인(?!\s*(?:전용|주차|화장실|콜택시))|한부모|국가유공자|(?<!이)상이\s*등급|미성년자(?!에게|를|한테)", q) \
+            or re.search(r"(?:수급자|장애인|한부모|유공자|미성년자)[^.?!\n]{0,8}(?:아니|아닌|아닙|아녜)|(?:체납|밀[려린렸])(?![^.?!\n]{0,14}없)", q) or not re.search(r"자진\s*납부|바로\s*(?:내|납부)|의견\s*제출\s*기한|미리\s*(?:내|납부)|일찍\s*내", q):
         return ""
     m = re.search(rf"({_AMT})\s*원(?:짜리|의|이|인)?\s*(?:의\s*)?과태료|과태료(?:가|는|액은|\s*금액은)?\s*({_AMT})\s*원", q)
-    a = amount(m[1] or m[2]) if m else None
+    a = amount(m[1] or m[2]) if m and {"50", "20"} >= set(re.findall(r"(\d+)\s*(?:%|퍼센트)", q)) and len({amount(x) for x in re.findall(rf"({_AMT})\s*원", q)}) == 1 else None
     return ("- 「질서위반행위규제법 시행령」 제2조의2제2항은 '법 제18조에 따른 감경(자진납부 감경)을 제외하고는' 거듭 감경할 수 없다고 정하므로, 수급자 등 감경(100분의 50 범위)과 자진납부 감경(100분의 20 범위)은 **함께 적용할 수 있다**"
             + (f" → 둘 다 최대로 하면 {a:,.0f}원 × 50% = {a / 2:,.0f}원, 여기서 20% 를 더 빼 **{a * .4:,.0f}원**." if a else "."))
 
@@ -654,10 +676,13 @@ _TO_D = re.compile(r"(20\d\d)\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일(?:이면
 def lease_years_hint(question: str, context: str) -> str:
     """상가 갱신요구권의 10년. "10년을 초과하지 아니하는 범위에서만" 인데 꽉 채운 10년에도 요구할 수 있다고 답함(시7-06)."""
     q = str(question or "")
-    if "전체임대차기간이10년을초과하지아니하는범위" not in re.sub(r"\s+", "", str(context or "")) or not re.search(r"상가|가게|점포|분식|식당|매장|장사", q):
+    if "전체임대차기간이10년을초과하지아니하는범위" not in re.sub(r"\s+", "", str(context or "")) or not re.search(r"상가|가게|점포|분식|식당|매장", q) or re.search(r"아파트|주택|빌라|오피스텔", q):
         return ""
     f = _FROM_D.search(q)
-    t = next((m for m in _TO_D.finditer(q) if f and m.start() > f.start() and not q[m.end():].lstrip().startswith("부터")), None)
+    ts = [m for m in _TO_D.finditer(q) if f and m.start() > f.start() and not q[m.end():].lstrip().startswith("부터")]
+    # 재계약한 날·통지받은 날이 아니라 "끝난다·만료" 가 붙은 날짜만. 날짜가 하나면 "까지" 도 됨
+    ts = [m for m in ts if re.match(r"[^.?!\n]{0,10}?(?:끝|만료|종료|10년)", q[m.end():]) or len(ts) == 1 and "까지" in m[0] + q[m.end():m.end() + 3]]
+    t = ts[0] if len(ts) == 1 else None
     if not f or not t:
         return ""
     months = (int(t[1]) - int(f[1])) * 12 + int(t[2]) - int(f[2]) + (1 if int(t[3]) >= 28 and int(f[3] or 1) == 1 else 0)
@@ -669,11 +694,11 @@ def lease_years_hint(question: str, context: str) -> str:
 
 # ── 질문의 값과 조문의 기준 견주기 ────────────────────
 _FACT_U = {"원": "원", "명": "명", "인": "명", "세": "세", "살": "세", "제곱미터": "㎡", "㎡": "㎡", "세대": "세대", "층": "층", "마리": "마리", "퍼센트": "%", "%": "%"}
-_FACT_Q = re.compile(rf"(?<![\d.])({_AMT})\s*(원|명|세|살|제곱미터|㎡|세대|층|마리|퍼센트|%)(?!\s*(?:씩|짜리|마다|당|이상|초과|이하|미만|까지만|[을를이가]?\s*(?:넘|초과)))")
+_FACT_Q = re.compile(rf"(?<![\d.])({_AMT})\s*(원|명|세대|세|살|제곱미터|㎡|층|마리|퍼센트|%)(?!\s*(?:씩|짜리|마다|당|이상|초과|이하|미만|까지만|(?:이|가|은|는|을|를|도|에|에서|보다)?\s*(?:\d[^\s]*\s*(?:원|명|㎡)[이을]?\s*)?(?:채\s*|조금\s*|살짝\s*|약간\s*|훨씬\s*|더\s*)*(?:안\s*[되된될됩돼]|못|모자라|모자란|미달|밑|아래|넘|초과|웃도|웃돌|많|적[은게으])))")
 _FACT_N = re.compile(r"[가-힣]{2,}")
 _FACT_POST = re.compile(r"경우|것|사업장|시설|건물|건축물|사람|자$|자[가는를의]|해당|범위|이거나|이고|이며|하는|하여|에서|으로|을|를")
 _FACT_SKIP = set("경우 이상 초과 이하 미만 합계 하나 해당 다음 다만 또는 대하여 대한 따른 따라 이를 그것 우리 저희 지금 얼마 정도 총액 이번 올해 작년 상시 동시 사용 하는 사용하 관리 사업 사람 전체 시설 건물 건축물".split())
-_FACT_L = re.compile(rf"(?<![\d.])({_AMT})\s*(원|명|인|세|제곱미터|㎡|세대|층|마리|퍼센트)\s*(이상|초과|이하|미만)(?:\s*(?:[,~]\s*)?({_AMT})\s*(원|명|인|세|제곱미터|㎡|세대|층|마리|퍼센트)\s*(미만|이하))?")
+_FACT_L = re.compile(rf"(?<![\d.])({_AMT})\s*(원|명|인|세대|세|제곱미터|㎡|층|마리|퍼센트)\s*(이상|초과|이하|미만)(?:\s*(?:[,~]\s*)?({_AMT})\s*(원|명|인|세대|세|제곱미터|㎡|층|마리|퍼센트)\s*(미만|이하))?")
 
 
 def _fact_nouns(t: str) -> set:
@@ -695,6 +720,8 @@ def facts_hint(question: str, context: str, words=()) -> str:
     vals = []
     for m in _FACT_Q.finditer(q):
         v = amount(m[1])
+        if re.search(r"(?:월|매월|매달|한\s*달에?|하루|분기|매년)\s*(?:에\s*)?$", q[max(0, m.start() - 6):m.start()]):
+            continue                                      # "월 480만원, 1년" 을 계약금액과 견주지 않음
         if v and all(m[0].strip() != x[0] for x in vals):
             near = re.split(r"[.?!\n]", q[max(0, m.start() - 14):m.start()])[-1] + " " + re.split(r"[.?!,\n]", q[m.end():m.end() + 14])[0]
             vals.append((m[0].strip(), v, _FACT_U[m[2]], _fact_nouns(near), re.findall(r"[가-힣]*면적", near)))
@@ -740,3 +767,58 @@ def facts_hint(question: str, context: str, words=()) -> str:
                 out.append((s + 2 * bool(pn), len(out), f"- {lab}: {law} \"{'…' if a else ''}{snip}…\" 에 **{'든다' if ok else '들지 않는다'}**"))
     out.sort(key=lambda x: (-x[0], x[1]))
     return "\n".join(dict.fromkeys(x for _, _, x in out[:4]))
+
+
+_SURE_ROW = re.compile(r"^- (?:휴일근로 |휴업급여\(|「질서위반행위규제법 시행령」 제2조의2)")
+
+
+def off_value(concl: str, hint: str):
+    """결론의 금액이, 서버가 값까지 계산해 알려 준 줄의 어느 금액과도 다르면 (결론의 금액, 맞는 금액, 그 줄). 애매하면 None (행7-05: 힌트는 24만원인데 18만원으로 답함)."""
+    won = lambda t: [x for x in (amount(m[1]) for m in re.finditer(rf"(?<![\d.])({_AMT})\s*원", _COMMA.sub("", _MARK.sub("", str(t or ""))))) if x]
+    for ln in str(hint or "").split("\n"):
+        b = re.search(r"\*\*([\d,]+)원\*\*", ln) if _SURE_ROW.match(ln) else None
+        if not b:
+            continue
+        said, known = won(concl), set(won(ln))
+        if said and not any(abs(x - y) < 1 for x in said for y in known):
+            return f"{_won(said[0])}원", f"{b[1]}원", ln.lstrip("- ")
+    return None
+
+
+def broker_fee_hint(question: str, context: str) -> str:
+    """월세 중개보수의 거래금액(보증금 + 월세 × 100, 5천만원 미만이면 × 70). 자주 묻고, 단서(× 70)를 빠뜨림(시7-01)."""
+    q = _COMMA.sub("", str(question or ""))
+    if "차임액에70을곱한" not in re.sub(r"\s+", "", str(context or "")) or not re.search(r"복비|중개\s*보수|중개\s*수수료|중개료", q):
+        return ""
+    d = re.findall(rf"보증금[은이]?\s*(?:이\s*)?({_AMT})(?:\s*원)?(?=[\s,에/]|이|의|인|$)", q)
+    r = re.findall(rf"(?:월세[는가은이]?|(?<=에)\s*월)\s*({_AMT})(?:\s*원)?|월\s*차임[은이]?\s*({_AMT})\s*원", q)
+    if len(d) != 1 or len(r) != 1:
+        return ""
+    a, b = amount(d[0]), amount(r[0][0] or r[0][1])
+    if not a or not b:
+        return ""
+    a, b = a * 1e4 if a < 1e5 else a, b * 1e4 if b < 1e4 else b      # "보증금 500에 월세 40" 은 만원
+    if not 1e5 <= a <= 1e11 or not 1e4 <= b <= 1e9:
+        return ""
+    t = a + b * 100
+    s = f"- 중개보수의 거래금액(「공인중개사법 시행규칙」 제20조제5항제1호): 보증금 {_won(a)}원 + 월세 {_won(b)}원 × 100 = {_won(t)}원"
+    if t < 5e7:
+        return s + f"으로 5천만원 미만이라 단서를 적용해 월세 × 70 으로 다시 셈한다 → 거래금액 **{_won(a + b * 70)}원**. 이 금액에 별표의 상한요율을 곱하고, 한도액보다 작으면 곱한 값이 최대 보수다."
+    return s + "으로 5천만원 이상이라 이것이 거래금액이다. 이 금액이 드는 별표 구간의 상한요율을 곱한다."
+
+
+_CMP_U = r"(원|명|인|㎡|제곱미터|㎥|톤|kg|㎏|일|개월|년|%|％|퍼센트|dB\(A\)|㏈\(A\)|dB|㏈|세대|층|시간|㎎/L|mg/L|ppm|리터|km|m)"
+_CMP = re.compile(rf"(?<![\d.~∼×÷+\-−=])({_AMT})\s*{_CMP_U}\s*(?:\([^()=<>]{{0,20}}\)\s*)?(>=|<=|≥|≤|＞|＜|>|<)\s*({_AMT})\s*{_CMP_U}(?!\s*[×÷+\-−/])")
+
+
+def compare_errors(answer: str) -> list:
+    """ "165,000원 > 200,000원이므로" 처럼 부등호가 틀린 곳 [(적힌 것, 맞는 부등호로 쓴 것)]. 단위가 같을 때만, 물음표·"아니" 가 붙으면 뺌."""
+    out, t = [], _COMMA.sub("", _MARK.sub("", str(answer or "")))
+    for m in _CMP.finditer(t):
+        a, b = amount(m[1]), amount(m[4])
+        if a is None or b is None or m[2] != m[5] or re.match(r"[^.\n]{0,12}(?:\?|아[니님닙]|않|거짓|성립하지)", t[m.end():]) or re.search(r"[×÷+*/−]\s*$", t[max(0, m.start() - 3):m.start()]):
+            continue
+        s = {">": a > b, "＞": a > b, "<": a < b, "＜": a < b, ">=": a >= b, "≥": a >= b, "<=": a <= b, "≤": a <= b}[m[3]]
+        if not s:
+            out.append((f"{m[1].strip()}{m[2]} {m[3]} {m[4].strip()}{m[5]}", f"{_won(a)}{m[2]} {'=' if a == b else '>' if a > b else '<'} {_won(b)}{m[5]}"))
+    return out
