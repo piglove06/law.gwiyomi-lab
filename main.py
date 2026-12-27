@@ -2005,7 +2005,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.07"
+VERSION = "2.08"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -2903,6 +2903,21 @@ def _stale_follow(concl: str, items: list, found: list) -> list:
             return [{"kind": "개정전해석", "quote": concl.replace("【결론】", "").strip()[:120], "warn": "참고한 해석례 뒤에 조문이 바뀌었습니다. 결론을 지금 조문으로 확인해 주세요.",
                      "fix": "결론이 개정 전 해석과 같은 방향이다." + note.strip().lstrip("★") + " 바뀐 문구에 **새로 더해진 대상·요건**에 질문의 사람·행위가 드는지 그 문구의 글자대로 먼저 판단하고, 든다면 결론을 바꾼다"}]
     return []
+
+
+_DENY_RE = re.compile(r"[^.\n]*(?:해석|회답|회신)[^.\n]{0,160}?(?:회답|판단|회신|해석|보았|보아|밝)[^.\n]{0,12}?(?:하였으나|했으나|했지만|하였지만|으나|지만)[^.\n]*")
+
+
+def _ruling_denied(a: str, items: list, found: list) -> list:
+    """ ⑳ 근거 조문이 그대로인데 "법제처는 제한되지 않는다고 회답하였으나, 현행 조문 문언상 …" 하고 해석과 반대로 답함(해석20·21). 개정을 이유로 든 것은 두고, ⑲ 가 봄."""
+    t = re.sub(r"\*\*|__", "", re.sub(r"(?<=\d)\.(?=\s?\d)", "-", a or ""))
+    m = next((x[0] for x in _DENY_RE.finditer(t) if "문언" in x[0] and not re.search(r"개정|신설|추가|삭제|변경|바뀌", x[0])), "")
+    c = next((c for c in (items or [])[:2] if c.get("kind") == "법제처 법령해석"), None)
+    if not m or not c or _stale_case_note(c, found) or _moved_case_note(c, found):
+        return []
+    end = [x for x in re.split(r"(?<=다\.)\s*", str(c.get("a") or "").strip()) if len(x) > 10]
+    return [{"kind": "해석", "quote": m.strip()[:200], "warn": "법제처 법령해석과 다른 결론입니다.",
+             "fix": f"법제처 법령해석({c.get('date', '')})이 근거로 든 조문은 지금도 그대로다. 조문 문언을 달리 읽어 해석과 반대로 결론 내지 않는다. 해석의 회답대로 【결론】·【설명】을 고친다: " + " ".join(end[:2] + end[-1:] if len(end) > 2 else end)[:500]}]
 
 
 def _no_value(question: str, a: str) -> list:
@@ -7271,7 +7286,8 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         """코드로 확인되는 결론 오류. 검사 자체가 실패하면 없는 것으로 봅니다."""
         try:
             return (verify_claims(req.question, answered, t, found, context, _keys_now, _dh)
-                    + _stale_follow((_CONCL_BLOCK_RE.search(t) or [""])[0], (_pre_cases or {}).get("items") or [], found)) if CLAIM_CHECK else []
+                    + _stale_follow((_CONCL_BLOCK_RE.search(t) or [""])[0], (_pre_cases or {}).get("items") or [], found)
+                    + _ruling_denied(t, (_pre_cases or {}).get("items") or [], found)) if CLAIM_CHECK else []
         except Exception as e:                            # noqa: BLE001
             applog.warn(f"결론 코드 검사 실패 — 건너뜁니다: {type(e).__name__}: {e}")
             return []
@@ -7372,7 +7388,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                 if CONCL_CHECK and _edited and _rewritten and text != _t0 and _cb(text) == _cb(_t0):
                     # 검토가 설명만 맞게 고치고 결론은 그대로 둠(행8-02: 설명은 "12 + 6 = 18개월", 결론은 "12개월")
                     ai_client.kv_reuse.ctx_done()         # 조문은 더 안 읽음 — 이 호출 때문에 상태를 파일로 저장하지 않게
-                    _df = ai_client.concl_differs(req.question, text)
+                    _df = ai_client.concl_differs(req.question, text, probs)
                     if _df:
                         _nc = ai_client.fix_conclusion(req.question + (f"\n(확인된 조건: {answered})" if answered else ""), _CONCL_BLOCK_RE.sub("", text, count=1).strip())
                         _tn = _merge_conclusion(text, _nc) if _nc else ""

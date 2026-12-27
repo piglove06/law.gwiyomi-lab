@@ -1337,6 +1337,10 @@ def _date_before(text: str) -> str:
     return _BEFORE_RE.sub(put, text)
 
 
+_EN_KO = {"such한": "그러한", "such": "그러한", "received": "받은", "paid": "지급", "defined": "정의", "expressly": "명시적으로", "counted": "계산"}
+_EN_KO_RE = re.compile(r"(?<![A-Za-z/.@])((?<=[가-힣\d])[_-])?(such한|" + "|".join(k for k in _EN_KO if k != "such한") + r")(?![A-Za-z/.@])")
+
+
 def _tidy_answer(text: str) -> str:
     """
     v1.32 — 답변 마무리 손질 (내용은 바꾸지 않습니다).
@@ -1347,6 +1351,8 @@ def _tidy_answer(text: str) -> str:
     t = re.sub(r"(?<=[가-힣\s])への", "에 대한", t)
     t = re.sub(r"(?<=[가-힣])での(?=[\s가-힣])", "에서의", t)
     t = re.sub(r"(?<=[가-힣])の(?=[\s가-힣])", "의", t)
+    # 답 2,000개에서 16개꼴로 영어 낱말이 섞임("질문에 such한 사유가 없다", "월세를-paid하고", "허가 received 자는")
+    t = _EN_KO_RE.sub(lambda m: (" " if m[1] else "") + _EN_KO[m[2]], t)
     t = re.sub(r"[ \t]*\((?:답변|지시|지시문|작성)\s*규칙[^()\n]{0,20}\)", "", t)      # "일요일 = 공휴일 (답변 규칙)" 처럼 지시문을 근거로 든 것
     if re.search(r"[぀-ヿ]", t):
         _dbg("[answer] 일본어 문자가 남아 있습니다: "
@@ -1886,30 +1892,37 @@ def fix_conclusion(question: str, body: str) -> str:
     return m.group(0).strip() if m else ""
 
 
-CONCL_CHECK_PROMPT = """아래 [답변]의 【결론】과, 그 뒤의 【계산】·【설명】이 [질문]에 대해 **같은 답**을 하는지 대조하라. 법이 맞는지는 따지지 않는다. 글끼리만 견준다.
+CONCL_CHECK_PROMPT = """아래 [답변]의 【결론】이, 그 뒤의 【계산】·【설명】과 **같은 답**을 하는지 대조하라. 법이 맞는지는 따지지 않는다. 글끼리만 견준다.
+[방금 고친 문장]은 원문과 다시 맞춰 보고 【설명】에서 바로잡은 문장이다. 【결론】은 고치기 전의 문장을 보고 쓴 것이라 어긋날 수 있다.
 
-1. concl — 【결론】이 [질문]에 한 답을 한 줄로(값·날짜·기간·가능/불가·네/아니요).
-2. body — 【계산】·【설명】만 읽었을 때 [질문]의 답을 한 줄로. "다만"·"따라서"·가산·감경까지 다 더한 **마지막** 값·판정을 쓴다. 답이 없으면 "없음".
-3. same — 둘이 같은 답이면 true. 값이 다르거나 가능/불가가 반대면 false. 표현만 다르거나 body 가 "없음" 이면 true.
+1. facts — [질문]의 사정이 [방금 고친 문장]의 규정(대상·요건·예외)에 드는지. "든다: 이유" 또는 "안 든다: 이유" 로 짧게.
+2. concl — 【결론】이 [질문]에 한 답을 한 줄로(값·날짜·기간·가능/불가·네/아니요).
+3. body — 【계산】·【설명】만 읽었을 때 [질문]의 답을 한 줄로. 서로 다른 기준이 둘이면 [질문]의 사정이 드는 쪽의 값. "다만"·"따라서"·가산·감경까지 다 더한 **마지막** 값·판정을 쓴다. 답이 없으면 "없음".
+4. same — concl 과 body 가 같은 답이면 true. 값이 다르거나 가능/불가가 반대면 false. 표현만 다르거나 body 가 "없음" 이면 true.
 
 [질문]
 {q}
 
 [답변]
 {a}
+
+[방금 고친 문장]
+{e}
 """
-CONCL_CHECK_SCHEMA = {"type": "object", "required": ["concl", "body", "same"],
-                      "properties": {"concl": {"type": "string", "maxLength": 90}, "body": {"type": "string", "maxLength": 90}, "same": {"type": "boolean"}}}
+CONCL_CHECK_SCHEMA = {"type": "object", "required": ["facts", "concl", "body", "same"],
+                      "properties": {"facts": {"type": "string", "maxLength": 120}, "concl": {"type": "string", "maxLength": 90},
+                                     "body": {"type": "string", "maxLength": 90}, "same": {"type": "boolean"}}}
 
 
-def concl_differs(question: str, answer_text: str) -> tuple:
+def concl_differs(question: str, answer_text: str, edits=()) -> tuple:
     """
-    검토가 본문만 고친 답에서, 결론이 고친 본문과 다른 답을 하는지. 다르면 (결론의 답, 본문의 답), 같거나 모르면 ().
-    저장된 답 234개로 재 봄 — 본문만 고친 49개에서 틀린 답 3개를 짚어 모두 바로잡았고, 맞는 답 40개는 하나도 짚지 않음.
+    검토가 본문만 고친 답에서, 결론이 고친 본문과 다른 답을 하는지. 다르면 (결론의 답, 본문의 답), 같거나 모르면 (). edits = 고친 문장들(지적 목록).
+    저장된 답 218개(틀린 답 30)로 재 봄 — 고친 문장을 함께 보여 주면 틀린 답을 7개, 안 보여 주면 4개 짚음. 맞는 답을 잘못 짚은 것은 둘 다 4개.
     """
+    e = "\n".join(f"- 고치기 전: {str(p.get('quote') or '')[:300]}\n  고친 뒤: {str(p.get('fix') or '')[:300]}" for p in list(edits or [])[:4]) or "(없음)"
     try:
-        obj, _ = call_json(CONCL_CHECK_PROMPT.format(q=str(question or "")[:1500], a=answer_text), CONCL_CHECK_SCHEMA,
-                           temperature=0, max_tokens=220, stage="concl_check")
+        obj, _ = call_json(CONCL_CHECK_PROMPT.format(q=str(question or "")[:1500], a=answer_text, e=e), CONCL_CHECK_SCHEMA,
+                           temperature=0, max_tokens=340, stage="concl_check")
     except AiError:
         return ()
     if not isinstance(obj, dict) or obj.get("same") is not False:

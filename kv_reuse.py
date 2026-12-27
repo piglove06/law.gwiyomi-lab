@@ -519,6 +519,7 @@ THINK_STOP = ["</think>"]                          # 여기서 생각을 끝냄.
 THINK_BRIEF_STOP = ["</think>", "【적용 조건】", "【근거】", "【결론】", "답변 구성", "답변 작성", "답변을 작성"]
 THINK_BRIEF_SEED = ("질문이 묻는 것, 맞는 조문·별표 줄을 원문에서 찾고, 그 결론을 뒤집을 수 있는 단서·비고·제외·합산 규정이 "
                     "원문에 있는지 하나씩 확인한다.\n")
+ANSWER_SEED = "【결론】\n"                         # 추론 뒤의 답은 이 말로 시작하게 함 — 72문항 중 2개가 답 대신 {"ask": …, "done": true} 같은 데이터를 적었음
 THINK_SAMPLING = {"top_p": 0.95, "top_k": 20, "min_p": 0.0}
 THINK_TEMP = 0.6
 
@@ -569,8 +570,10 @@ def think_call(prompt: str, temperature: float, max_tokens: int, budget: int, ef
                 toks = [think]
             if think.endswith("\n") and not cut:
                 t_close = t_close.lstrip("\n")
-            text, _, _ = complete(parts + toks + [(THINK_CUT if cut else "") + t_close], temperature, max_tokens, "answer",
+            say("answer", ANSWER_SEED)
+            text, _, _ = complete(parts + toks + [(THINK_CUT if cut else "") + t_close + ANSWER_SEED], temperature, max_tokens, "answer",
                                   slot=slot, on_text=lambda t: say("answer", t))
+            text = ANSWER_SEED + re.sub(r"^\s*【결론】\s*", "", text)
         return text, {"text": (seed + think).strip(), "tokens": n_think, "sec": round(sec, 1), "cut": cut}
     except Exception as e:                               # noqa: BLE001
         applog.warn(f"추론 호출 실패 — 추론 없이 답합니다: {type(e).__name__}: {e}")

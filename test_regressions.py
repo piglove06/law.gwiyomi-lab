@@ -3211,16 +3211,16 @@ class V178Think(unittest.TestCase):
     def test_two_steps(self):
         (text, info), calls, live = self._run("word", "제12조를 본다.\n")
         self.assertEqual([(c[0], c[1]) for c in calls], [("think", 300), ("answer", 900)])
-        self.assertEqual(calls[1][2], [1, 2, "꼬리", 70, 80, "</think>\n\n"])        # 줄바꿈이 겹치지 않음, 읽은 상태에 이어 씀
+        self.assertEqual(calls[1][2], [1, 2, "꼬리", 70, 80, "</think>\n\n【결론】\n"])        # 줄바꿈이 겹치지 않음, 읽은 상태에 이어 씀
         self.assertEqual(calls[1][3]["slot"], 0)
-        self.assertEqual([k for k, _ in live], ["think", "think", "answer"])
+        self.assertEqual([k for k, _ in live], ["think", "think", "answer", "answer"])
         self.assertTrue(info["text"].endswith("제12조를 본다.") and not info["cut"])
-        self.assertIn("【결론】", text)
+        self.assertEqual(text, "【결론】\n답")               # 머리말은 우리가 쓰고, 모델이 또 써도 한 번만
 
     def test_cut_at_budget(self):
         (_, info), calls, _ = self._run("limit", "생각하다가 끊")
         self.assertTrue(info["cut"])
-        self.assertEqual(calls[1][2][-1], kv_reuse.THINK_CUT + "\n</think>\n\n")
+        self.assertEqual(calls[1][2][-1], kv_reuse.THINK_CUT + "\n</think>\n\n【결론】\n")
 
     def test_failure_clears_screen(self):
         got, _, live = self._run("word", "생각", fail=True)
@@ -3774,6 +3774,25 @@ class V207Tests(unittest.TestCase):
         self.assertNotIn("1-6", f)
         self.assertNotIn("01-06", f)
         self.assertEqual(main._forced_date(a.replace("1월 6일(수)", "1월 7일(목)"), "\n" + row, rule, "2026년 12월 30일에 청구서"), "")
+
+
+class V208Tests(unittest.TestCase):
+    def test_english_words(self):
+        f = ai_client._tidy_answer
+        self.assertEqual(f("질문에 such한 사유가 없고, 정당한 사유 없이 __such 행위__로"), "질문에 그러한 사유가 없고, 정당한 사유 없이 __그러한 행위__로")
+        self.assertEqual(f("월세를-paid하고, 허가 received 자는"), "월세를 지급하고, 허가 받은 자는")
+        self.assertEqual(f("https://law.go.kr/such/x prepaid"), "https://law.go.kr/such/x prepaid")
+
+    def test_ruling_denied(self):
+        import unittest.mock as um
+        it = [{"kind": "법제처 법령해석", "date": "2019. 3. 26.", "a": "영업신고가 제한되지 않습니다."}]
+        a = "【결론】\n신고할 수 없습니다.\n\n【설명】\n1. 참고로 법제처 해석(2019.03.26)에서는 신고가 제한되지 않는다고 회답하였으나, 현행 조문 문언상 신고가 제한될 수 있습니다."
+        with um.patch.object(main, "_stale_case_note", lambda c, f: ""), um.patch.object(main, "_moved_case_note", lambda c, f: ""):
+            self.assertEqual([p["kind"] for p in main._ruling_denied(a, it, [])], ["해석"])
+            self.assertEqual(main._ruling_denied(a.replace("현행 조문 문언상", "그 뒤 개정으로 문언이 바뀌어"), it, []), [])
+            self.assertEqual(main._ruling_denied(a, [], []), [])
+        with um.patch.object(main, "_stale_case_note", lambda c, f: "바뀌었다"):
+            self.assertEqual(main._ruling_denied(a, it, []), [])
 
 
 if __name__ == "__main__":

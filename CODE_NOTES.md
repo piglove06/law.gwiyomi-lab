@@ -48,7 +48,7 @@
 | `applog.py` / `logpipe.py` | 질문 블록 로그(_runs) / llama-server·터널 창 로그에 서울 시간·저장 |
 | `eval_run.py` / `watch_and_test.py` | 평가 실행·채점 / 파일 감시 → 평가 → 커밋·푸시 |
 | `flags.py` / `rules.py` / `evalkit.py` | 스위치(플래그 파일·환경변수) 확인 / 여러 파일이 같이 쓰는 판정 규칙(CONCLUSION_Q) / 평가·감시용 로그인·.env 읽기 — 모두 표준 라이브러리만 |
-| `law_catalog.txt` | 법 고르기 목록 340줄("법 이름\|다루는 일\|꼭 남길 하위법령"). `rules.CATALOG` 가 읽음 |
+| `law_catalog.txt` | 법 고르기 목록 551줄("법 이름\|다루는 일\|꼭 남길 하위법령"). `rules.CATALOG` 가 읽음 |
 | `check_secrets.py` / `check_code_notes.py` | 커밋 전 비밀정보 검사 / 이 문서와 코드 이름 대조 |
 | `pdf_maker.py`, `dump_byeolpyo.py`, `test_law_client_patch.py` | PDF 내보내기, 별표 응답 진단 도구, law_client 파서 테스트 |
 | `test_regressions.py` | 회귀 테스트(LLM·법제처 없이 1초). 감시 프로그램이 평가 전에 `check_code_notes.py` 와 함께 돌림 |
@@ -120,6 +120,12 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 
 ### calcheck.py :: span_hint
 - 질문과 표에 같은 말(치료·진단·계약·입원)이 있을 때만. 4주와 1개월처럼 날수로 가를 수 없으면(차이 3일 안) 아무 말도 안 함.
+
+### kv_reuse.py :: ANSWER_SEED
+- 추론을 켠 답에서만 씀(think_call). 추론 없는 답에서는 데이터 꼴이 나온 적이 없음.
+
+### main.py :: _ruling_denied
+- "문언" 을 이유로 들고 개정 이야기가 없을 때만. 개정을 이유로 든 것은 `_stale_follow` 쪽 문제.
 
 ### datecalc.py :: force_date
 - 다시 쓰게 해 본 뒤에도 틀렸을 때만 부름. 맞는 날짜가 하나로 안 정해지면(여러 셈법이 가능하면) 바꾸지 않음. 바꾼 답이 코드 검사에 또 걸리면 쓰지 않음.
@@ -1740,7 +1746,7 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 ## rules.py
 
 ### rules.py :: CATALOG
-- `law_catalog.txt` 의 "법 이름|다루는 일|꼭 남길 하위법령". 번호는 줄 순서. 이름은 현행인지 확인한 것만 넣음. 다루는 일은 일상말로 씀(이름만 주면 맞는 비율이 76~81%로 떨어짐).
+- `law_catalog.txt` 의 "법 이름|다루는 일|꼭 남길 하위법령". 번호는 줄 순서. 이름은 현행인지 확인한 것만 넣음. 다루는 일은 일상말로 씀(이름만 주면 맞는 비율이 76~81%로 떨어짐). 줄을 더 늘리면(639줄) 비슷한 법이 섞여 맞는 비율이 다시 줄어드니, 넣으려면 드물게 묻는 법을 빼고 시험(bench 의 법 이름 맞히기)해 볼 것. 규정·규칙에만 답이 있는 것은 "법|다루는 일|그 규정" 으로 적음(지방공무원법|…|지방공무원 보수규정).
 - `main.py` 의 후보 목록에서 고른 법이 맨 앞. 꼭 남길 하위법령은 체계도를 줄일 때 남김.
 
 ### rules.py :: TOPIC_LAWS
