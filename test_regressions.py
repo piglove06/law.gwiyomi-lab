@@ -3519,6 +3519,7 @@ class V199Tests(unittest.TestCase):
         q = "2026년 12월 30일(수요일)에 청구서를 냅니다."
         bad = "2027년 1월 4일(월)까지 지급해야 합니다. 5일을 셀 때 공휴일과 토요일은 뺍니다."
         self.assertEqual(datecalc.off_hint(bad, row, q)[0], "2027. 1. 4.")
+        self.assertEqual(datecalc.off_hint("2027년 1월 4일(월)까지 지급해야 합니다. 공휴일(1/1)·토요일(1/2)을 빼고 5근무일을 채운 날입니다.", row, q)[0], "2027. 1. 4.")
         self.assertIsNone(datecalc.off_hint("2027년 1월 7일(목)까지 지급해야 합니다. 5일을 셀 때 공휴일과 토요일은 뺍니다.", row, q))
         self.assertIsNone(datecalc.off_hint("2027년 1월 4일(월)까지입니다. 5일 이내입니다.", row, q))      # 뺀다는 말이 없는 다른 기한
 
@@ -3530,6 +3531,19 @@ class V199Tests(unittest.TestCase):
         rows = "\n".join(f"│{i}. 그 밖의 통행방법 위반 {i}│제{i}조│10│" for i in range(1, 160))
         t = "가. 벌점기준\n│위반사항│적용법조│벌점│\n" + rows + "\n│160. 신호·지시위반│제5조│15│"
         self.assertIn("신호·지시위반", main._fit_keep_notes(t, 1800, ["신호위반", "교통사고", "벌점"]))
+
+
+class V200Tests(unittest.TestCase):
+    def test_conclusion_check(self):
+        import unittest.mock as um
+        f = lambda got: um.patch.object(ai_client, "call_json", lambda *a, **k: (got, ""))
+        with f({"concl": "12개월", "body": "18개월", "same": False}):
+            self.assertEqual(ai_client.concl_differs("몇 개월?", "답"), ("12개월", "18개월"))
+        for got in ({"concl": "12개월", "body": "12개월", "same": True}, {"concl": "초과", "body": "없음 — 확정하기 어려움", "same": False}, {"same": False}, None):
+            with f(got):
+                self.assertEqual(ai_client.concl_differs("q", "a"), (), got)
+        with um.patch.object(ai_client, "call_json", um.Mock(side_effect=ai_client.AiError("x"))):
+            self.assertEqual(ai_client.concl_differs("q", "a"), ())
 
 
 if __name__ == "__main__":

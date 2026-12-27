@@ -331,7 +331,7 @@ def sanction(question: str, context: str, today: D = None) -> str:
 def off_hint(concl: str, rows: str, user: str, body: str = ""):
     """결론의 기한이, 답이 쓴 기간("14일")으로 미리 센 어느 날짜와도 다르면 (적힌 날짜, 계산한 줄). 애매하면 None."""
     c = re.sub(r"\*\*|__", "", str(concl or ""))
-    used = set(re.findall(r"(\d+)\s*일(?!\s*\()", re.sub(r"\d+\s*월\s*\d+\s*일", " ", c)))
+    used = set(re.findall(r"(\d+)\s*(?:영업|근무|업무)?일(?!\s*\()", re.sub(r"\d+\s*월\s*\d+\s*일", " ", c)))
     ymd = lambda t: {(int(a), int(b), int(d)) for a, b, d in re.findall(r"(20\d\d)\s*(?:년|[-.])\s*(\d{1,2})\s*(?:월|[-.])\s*(\d{1,2})", t)}
     ds = ymd(c) - ymd(str(user or ""))
     for ln in str(rows or "").split("\n"):

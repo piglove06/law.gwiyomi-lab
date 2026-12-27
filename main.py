@@ -1925,7 +1925,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.99"
+VERSION = "2.00"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -4911,6 +4911,7 @@ def _answer_live(req: AskRequest, q: str, context: str, steps) -> tuple[str, dic
 
 CATALOG_PICK = os.getenv("CATALOG_PICK", "1") != "0"
 AUX_DROP = os.getenv("AUX_DROP", "1") != "0"
+CONCL_CHECK = os.getenv("CONCL_CHECK", "1") != "0"
 TOPIC_ADD = os.getenv("TOPIC_ADD", "1") != "0"
 MISSING_LAW = os.getenv("MISSING_LAW", "1") != "0"
 _NOT_GIVEN_RE = re.compile(r"(?:제공된|받은|주어진|제시된)\s*(?:조문|원문|자료)[^.\n]{0,60}(?:없|않|못|어렵|불가)|(?:조문|원문)이\s*(?:필요|없)|확인할\s*수\s*없|확인이\s*불가|확인되지\s*않|포함되어\s*있지\s*않")
@@ -7174,6 +7175,18 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                 steps.append({"name": "답변 검토",
                               "detail": f"지적 {len(probs)}건 → " + ("고쳐 다시 씀: " if not _edited else "원문과 다시 맞춰 보니 고칠 것 없음: " if text2 == _t0 else "틀린 문장만 고침: ")
                                         + " / ".join(f"[{p['kind']}] {p['fix'][:60]}" for p in probs)})
+                _cb = lambda t: re.sub(r"[\s*_]+", "", (_CONCL_BLOCK_RE.search(t) or [""])[0])
+                if CONCL_CHECK and _edited and _rewritten and text != _t0 and _cb(text) == _cb(_t0):
+                    # 검토가 설명만 맞게 고치고 결론은 그대로 둠(행8-02: 설명은 "12 + 6 = 18개월", 결론은 "12개월")
+                    ai_client.kv_reuse.ctx_done()         # 조문은 더 안 읽음 — 이 호출 때문에 상태를 파일로 저장하지 않게
+                    _df = ai_client.concl_differs(req.question, text)
+                    if _df:
+                        _nc = ai_client.fix_conclusion(req.question + (f"\n(확인된 조건: {answered})" if answered else ""), _CONCL_BLOCK_RE.sub("", text, count=1).strip())
+                        _tn = _merge_conclusion(text, _nc) if _nc else ""
+                        _good = bool(_tn) and not _concl_conflict(_tn) and len(_claims(_tn)) <= len(_claims(text))
+                        steps.append({"name": "결론 맞추기", "detail": f"결론({_df[0][:50]})이 고친 본문({_df[1][:50]})과 달라 " + ("결론을 본문에 맞춰 다시 씀" if _good else "다시 써 봤지만 쓰지 않음")})
+                        if _good:
+                            text = _tn
             elif not ai_client.REVIEW_STATS.get("ok", True):
                 steps.append({"name": "답변 검토", "detail": "검토 실패(응답 오류) — 처음 답변을 그대로 씁니다"})
             else:

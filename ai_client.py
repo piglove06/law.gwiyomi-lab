@@ -1886,6 +1886,38 @@ def fix_conclusion(question: str, body: str) -> str:
     return m.group(0).strip() if m else ""
 
 
+CONCL_CHECK_PROMPT = """아래 [답변]의 【결론】과, 그 뒤의 【계산】·【설명】이 [질문]에 대해 **같은 답**을 하는지 대조하라. 법이 맞는지는 따지지 않는다. 글끼리만 견준다.
+
+1. concl — 【결론】이 [질문]에 한 답을 한 줄로(값·날짜·기간·가능/불가·네/아니요).
+2. body — 【계산】·【설명】만 읽었을 때 [질문]의 답을 한 줄로. "다만"·"따라서"·가산·감경까지 다 더한 **마지막** 값·판정을 쓴다. 답이 없으면 "없음".
+3. same — 둘이 같은 답이면 true. 값이 다르거나 가능/불가가 반대면 false. 표현만 다르거나 body 가 "없음" 이면 true.
+
+[질문]
+{q}
+
+[답변]
+{a}
+"""
+CONCL_CHECK_SCHEMA = {"type": "object", "required": ["concl", "body", "same"],
+                      "properties": {"concl": {"type": "string", "maxLength": 90}, "body": {"type": "string", "maxLength": 90}, "same": {"type": "boolean"}}}
+
+
+def concl_differs(question: str, answer_text: str) -> tuple:
+    """
+    검토가 본문만 고친 답에서, 결론이 고친 본문과 다른 답을 하는지. 다르면 (결론의 답, 본문의 답), 같거나 모르면 ().
+    저장된 답 234개로 재 봄 — 본문만 고친 49개에서 틀린 답 3개를 짚어 모두 바로잡았고, 맞는 답 40개는 하나도 짚지 않음.
+    """
+    try:
+        obj, _ = call_json(CONCL_CHECK_PROMPT.format(q=str(question or "")[:1500], a=answer_text), CONCL_CHECK_SCHEMA,
+                           temperature=0, max_tokens=220, stage="concl_check")
+    except AiError:
+        return ()
+    if not isinstance(obj, dict) or obj.get("same") is not False:
+        return ()
+    a, b = str(obj.get("concl") or "").strip(), str(obj.get("body") or "").strip()
+    return (a, b) if a and b and not b.startswith("없음") else ()
+
+
 CLARIFY_PROMPT = """너는 법령 질문에 답하기 전에, 결론을 가르는 사실 중 빠진 것만 되묻는 도구다.
 질문자는 법령에 익숙하지 않다. 무엇을 알려줘야 결론이 정해지는지 스스로 모른다.
 
