@@ -1448,6 +1448,10 @@ SELECT_TOP = int(os.getenv("SELECT_TOP", "220"))
 _PF_NZ = re.compile(r"[\s·ㆍ「」\[\]]+")
 
 
+# 질문과 글자가 거의 안 겹치는 것이 당연한 조문 — 제목이 "정의"·"벌칙" 뿐이라 점수가 낮게 나옴. 줄 세우기와 상관없이 늘 LLM 에 보임
+_PF_KEEP = re.compile(r"^(용어의)?정의|^적용(범위|대상)|^(벌칙|과태료|양벌규정)|^행정처분.{0,6}기준|^다른(법률|법령)과의관계")
+
+
 def _prefilter(question: str, terms, flat: list, top: int = 0) -> list:
     """
     조문 선별 LLM 에 보일 후보를 글자 두 글자 토막의 겹침(BM25, 제목은 더 침)으로 줄 세워 위에서부터 flat 의 번호를 돌려줍니다.
@@ -1925,7 +1929,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.00"
+VERSION = "2.01"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -6101,6 +6105,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                 try:
                     _pool = [i for i, (f, a_) in enumerate(flat) if _form_ask or not _is_form_article(a_, f)]
                     _top = {_pool[j] for j in _prefilter(req.question, _q_terms(steps), [flat[i] for i in _pool], SELECT_TOP)}
+                    _top |= {i for i in _pool if _PF_KEEP.search(_PF_NZ.sub("", str(flat[i][1].get("조문제목") or "")))}
                     _hk0 = {(_law_key(l), str(j or "").strip().lstrip("0"), str(g or "").strip().lstrip("0")) for l, j, g in ai_hits or []}
                     _top |= {i for i in _pool if (_law_key(flat[i][0]["name"]), str(flat[i][1].get("조문번호") or "").strip().lstrip("0"),
                                                   str(flat[i][1].get("조문가지번호") or "").strip().lstrip("0")) in _hk0 and flat[i][1].get("조문번호")}

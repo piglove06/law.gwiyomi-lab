@@ -3546,6 +3546,21 @@ class V200Tests(unittest.TestCase):
             self.assertEqual(ai_client.concl_differs("q", "a"), ())
 
 
+class V201Tests(unittest.TestCase):
+    def test_steps_fold(self):
+        h = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "index.html"), encoding="utf-8").read()
+        self.assertIn("const STEPS_TOP = 5;", h)
+        self.assertEqual(h.count('$("steps").innerHTML ='), 2)          # showSteps 와 새 질문 때 비우기 — 다른 곳에서 직접 그리면 접기가 풀림
+        self.assertIn('id="stepsBtn"', h)
+
+    def test_prefilter_always_keeps(self):
+        nz = lambda x: main._PF_NZ.sub("", x)
+        for x in ("정의", "용어의 정의", "적용 범위", "벌칙", "과태료", "과태료의 부과기준", "양벌규정", "행정처분의 기준"):
+            self.assertTrue(main._PF_KEEP.search(nz(x)), x)
+        for x in ("영업의 허가", "정기검사", "처분의 기준일", "교육의 정의로운 운영", ""):
+            self.assertFalse(main._PF_KEEP.search(nz(x)), x)
+
+
 if __name__ == "__main__":
     res = unittest.main(exit=False, verbosity=1, warnings="ignore").result
     sys.exit(0 if res.wasSuccessful() else 1)
