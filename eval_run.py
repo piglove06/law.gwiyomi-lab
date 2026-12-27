@@ -567,10 +567,18 @@ def write_report(results: list, base: str) -> str:
 def _lab_keep(out: dict, path: str, r: dict, t0: float, i: int, n: int) -> None:
     r["sec"] = round(time.time() - t0, 1)
     out["results"].append(r)
+    if i < n and time.time() - out.get("_saved", 0) < 5:      # 1초도 안 걸리는 실험은 하나마다 저장하면 저장이 더 오래 걸림
+        return
+    out["_saved"] = time.time()
     print(f"[실험 {i}/{n}] {r['id']} {r['sec']}초 {r.get('error', '')}")
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False)
-    os.replace(path + ".tmp", path)
+    for k in range(6):
+        try:
+            os.replace(path + ".tmp", path)
+            return
+        except PermissionError:                           # 원드라이브·백신이 잠깐 열고 있음 — 이것 때문에 1,612개짜리 실험이 165개에서 멈췄음
+            time.sleep(0.5 * (k + 1))
 
 
 def _mem_now() -> dict:
