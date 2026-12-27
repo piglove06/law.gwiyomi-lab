@@ -920,8 +920,8 @@ class V167CalcPrompt(unittest.TestCase):
 
 
 class V167AnswerTemp(unittest.TestCase):
-    """v1.67 — 답변 단계 온도: 기본 0.3(예전과 같음). `_cache/flags/answer_temp` 파일의 숫자가 있으면 그 값이 이김
-    (재시작 없이 번갈아 비교), 없거나 잘못된 값이면 설정(ANSWER_TEMP, 기본 0.3)."""
+    """v1.67 — 답변 단계 온도: 기본 0(v2.05 에서 0.3 → 0). `_cache/flags/answer_temp` 파일의 숫자가 있으면 그 값이 이김
+    (재시작 없이 번갈아 비교), 없거나 잘못된 값이면 설정(ANSWER_TEMP, 기본 0)."""
 
     def _with_flag(self, text):
         import tempfile
@@ -935,8 +935,8 @@ class V167AnswerTemp(unittest.TestCase):
         return flags, orig
 
     def test_default_and_flag_file(self):
-        self.assertEqual(ai_client.ANSWER_TEMP, 0.3)
-        for text, want in ((None, 0.3), ("0", 0.0), (" 0.5\n", 0.5), ("9", 1.5), ("abc", 0.3), ("", 0.3)):
+        self.assertEqual(ai_client.ANSWER_TEMP, 0.0)
+        for text, want in ((None, 0.0), ("0.3", 0.3), (" 0.5\n", 0.5), ("9", 1.5), ("abc", 0.0), ("", 0.0)):
             flags, orig = self._with_flag(text)
             try:
                 self.assertEqual(ai_client.answer_temp(), want, repr(text))
@@ -970,7 +970,7 @@ class V167AnswerTemp(unittest.TestCase):
             self.assertEqual(seen["t"], 0.0)
             flags.FLAG_DIR = orig
             ai_client.answer("질문", "조문")
-            self.assertEqual(seen["t"], 0.3)
+            self.assertEqual(seen["t"], 0.0)
         finally:
             flags.FLAG_DIR = orig
             ai_client._call, ai_client.kv_reuse.enabled = orig_call, orig_en
@@ -3687,7 +3687,31 @@ class V204Tests(unittest.TestCase):
         a = {"조문번호": "73", "조문가지번호": "2", "조문내용": "제73조의2(시효) ① 1. 징계 등 사유가 제69조의2제1항 각 호의 어느 하나에 해당하는 경우: 5년\n2. 제72조에 따라 요구한 경우: 3년"}
         b, c = {"조문번호": "69", "조문가지번호": "2", "조문내용": "향응"}, {"조문번호": "72", "조문가지번호": "", "조문내용": "절차"}
         idx = {("지방공무원법", nk(x["조문번호"]), nk(x["조문가지번호"])): (f, x) for x in (a, b, c)}
-        self.assertEqual([u[1]["조문번호"] for u, _ in main._same_law_refs([(f, a)], idx, nk, 2, cond=True)], ["69"])
+        self.assertEqual([u[1]["조문번호"] for u, _ in main._same_law_refs([(f, a)], idx, nk, 2, cond=main._REF_VALUE_RE)], ["69"])
+        a["조문내용"] = a["조문내용"].replace("경우: 5년", "경우에는 다르다")
+        self.assertEqual(main._same_law_refs([(f, a)], idx, nk, 2, cond=main._REF_VALUE_RE), [])
+        self.assertEqual(len(main._same_law_refs([(f, a)], idx, nk, 2, cond=main._REF_COND_RE)), 1)
+
+
+class V205Tests(unittest.TestCase):
+    def test_first_day(self):
+        import datetime
+        d = main.datecalc
+        rows = d._line(datetime.date(2026, 11, 19), 90, "일", False, False)
+        c = "【결론】\n알게 된 날부터 **90일 이내**인 **2027년 2월 16일(화)** 까지 청구해야 합니다."
+        self.assertEqual(d.first_day_error(c, rows, "90일 이내에 청구"), ("2027. 2. 16.", "2027. 2. 17.(수)"))
+        self.assertIsNone(d.first_day_error(c, rows, "기간의 첫날을 산입한다"))
+        self.assertIsNone(d.first_day_error(c.replace("2월 16일(화)", "2월 17일(수)"), rows, "90일"))
+        self.assertIsNone(d.first_day_error("【결론】 90일 영업정지는 2027년 2월 16일까지", rows, ""))
+        out = main._calc_claims(c, "90일 이내에 청구", "\n" + rows, "2026년 11월 19일에 받았습니다")
+        self.assertEqual([p["kind"] for p in out], ["날짜"])
+
+    def test_gift(self):
+        c = "해당 증여일 전 10년 이내에 동일인(증여자가 직계존속인 경우에는 그 직계존속의 배우자를 포함한다)으로부터 받은 증여재산가액 … 증여재산 공제"
+        h = main.calcheck.gift_hint("서른두 살이고 결혼은 안 했어요. 2024년에 아버지에게 4,000만원을 받았고, 이번 달에 어머니에게 3,000만원을 받았습니다.", c)
+        self.assertIn("70,000,000원 − 50,000,000원 = **20,000,000원**", h)
+        self.assertEqual(main.calcheck.gift_hint("결혼하면서 아버지에게 1억원을 받았고 어머니에게 5,000만원을 받았습니다", c), "")
+        self.assertEqual(main.calcheck.gift_hint("친구에게 3,000만원을 받았습니다", c), "")
 
 
 if __name__ == "__main__":

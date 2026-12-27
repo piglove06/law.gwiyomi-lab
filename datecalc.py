@@ -307,6 +307,29 @@ def now_hint(question: str, today: D = None) -> str:
     return "\n\n[오늘 날짜 — 서버가 적은 것. '올해·내년' 과 나이는 이대로 쓴다]\n" + "\n".join(ln)
 
 
+_BOTH_RE = re.compile(r"^- (20\d\d)\. (\d{1,2})\. (\d{1,2})\.\(.\)부터 (\d+)일: 첫날을 빼고 세면 (20\d\d)\. (\d{1,2})\. (\d{1,2})\.(\([^)]*\)).*?첫날을 넣어 세면 (20\d\d)\. (\d{1,2})\. (\d{1,2})\.")
+
+
+def first_day_error(concl: str, rows: str, context: str):
+    """
+    결론의 기한이 첫날을 넣어 센 날짜인데 조문 어디에도 첫날을 넣는다는 말이 없으면 (적은 날짜, 맞는 날짜). 아니면 None.
+    기간은 첫날을 빼고 세는 것이 원칙(「민법」 제157조) — 행정심판 90일을 하루 이르게 답함(행8-06).
+    """
+    if re.search(r"(?:첫날|초일)[을은이도]?(?:산입|포함|넣)", re.sub(r"\s+", "", str(context or ""))):
+        return None
+    c = re.sub(r"\*\*|__", "", str(concl or ""))
+    if re.search(r"정지|효력\s*발생|시행", c):                # 처분 기간의 마지막 날은 첫날을 넣음(행정기본법 제6조제2항)
+        return None
+    ds = {(int(x), int(y), int(z)) for x, y, z in re.findall(r"(20\d\d)\s*(?:년|[-.])\s*(\d{1,2})\s*(?:월|[-.])\s*(\d{1,2})", c)}
+    for ln in str(rows or "").split("\n"):
+        m = _BOTH_RE.match(ln)
+        if m and re.search(rf"(?<!\d){m[4]}\s*일", c):
+            out, inc = tuple(map(int, m.groups()[4:7])), tuple(map(int, m.groups()[8:11]))
+            if inc in ds and out not in ds:
+                return f"{inc[0]}. {inc[1]}. {inc[2]}.", f"{out[0]}. {out[1]}. {out[2]}.{m[8]}"
+    return None
+
+
 _SPAN_RE = re.compile(r"(20\d\d)\s*(?:[-.]|년)\s*(\d{1,2})\s*(?:[-.]|월)\s*(\d{1,2})\s*[.일]?\s*(?:\([^)]{1,6}\))?\s*(?:부터|에서|\+|로부터)\s*(\d{1,3})\s*일(?:간|\s*이내|\s*후|째)?\s*(?:\([^)]{0,20}\)\s*)?(?:=|→|은|는|이면|:)\s*"
                       r"(20\d\d)\s*(?:[-.]|년)\s*(\d{1,2})\s*(?:[-.]|월)\s*(\d{1,2})")
 

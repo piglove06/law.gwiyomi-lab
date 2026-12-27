@@ -1997,7 +1997,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.04"
+VERSION = "2.05"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -2941,6 +2941,11 @@ def _calc_claims(a: str, context: str, hint: str, user: str = "") -> list:
         if bad:
             out.append({"kind": "날짜", "quote": bad[0], "warn": f"서버가 센 날짜와 다릅니다: {bad[0]}.",
                         "fix": f"기한 {bad[0]} 은 어느 셈 방법으로도 나오지 않는다. 직접 다시 세지 말고, 서버가 계산한 아래 값에서 조문이 정한 셈 방법에 맞는 날짜를 그대로 쓴다: {bad[1]}"})
+    if not any(p["kind"] == "날짜" for p in out):
+        fd = datecalc.first_day_error(concl, hint, context)
+        if fd:
+            out.append({"kind": "날짜", "quote": fd[0], "warn": f"기간의 첫날을 넣어 센 날짜입니다: {fd[0]} (첫날을 빼면 {fd[1]}).",
+                        "fix": f"기한 {fd[0]} 은 첫날을 넣어 센 것이다. 조문에 첫날을 넣는다는 말이 없으면 첫날은 빼고 센다(「민법」 제157조). 맞는 날짜 {fd[1]} 로 【결론】·【계산】·【설명】을 모두 고친다"})
     if not any(p["kind"] == "날짜" for p in out):
         for wrote, right in datecalc.span_errors(a)[:1]:
             out.append({"kind": "날짜", "quote": wrote, "warn": f"날짜 계산이 틀렸습니다: {wrote}.",
@@ -4591,9 +4596,10 @@ _REF_USE_RE = re.compile(r"^[^.\n]{0,25}?(따른|따라|따르|불구하고|준�
 
 # "제69조의2제1항 각 호의 어느 하나에 해당하는 경우: 5년" — 경우를 가르는 내용이 통째로 다른 조문에 있는 꼴
 _REF_COND_RE = re.compile(r"\s*(?:제\s*\d+\s*항)?\s*(?:각\s*호(?:의\s*어느\s*하나)?|제\s*\d+\s*호(?:\s*(?:부터|및|또는|,|ㆍ|·)[^.\n]{0,16}호)?)\s*(?:까지\s*)?(?:의\s*어느\s*하나)?\s*에\s*해당")
+_REF_VALUE_RE = re.compile(_REF_COND_RE.pattern + r"[가-힣]{0,3}\s*(?:경우|때|자|사람)?\s*[:：]\s*[^\n]{0,12}?\d+\s*(?:년|개월|일|만|원|퍼센트|%|배)")      # "…에 해당하는 경우: 5년"
 
 
-def _same_law_refs(use: list, flat_idx: dict, nk, limit: int, top: int = 6, cond: bool = False) -> list:
+def _same_law_refs(use: list, flat_idx: dict, nk, limit: int, top: int = 6, cond=None) -> list:
     """뽑힌 조문(앞의 top 개)이 "제○조에 따라·불구하고·준용" 으로 가리키는 **같은 법령**의 조문 중 아직 없는 것.
     "「다른 법」 제○조", "법 제○조", "영 제○조"(다른 단계)는 뺍니다. 반환: [(조문, 가리킨 조문의 순서)], 최대 limit 개."""
     have = {(f["name"], nk(a.get("조문번호")), nk(a.get("조문가지번호"))) for f, a in use}
@@ -4604,7 +4610,7 @@ def _same_law_refs(use: list, flat_idx: dict, nk, limit: int, top: int = 6, cond
         body = re.sub(r"<[^>\n]{2,60}>", "", str(a.get("조문내용", "")))
         for m in _SELF_REF_RE.finditer(body):
             before = body[max(0, m.start() - 12):m.start()].rstrip()
-            if m.start() < 8 or re.search(r"(」|법|영|령|규칙|규정|조례|부칙)$", before) or not (_REF_COND_RE if cond else _REF_USE_RE).match(body[m.end():m.end() + 60]):
+            if m.start() < 8 or re.search(r"(」|법|영|령|규칙|규정|조례|부칙)$", before) or not (cond or _REF_USE_RE).match(body[m.end():m.end() + 60]):
                 continue
             k = (f["name"], nk(m.group(1)), nk(m.group(2)))
             if k in have or k not in flat_idx or len(str(flat_idx[k][1].get("조문내용", ""))) > 2500:
@@ -6492,7 +6498,9 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             steps.append({"name": "정의 조문 추가", "detail": ", ".join(f"{_ctx_key(f, a)}({', '.join(w)})" for f, a, w in _defs)})
 
     if REF_COND and picked:
-        _rc = _same_law_refs(use, flat_idx, _nk, REF_COND, top=4, cond=True)
+        # 값이 바로 붙은 것("…해당하는 경우: 5년")은 어느 조문에 있든, 나머지는 맨 앞 조문 넷에 있는 것만
+        _rc = _same_law_refs(use, flat_idx, _nk, REF_COND, top=30, cond=_REF_VALUE_RE)
+        _rc += [x for x in _same_law_refs(use, flat_idx, _nk, REF_COND, top=4, cond=_REF_COND_RE) if x[0][1] not in [y[0][1] for y in _rc]][:max(0, REF_COND - len(_rc))]
         for u, i_use in _rc:
             use = use + [u]
             parent_rank[id(u[1])] = i_use + 0.25
@@ -7149,7 +7157,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         _qa = f"{req.question} {answered or ''}"
         _dk = [w for w in _row_kw(req.question, _q_terms(steps)) if w not in _KW_WEAK and w not in _CASE_SKIP]
         _ph = "\n".join(x for x in [_h(calcheck.unit_hint, req.question), _h(calcheck.split_hint, context)]
-                        + [_h(f, req.question, context) for f in (calcheck.rent_hint, calcheck.broker_fee_hint, calcheck.holiday_pay_hint, calcheck.sick_pay_hint, calcheck.fine_cut_hint, calcheck.lease_years_hint, calcheck.inherit_hint)] if x)
+                        + [_h(f, req.question, context) for f in (calcheck.rent_hint, calcheck.broker_fee_hint, calcheck.holiday_pay_hint, calcheck.sick_pay_hint, calcheck.fine_cut_hint, calcheck.lease_years_hint, calcheck.inherit_hint, calcheck.gift_hint)] if x)
         _rh = _h(calcheck.range_hint, _qa, context, _kl)
         _mh = _h(calcheck.multi_hint, _qa, context, _full)
         _sh = _h(calcheck.kinds_hint, req.question, context, _dk, _full)

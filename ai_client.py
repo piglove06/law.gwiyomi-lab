@@ -33,16 +33,16 @@ MAXTOK_CLARIFY = int(os.getenv("MAXTOK_CLARIFY", "800"))
 MAXTOK_ANSWER  = int(os.getenv("MAXTOK_ANSWER",  "4000"))
 # ★ v1.67 — 답변 단계 온도. 기본 0.3(예전과 같음). 0 으로 두면 같은 질문에 늘 같은 답이 나오지만 같은 말을 되풀이할 위험이 있어
 #   평가로 비교한 뒤 정하려고 설정으로 뺌(settings.env ANSWER_TEMP, 임시로는 _cache/flags/answer_temp). JSON 을 뽑는 호출은 원래부터 0.
-ANSWER_TEMP = 0.3
+ANSWER_TEMP = 0.0
 try:
-    ANSWER_TEMP = min(1.5, max(0.0, float(os.getenv("ANSWER_TEMP", "0.3"))))
+    ANSWER_TEMP = min(1.5, max(0.0, float(os.getenv("ANSWER_TEMP", "0"))))
 except ValueError:
     pass
 
 
 def answer_temp() -> float:
     """답변 단계 온도. `_cache/flags/answer_temp` 파일 안의 숫자가 있으면 그 값(재시작 없이 바로 반영 — 평가에서 0 과 0.3 을 번갈아
-    비교할 때 설정 파일을 안 고치려고), 없거나 숫자가 아니면 settings.env/.env 의 ANSWER_TEMP(기본 0.3)."""
+    비교할 때 설정 파일을 안 고치려고), 없거나 숫자가 아니면 settings.env/.env 의 ANSWER_TEMP(기본 0)."""
     try:
         with open(flags.path("answer_temp"), encoding="utf-8") as fp:
             return min(1.5, max(0.0, float(fp.read().strip())))
