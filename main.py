@@ -88,6 +88,7 @@ import ctx_guard  # noqa: E402
 import bp_grid  # noqa: E402
 import bp_view  # noqa: E402
 import calcheck  # noqa: E402
+import daily_terms  # noqa: E402
 import datecalc  # noqa: E402
 import flags  # noqa: E402
 import rules  # noqa: E402
@@ -1352,9 +1353,10 @@ _REFUSE_RE = re.compile(r"(?<![가-힣])안\s*(?:만들|만드는|할|하는|지
 REFUSE_HINT = ("\n\n[이 질문이 바라는 것 — 서버가 덧붙임] 질문자는 **하지 않을 수 있는 법적 근거**를 묻는다. 【결론】에 쓸 수 있는 근거가 무엇인지 먼저 한두 문장으로 답하고, 【설명】은 아래 네 갈래로 나눠 쓴다. "
                "조문 원문에 있는 것만 쓰고, 원문에 없는 갈래는 '제공된 조문에서는 확인되지 않음' 이라고 쓴다. 지어내지 않는다.\n"
                "1. 의무인지 — 반드시 해야 한다고 정한 조문이 있는지, 할 수 있다(재량)인지\n"
-               "2. 지금 할 수 없는 사유 — 넘은 기준·금지 규정(조문과 수치)\n"
+               "2. 지금 할 수 없는 사유 — 넘은 기준·금지 규정(조문과 수치). '금지한다' 는 말이 없어도, '…에 적합할 것'·'… 이하' 로 정한 기준을 **이미 넘은 상태에서 더하는 것**은 기준에 맞지 않으므로 할 수 없는 사유다. 이를 '금지 규정이 없다' 고 쓰지 않는다\n"
                "3. 하려면 먼저 거쳐야 하는 절차 — 계획 변경·심의·의견 듣기 등. 통과하지 못하면 할 수 없는 것\n"
-               "4. 이 근거가 통하지 않는 경우 — 기준을 맞추거나 예외 규정에 해당할 때")
+               "4. 이 근거가 통하지 않는 경우 — 기준을 맞추거나 예외 규정에 해당할 때\n"
+               "누가 요청했는지(의회·상급기관·주민)가 질문에 있으면, 그 요청에 따라야 한다고 정한 조문이 있는지도 1번에 적는다")
 
 
 def _known_only(answered: str) -> str:
@@ -1973,7 +1975,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.02"
+VERSION = "2.03"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -5247,6 +5249,10 @@ def _ask_sync(req: AskRequest, progress: list):
         return _err(str(e))
     steps.append({"name": "검색어 변환", "detail": terms})
     _cache_put(("terms",) + cache_key, terms)
+    try:
+        daily_terms.collect(_bp_keywords(req.question))    # 일상용어 → 법령용어 사전 모으기(뒤에서, 기다리지 않음)
+    except Exception as e:                                # noqa: BLE001
+        applog.debug("daily", f"일상용어 모으기 건너뜀: {type(e).__name__}")
 
     names = terms.get("법령명", [])
     words = terms.get("용어", [])
@@ -7273,7 +7279,8 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                     if _df:
                         _nc = ai_client.fix_conclusion(req.question + (f"\n(확인된 조건: {answered})" if answered else ""), _CONCL_BLOCK_RE.sub("", text, count=1).strip())
                         _tn = _merge_conclusion(text, _nc) if _nc else ""
-                        _good = bool(_tn) and not _concl_conflict(_tn) and len(_claims(_tn)) <= len(_claims(text))
+                        _yn = re.compile(r"^【결론】[\s*_]*(?:네|예|아니요|아니오)(?=[\s*_,.])")
+                        _good = bool(_tn) and not _concl_conflict(_tn) and (not _yn.match(text) or bool(_yn.match(_tn))) and len(_claims(_tn)) <= len(_claims(text))
                         steps.append({"name": "결론 맞추기", "detail": f"결론({_df[0][:50]})이 고친 본문({_df[1][:50]})과 달라 " + ("결론을 본문에 맞춰 다시 씀" if _good else "다시 써 봤지만 쓰지 않음")})
                         if _good:
                             text = _tn

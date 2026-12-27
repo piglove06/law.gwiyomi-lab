@@ -3621,6 +3621,34 @@ class V202Tests(unittest.TestCase):
         self.assertIn("해고", main.rules.synonyms("회사에서 짤렸는데 돈 받을 수 있어?"))
 
 
+class V203Tests(unittest.TestCase):
+    def test_daily_terms(self):
+        import tempfile
+        import unittest.mock as um
+        d = main.daily_terms
+        x = "<R><키워드>세입자</키워드><일상용어><일상용어명>세입자</일상용어명><연계용어><법령용어명>임차인</법령용어명><용어관계>동의어</용어관계></연계용어></일상용어></R>"
+        self.assertIn({"법령용어명": "임차인", "용어관계": "동의어"}, d.parse(x))
+        self.assertEqual(d.clean(["세입자", "3개", "a", "가", "세입자", "아주아주긴낱말입니다요"]), ["세입자"])
+        with tempfile.TemporaryDirectory() as td, um.patch.object(d, "PATH", os.path.join(td, "c", "t.json")), um.patch.object(d, "_DB", {"알바": []}), \
+                um.patch.object(d, "GAP", 0), um.patch.object(main.law_client, "_get", um.Mock(return_value=x)) as g:
+            d._run(["세입자"])
+            self.assertTrue(d.lookup("세입자"))
+            self.assertEqual(g.call_args[0][1], {"target": "dlytrmRlt", "query": "세입자"})
+            self.assertIn("알바", json.load(open(d.PATH, encoding="utf-8")))
+            g.side_effect = main.law_client.LawApiError("x")
+            d._run(["정화조"])                                       # 실패하면 빈 값으로 굳히지 않음
+            self.assertNotIn("정화조", d._load())
+        with um.patch.object(d, "MODE", "0"), um.patch.object(d.threading, "Thread") as th:
+            d.collect(["세입자"])
+            th.assert_not_called()
+
+    def test_council_request(self):
+        rx = main.rules.COMMON_LAWS[1][0]
+        self.assertTrue(rx.search("시의회에서 근린공원에 엘리베이터를 만들라고 요청했어"))
+        for q in ("국회에서 요구한 자료", "시의회가 조례안을 의결했습니다", "군의원이 도서관장을 맡으려고 합니다"):
+            self.assertFalse(rx.search(q), q)
+
+
 if __name__ == "__main__":
     res = unittest.main(exit=False, verbosity=1, warnings="ignore").result
     sys.exit(0 if res.wasSuccessful() else 1)
