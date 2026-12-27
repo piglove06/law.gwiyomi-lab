@@ -3640,6 +3640,11 @@ class V203Tests(unittest.TestCase):
             g.side_effect = main.law_client.LawApiError("x")
             d._run(["정화조"])                                       # 실패하면 빈 값으로 굳히지 않음
             self.assertNotIn("정화조", d._load())
+        with um.patch.object(d, "_DB", {"땅값": [["지가", "동의어"], ["토지", "연관어"], ["값", "동의어"]]}):
+            self.assertEqual(d.same("땅값"), ["지가"])                 # 연관어·한 글자는 안 씀
+            self.assertEqual(main._synonyms("땅값이 올랐어요"), [])      # 시험에서는 꺼 둠
+            with um.patch.object(d, "MODE", "on"):
+                self.assertEqual(main._synonyms("땅값이 올랐어요"), ["지가"])
         with um.patch.object(d, "MODE", "0"), um.patch.object(d.threading, "Thread") as th:
             d.collect(["세입자"])
             th.assert_not_called()
@@ -3712,6 +3717,28 @@ class V205Tests(unittest.TestCase):
         self.assertIn("70,000,000원 − 50,000,000원 = **20,000,000원**", h)
         self.assertEqual(main.calcheck.gift_hint("결혼하면서 아버지에게 1억원을 받았고 어머니에게 5,000만원을 받았습니다", c), "")
         self.assertEqual(main.calcheck.gift_hint("친구에게 3,000만원을 받았습니다", c), "")
+
+
+class V206Tests(unittest.TestCase):
+    CTX = ("=== 여기부터는 「가축법」 조문입니다 (시행 20260101) ===\n[가축법] 제18조(허가취소 등)\n① 시장은 다음 각 호의 어느 하나에 해당하는 경우에는 폐쇄를 명할 수 있다. "
+           "다만, 제1호부터 제4호까지, 제12호 및 제13호에 해당하는 경우에는 그 폐쇄를 명하여야 한다.\n1. 거짓으로 허가를 받은 경우\n2. 정당한 사유 없이 3년 이상 가축사육을 하지 아니한 경우\n"
+           "7. 신고를 하지 아니한 경우에 해당하는 때\n② 제3호부터 제5호까지는 다른 항이다.\n[가축법] 제19조(그 밖)\n글")
+
+    def test_member_hint(self):
+        f = main.calcheck.member_hint
+        self.assertEqual(main.calcheck._ho_set("제1호부터 제4호까지, 제12호 및 제13호"), {1, 2, 3, 4, 12, 13})
+        h = f(self.CTX, "- 「가축법」 제18조 — ① 시장은 … > 2. 정당한 사유 없이 3년 이상 가축사육을 하지 아니한 경우")
+        self.assertIn("제2호는", h)
+        self.assertIn("**든다**", h)
+        self.assertIn("**들지 않는다**", f(self.CTX, "- 「가축법」 제18조 — ① 시장은 … > 7. 신고를 하지 아니한 경우에 해당하는 때"))
+        self.assertEqual(f(self.CTX.replace("다만, 제1호부터 제4호까지, 제12호 및 제13호에", "다만, 제5조제1항제1호부터 제4호까지에"), "- 「가축법」 제18조 — > 2. 정당한 사유 없이 3년 이상 가축사육을 하지 아니한 경우"), "")
+        self.assertEqual(f(self.CTX, ""), "")
+
+    def test_word_notes(self):
+        f = main.rules.word_notes
+        self.assertEqual(f("이번 달에 새 승용차를 뽑았어요", "신조차로서 신규검사를 받은 것으로 보는 자동차"), "'새 승용차' → '신조차'")
+        self.assertEqual(f("이번 달에 새 승용차를 뽑았어요", "다른 조문"), "")
+        self.assertEqual(f("신조차인 새 승용차", "신조차"), "")
 
 
 if __name__ == "__main__":

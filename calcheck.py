@@ -873,3 +873,57 @@ def compare_errors(answer: str) -> list:
         if not s:
             out.append((f"{m[1].strip()}{m[2]} {m[3]} {m[4].strip()}{m[5]}", f"{_won(a)}{m[2]} {'=' if a == b else '>' if a > b else '<'} {_won(b)}{m[5]}"))
     return out
+
+
+# ── "제1호부터 제4호까지" 에 이 사안의 호가 드는지 ────────────────────
+_HO_LIST = re.compile(r"(?<![조항])(?<![조항]\s)제\s*\d+\s*호(?:의\s*\d+)?(?:\s*(?:부터|까지|및|또는|,|ㆍ|·|와|과)\s*(?:제\s*\d+\s*호(?:의\s*\d+)?)?)+")
+_KL_HO = re.compile(r"^- 「([^」]+)」 (제\d+조(?:의\d+)?) — .*?(?:^|> |— )(\d{1,2})(의\d+)?\. ([^>\n]{6,})$")
+
+
+def _ho_set(t: str) -> set:
+    """"제1호부터 제4호까지, 제12호 및 제13호" → {1, 2, 3, 4, 12, 13}."""
+    t, out = re.sub(r"\s+", "", t), set()
+    for m in re.finditer(r"제(\d+)호부터제(\d+)호까지|제(\d+)호(?!의)", t):
+        if m[1]:
+            a, b = int(m[1]), int(m[2])
+            if a < b <= a + 30:
+                out |= set(range(a, b + 1))
+        else:
+            out.add(int(m[3]))
+    return out
+
+
+def member_hint(context: str, key_lines: str) -> str:
+    """
+    핵심 줄로 뽑힌 호가, 같은 조문의 "제○호부터 제○호까지 … 하여야 한다" 에 드는지 견준 글.
+    "단서의 의무 대상은 제1~4호" 라고 옮겨 적고도 제2호는 재량이라고 답함(해석34).
+    """
+    out = []
+    for ln in str(key_lines or "").split("\n"):
+        m = _KL_HO.match(ln.strip())
+        if not m or m[4]:
+            continue
+        no, law, jo = int(m[3]), m[1], m[2]
+        i = str(context or "").find(f"[{law}] {jo}(")
+        if i < 0:
+            continue
+        body = context[i:]
+        j = re.search(r"\n\[[^\]\n]{2,60}\]\s*(?:제\d+조|\[별표)|\n===", body)
+        body = body[:j.start()] if j else body
+        k = body.find(m[5].strip()[:24])
+        if k < 0:
+            continue
+        hang = body[:k]                                   # 그 호가 든 항의 앞머리만(다른 항이 말하는 호는 다른 것)
+        h = [x.start() for x in re.finditer(r"(?m)^\s*[①-⑳]|(?<=\))\s*①|\n①", hang)]
+        head = hang[h[-1]:] if h else hang
+        head = re.split(r"(?m)^\s*1\. ", head)[0]
+        for s in re.split(r"(?<=다)\.\s*", head):
+            ls = [x for x in _HO_LIST.finditer(s) if "부터" in x[0]]
+            if not ls or not re.search(r"한다|아니\s*된다|없다|있다", s):
+                continue
+            st = set().union(*(_ho_set(x[0]) for x in _HO_LIST.finditer(s)))
+            tail = re.sub(r"\s+", " ", s).strip()
+            say = f"- 「{law}」 {jo}의 제{no}호는 \"{tail[:150]}\" 가 말하는 호({'·'.join(map(str, sorted(st)))})에 **{'든다' if no in st else '들지 않는다'}**."
+            if say not in out:
+                out.append(say)
+    return "\n".join(out[:3])

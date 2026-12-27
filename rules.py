@@ -177,6 +177,16 @@ SYN = [(re.compile(a), b) for a, b in (
     (r"정화조", "개인하수처리시설"), (r"다친|다쳐|다쳤", "부상"), (r"[잘짤](?:린|렸|리면|릴|렷)|나가라고", "해고"), (r"깎아|깎을|깎이", "감경"), (r"축의금|조의금|부의금", "경조사비"))]
 
 
+def word_notes(question: str, context: str) -> str:
+    """질문의 일상말이 조문에서는 어떤 말인지("새 승용차" = "신조차"). 조문에 그 말이 있고 질문에는 없을 때만 — LLM 이 "신조차 규정은 해당하지 않는다" 고 답함(시7-05)."""
+    q, c, out = str(question or ""), re.sub(r"\s+", "", str(context or "")), []
+    for rx, b in SYN:
+        m = rx.search(q)
+        if m and m[0].strip() and re.sub(r"\s+", "", b) in c and b not in q:
+            out.append(f"'{re.sub(r'\s+', ' ', m[0].strip())}' → '{b}'")
+    return ", ".join(out[:5])
+
+
 def synonyms(question: str) -> list:
     return [b for rx, b in SYN if rx.search(str(question or ""))]
 

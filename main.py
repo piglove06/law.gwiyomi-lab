@@ -790,9 +790,17 @@ def _term_keywords(kw: list, terms) -> list:
                          if w not in have and not re.search(r"[가-힣]{2,}법$", w)][:16]
 
 
+def _synonyms(question: str) -> list:
+    """질문 낱말의 다른 말 — 손으로 적은 활용형(rules.SYN: 잘렸 → 해고)과 법제처 일상용어 사전의 동의어(daily_terms: 땅값 → 지가)."""
+    out = rules.synonyms(question)
+    if daily_terms.MODE == "on":
+        out = out + [a for w in _bp_keywords(question) for a in daily_terms.same(str(w))]
+    return list(dict.fromkeys(out))
+
+
 def _row_kw(question: str, terms=(), base=None) -> list:
     """별표의 행·핵심 줄을 고를 때 쓰는 낱말 묶음: 질문 낱말(아니라고 한 것은 약하게) + 용어 + 물의 톤 = ㎥."""
-    terms = list(terms or []) + [w for w in rules.synonyms(question) if w not in (terms or [])]
+    terms = list(terms or []) + [w for w in _synonyms(question) if w not in (terms or [])]
     return _water_tons(_term_keywords(_mark_neg(_bp_keywords(question) if base is None else base, question), terms), question)
 
 
@@ -1509,7 +1517,7 @@ def _prefilter(question: str, terms, flat: list, top: int = 0) -> list:
     nz = lambda x: _PF_NZ.sub("", str(x or ""))
     g2 = lambda t: {t[i:i + 2] for i in range(len(t) - 1)}
     tm = " ".join(str(w) for w in terms or [])
-    tq = g2(nz(tm + " " + " ".join(rules.synonyms(question))))
+    tq = g2(nz(tm + " " + " ".join(_synonyms(question))))
     q = g2(nz(question)) | tq
     docs = []
     for i, (f, a) in enumerate(flat):
@@ -1997,7 +2005,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.05"
+VERSION = "2.06"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -7163,6 +7171,12 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         _sh = _h(calcheck.kinds_hint, req.question, context, _dk, _full)
         _tb = "\n".join(x for x in (_h(calcheck.money_table_hint, req.question, context, _full), _h(calcheck.delay_hint, req.question, context, _dk, _full)) if x)
         _fh = _h(calcheck.facts_hint, req.question, context, _dk)
+        _wn = _h(rules.word_notes, req.question, context)
+        _hm = _h(calcheck.member_hint, context, _kl)
+        if _wn:
+            _dh += "\n\n[질문의 말과 조문의 말 — 일상말이 가리키는 조문의 낱말. 질문의 사정이 그 낱말의 뜻에 맞으면 그 낱말로 정한 규정을 적용한다]\n- " + _wn
+        if _hm:
+            _dh += "\n\n[몇 호부터 몇 호까지에 드는지 — 서버가 번호를 견준 것. 드는지 아닌지는 이대로 쓴다]\n" + _hm
         if _ph:
             _dh += "\n\n[서버가 미리 계산한 값 — 다시 계산하지 말고 그대로 쓴다]\n" + _ph
         if _rh:

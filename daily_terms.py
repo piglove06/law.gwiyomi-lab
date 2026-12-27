@@ -16,7 +16,7 @@ import applog
 import law_client
 
 PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_cache", "daily_terms.json")
-MODE = os.getenv("DAILY_TERMS", "collect").strip().lower()      # 0 = 끔, collect = 모으기만(답에는 안 씀)
+MODE = os.getenv("DAILY_TERMS", "on").strip().lower()           # on = 모으고 동의어를 씀, collect = 모으기만, 0 = 끔
 PER_Q, GAP = 8, 0.2                                        # 한 질문에서 새로 묻는 낱말 수 / 요청 사이 쉬는 초
 _LOCK, _DB, _BUSY = threading.Lock(), None, threading.Lock()
 
@@ -65,6 +65,11 @@ def clean(words) -> list:
 def lookup(word: str) -> list:
     with _LOCK:
         return list(_load().get(word) or [])
+
+
+def same(word: str) -> list:
+    """그 낱말의 동의어(두 글자 이상). 연관어·상하위어는 쓰지 않음 — 넣으면 근거 조문 순위가 평균 4위에서 8위로 떨어졌음."""
+    return [a for a, b in lookup(word) if b == "동의어" and len(a) >= 2][:4]
 
 
 def _run(words: list) -> None:
