@@ -306,6 +306,24 @@ def petition(text: str, context: str) -> str:
     return "\n".join(out)
 
 
+_SANCTION = re.compile(r"(?:영업|업무|자격|면허|사용|조업|운행)\s*(?:의\s*)?정지\s*(?:처분\s*)?(\d{1,3})\s*(일|개월|월)(?!\s*(?:부터|까지))")
+
+
+def sanction(question: str, context: str, today: D = None) -> str:
+    """정지 처분의 마지막 날. 「행정기본법」 제6조제2항: 권익을 제한하는 기간은 첫날을 넣고, 끝나는 날이 토요일·공휴일이어도 그날로 끝남."""
+    q, c = str(question or ""), re.sub(r"\s+", "", str(context or ""))
+    m = _SANCTION.search(q)
+    if not m or "기간의첫날을산입" not in c or not re.search(r"며칠|언제|몇\s*일|마지막|끝나", q):
+        return ""
+    ds = dates_in(q, today or D.today())
+    if len(ds) != 1:
+        return ""
+    n, x = int(m[1]), ds[0]
+    y = x + _ONE * (n - 1) if m[2] == "일" else month_end_of(x, n)
+    return (f"- 정지 기간 {say(x)}부터 {n}{'일' if m[2] == '일' else '개월'}: 「행정기본법」 제6조제2항에 따라 첫날을 넣고 세며, 끝나는 날이 토요일·공휴일이어도 그날로 끝난다 → **{say(y)}** 까지 정지, 다음 날부터 영업할 수 있다. "
+            "(개월로 정한 처분을 별표가 '1개월은 30일' 로 환산하라고 하면 그 날수로 센다)")
+
+
 def off_hint(concl: str, rows: str, user: str):
     """결론의 기한이, 답이 쓴 기간("14일")으로 미리 센 어느 날짜와도 다르면 (적힌 날짜, 계산한 줄). 애매하면 None."""
     c = re.sub(r"\*\*|__", "", str(concl or ""))

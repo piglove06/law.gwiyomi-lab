@@ -617,3 +617,126 @@ def holiday_pay_hint(question: str, context: str) -> str:
     add = a * .5 + b
     return (f"- 휴일근로 {n:g}시간, 통상시급 {p:,.0f}원(「근로기준법」 제56조제2항): 일한 시간의 임금 {n:g}시간분 {n * p:,.0f}원 + 가산 {add * p:,.0f}원(8시간까지 50% × {a:g}시간"
             + (f", 넘은 {b:g}시간은 100%" if b else "") + f") = **{(n + add) * p:,.0f}원**. 월급에는 쉬는 날의 유급분(주휴수당)만 들어 있으므로 일한 대가를 물으면 이 합계다. 가산분만 물으면 {add * p:,.0f}원. 상시 4명 이하 사업장에는 가산 규정이 적용되지 않는다.")
+
+
+def sick_pay_hint(question: str, context: str) -> str:
+    """산재 휴업급여. "3일 이내이면 지급하지 아니한다" 를 첫 3일을 빼는 것으로 읽음(환7-07: 105만원을 73만5천원으로)."""
+    q = _COMMA.sub("", str(question or ""))
+    if "취업하지못한기간이3일이내이면지급하지" not in re.sub(r"\s+", "", str(context or "")) or not re.search(r"휴업급여|산재", q):
+        return ""
+    d = re.search(r"(?<![\d.])(\d{1,3})\s*일\s*(?:동안|간|을|정도|이나)?\s*(?:일을\s*)?(?:못|쉬|쉰|치료|요양|입원|휴업|결근)", q)
+    w = re.search(rf"평균임금[은는이가]?\s*(?:하루|1일|일)?\s*({_AMT})\s*원", q)
+    if not d:
+        return ""
+    n, p = int(d[1]), amount(w[1]) if w else None
+    if n <= 3:
+        return f"- 휴업급여(「산업재해보상보험법」 제52조): 취업하지 못한 기간이 {n}일로 3일 이내라 지급하지 않는다(그 기간은 사업주가 「근로기준법」 제79조에 따라 휴업보상)."
+    return (f"- 휴업급여(「산업재해보상보험법」 제52조): 취업하지 못한 기간이 {n}일로 3일을 넘으므로 **첫날부터 {n}일 전부** 지급한다(3일을 빼고 세는 것이 아님). 1일분은 평균임금의 70%"
+            + (f" → {p:,.0f}원 × 70% × {n}일 = **{p * .7 * n:,.0f}원**." if p else "."))
+
+
+def fine_cut_hint(question: str, context: str) -> str:
+    """과태료의 사회적 약자 감경(50% 범위)과 자진납부 감경(20% 범위)은 겹쳐 적용됨. "거듭 감경할 수 없다" 만 보고 하나만 적용함(행7-05)."""
+    q, c = _COMMA.sub("", str(question or "")), re.sub(r"\s+", "", str(context or ""))
+    if "법제18조에따른감경을제외하고는거듭감경할수없다" not in c or "과태료" not in q \
+            or not re.search(r"수급자|장애인|한부모|국가유공자|상이|미성년", q) or not re.search(r"자진\s*납부|바로\s*(?:내|납부)|의견\s*제출\s*기한|미리\s*(?:내|납부)|일찍\s*내", q):
+        return ""
+    m = re.search(rf"({_AMT})\s*원(?:짜리|의|이|인)?\s*(?:의\s*)?과태료|과태료(?:가|는|액은|\s*금액은)?\s*({_AMT})\s*원", q)
+    a = amount(m[1] or m[2]) if m else None
+    return ("- 「질서위반행위규제법 시행령」 제2조의2제2항은 '법 제18조에 따른 감경(자진납부 감경)을 제외하고는' 거듭 감경할 수 없다고 정하므로, 수급자 등 감경(100분의 50 범위)과 자진납부 감경(100분의 20 범위)은 **함께 적용할 수 있다**"
+            + (f" → 둘 다 최대로 하면 {a:,.0f}원 × 50% = {a / 2:,.0f}원, 여기서 20% 를 더 빼 **{a * .4:,.0f}원**." if a else "."))
+
+
+_FROM_D = re.compile(r"(20\d\d)\s*년\s*(\d{1,2})\s*월\s*(?:(\d{1,2})\s*일)?\s*부터")
+_TO_D = re.compile(r"(20\d\d)\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일(?:이면|에|까지|이|로)?")
+
+
+def lease_years_hint(question: str, context: str) -> str:
+    """상가 갱신요구권의 10년. "10년을 초과하지 아니하는 범위에서만" 인데 꽉 채운 10년에도 요구할 수 있다고 답함(시7-06)."""
+    q = str(question or "")
+    if "전체임대차기간이10년을초과하지아니하는범위" not in re.sub(r"\s+", "", str(context or "")) or not re.search(r"상가|가게|점포|분식|식당|매장|장사", q):
+        return ""
+    f = _FROM_D.search(q)
+    t = next((m for m in _TO_D.finditer(q) if f and m.start() > f.start() and not q[m.end():].lstrip().startswith("부터")), None)
+    if not f or not t:
+        return ""
+    months = (int(t[1]) - int(f[1])) * 12 + int(t[2]) - int(f[2]) + (1 if int(t[3]) >= 28 and int(f[3] or 1) == 1 else 0)
+    if months >= 120:
+        return (f"- 상가 갱신요구권(「상가건물 임대차보호법」 제10조제2항): 최초 계약부터 {t[1]}. {int(t[2])}. {int(t[3])}. 까지 전체 임대차기간이 이미 {months // 12}년이다. 한 번 더 갱신하면 10년을 넘으므로 "
+                "**갱신을 요구할 권리가 없다**(임대인이 동의하면 새로 계약할 수는 있고, 권리금 회수기회 보호는 따로 본다).")
+    return f"- 상가 갱신요구권(「상가건물 임대차보호법」 제10조제2항): 전체 임대차기간이 {months // 12}년 {months % 12}개월이라 10년이 될 때까지는 갱신을 요구할 수 있다(제1항 각 호의 거절 사유가 없을 때)."
+
+
+# ── 질문의 값과 조문의 기준 견주기 ────────────────────
+_FACT_U = {"원": "원", "명": "명", "인": "명", "세": "세", "살": "세", "제곱미터": "㎡", "㎡": "㎡", "세대": "세대", "층": "층", "마리": "마리", "퍼센트": "%", "%": "%"}
+_FACT_Q = re.compile(rf"(?<![\d.])({_AMT})\s*(원|명|세|살|제곱미터|㎡|세대|층|마리|퍼센트|%)(?!\s*(?:씩|짜리|마다|당|이상|초과|이하|미만|까지만|[을를이가]?\s*(?:넘|초과)))")
+_FACT_N = re.compile(r"[가-힣]{2,}")
+_FACT_POST = re.compile(r"경우|것|사업장|시설|건물|건축물|사람|자$|자[가는를의]|해당|범위|이거나|이고|이며|하는|하여|에서|으로|을|를")
+_FACT_SKIP = set("경우 이상 초과 이하 미만 합계 하나 해당 다음 다만 또는 대하여 대한 따른 따라 이를 그것 우리 저희 지금 얼마 정도 총액 이번 올해 작년 상시 동시 사용 하는 사용하 관리 사업 사람 전체 시설 건물 건축물".split())
+_FACT_L = re.compile(rf"(?<![\d.])({_AMT})\s*(원|명|인|세|제곱미터|㎡|세대|층|마리|퍼센트)\s*(이상|초과|이하|미만)(?:\s*(?:[,~]\s*)?({_AMT})\s*(원|명|인|세|제곱미터|㎡|세대|층|마리|퍼센트)\s*(미만|이하))?")
+
+
+def _fact_nouns(t: str) -> set:
+    """값 앞뒤 글에서 두 글자 토막(계약금액 → 계약·약금·금액). 조사·흔한 말은 뺌."""
+    out = set()
+    for w in _FACT_N.findall(t):
+        w = re.sub(r"(?:으로서|으로|에서|에게|이고|이며|인|이|가|은|는|을|를|의|에|로|과|와|도|만)$", "", w)
+        if len(w) >= 2 and w not in _FACT_SKIP:
+            out |= {w[i:i + 2] for i in range(0, len(w) - 1)} - _FACT_SKIP
+    return out
+
+
+def facts_hint(question: str, context: str, words=()) -> str:
+    """
+    질문의 값(금액·사람 수·나이·면적 …)이 조문 본문의 기준에 드는지 미리 견줌. 표는 range_hint 가 봄.
+    ("4,800만원은 5천만원이므로 생략 대상이 아니다" 처럼 비교를 거꾸로 함 — 행7-06). 질문 낱말이 둘 이상 든 줄만, 값이 스무 배 넘게 차이 나면 뺌.
+    """
+    q = _COMMA.sub("", str(question or ""))
+    vals = []
+    for m in _FACT_Q.finditer(q):
+        v = amount(m[1])
+        if v and all(m[0].strip() != x[0] for x in vals):
+            near = re.split(r"[.?!\n]", q[max(0, m.start() - 14):m.start()])[-1] + " " + re.split(r"[.?!,\n]", q[m.end():m.end() + 14])[0]
+            vals.append((m[0].strip(), v, _FACT_U[m[2]], _fact_nouns(near), re.findall(r"[가-힣]*면적", near)))
+    # 같은 것을 재는 값이 둘 이상이면(본관 280㎡·별관 200㎡) 더해야 할 수 있어 견주지 않음
+    vals = [x for x in vals if not any(y is not x and y[2] == x[2] and y[3] & x[3] and y[4][-1:] == x[4][-1:] for y in vals)]
+    qf = re.sub(r"\s+", "", q)
+    ws = [re.sub(r"\s+", "", str(w)) for w in words if len(str(w)) >= 2 and not str(w)[:1].isdigit()]
+    if not vals or len(ws) < 2:
+        return ""
+    out, law, up = [], "", ""
+    for ln in _COMMA.sub("", str(context or "")).split("\n"):
+        ln = ln.strip()
+        h = re.match(r"\[([^\]\n]{2,60})\]\s*(제\s*\d+\s*조(?:의\s*\d+)?|\[별표[^\]]*\])", ln)
+        if h:
+            law, up = f"「{h[1]}」 {re.sub(r'[\[\]]', '', h[2])}", ln
+        elif re.match(r"[①-⑳]", ln):
+            up = ln
+        if ln.startswith(("│", "(※", "===")) or not law or "별표" in law:
+            continue
+        flat = re.sub(r"\s+", "", ln + (" " + up[:160] if up != ln else ""))
+        s = sum(w in flat for w in ws)
+        if s < 2:
+            continue
+        for r in _FACT_L.finditer(ln):
+            lo, hi = amount(r[1]), amount(r[4]) if r[4] else None
+            fam = _FACT_U[r[2]]
+            if not lo or hi is not None and _FACT_U[r[5]] != fam:
+                continue
+            pre = re.split(r"[,.:：(]", ln[max(0, r.start() - 16):r.start()])[-1]
+            near, mm = _fact_nouns(pre), re.findall(r"[가-힣]*면적", pre)
+            post = re.match(r"\s*(?:인|의|을|를)?\s*([가-힣]{2,})", ln[r.end():])
+            pn = _fact_nouns(post[1]) if post and not _FACT_POST.match(post[1]) else set()
+            if pn and not any(x in qf for x in pn):         # "연면적 2천㎡ 이상인 지하도상가" — 질문에 없는 대상
+                continue
+            for lab, v, f, nn, qm in vals:
+                if f != fam or not .05 <= v / lo <= 20:
+                    continue
+                if fam == "㎡" and mm and qm and qm[-1] != mm[-1] or fam != "세" and not nn & near:      # 연면적을 바닥면적 기준에 대지 않게
+                    continue
+                ok = {"이상": v >= lo, "초과": v > lo, "이하": v <= lo, "미만": v < lo}[r[3]] and (hi is None or (v <= hi if r[6] == "이하" else v < hi))
+                a = max(0, r.start() - 34)
+                snip = re.sub(r"\s+", " ", ln[a:r.end() + 16]).strip()
+                out.append((s + 2 * bool(pn), len(out), f"- {lab}: {law} \"{'…' if a else ''}{snip}…\" 에 **{'든다' if ok else '들지 않는다'}**"))
+    out.sort(key=lambda x: (-x[0], x[1]))
+    return "\n".join(dict.fromkeys(x for _, _, x in out[:4]))

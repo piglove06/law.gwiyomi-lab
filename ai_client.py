@@ -1199,6 +1199,32 @@ def _split_terms(chunk: str) -> list:
     return out
 
 
+LAW_PICK_HEAD = "아래는 대한민국 법 목록이다. 줄마다 '번호 법 이름 — 다루는 일' 이다.\n\n"
+LAW_PICK_TASK = ("\n\n[할 일] 질문의 답(의무·기준·금액·기한·처벌)이 실제로 적혀 있을 법을 위 목록에서 고른다. 가장 맞는 것부터 1~3개의 번호를 적는다. 질문에 나온 업종보다 **물어보는 내용**을 정한 법을 먼저 고른다"
+                 "(예: 식당 영업정지의 마지막 날 계산 → 행정기본법, 식품위생법). 확실한 것이 하나면 하나만 적는다. JSON 하나만 출력한다: {\"laws\":[번호,...]}\n\n")
+_LAW_PICK: dict = {}
+
+
+def law_pick(question: str) -> list:
+    """질문의 답이 있을 법을 법 목록에서 번호로 고름 [(법, 꼭 남길 하위법령)]. 목록은 늘 같아서 읽은 상태를 다시 씀(kv_reuse). 실패하면 []."""
+    cat = rules.CATALOG
+    if not cat or not json_enabled():
+        return []
+    if "head" not in _LAW_PICK:
+        _LAW_PICK["head"] = LAW_PICK_HEAD + "\n".join(f"{i} {s or n} — {t}" for i, (n, s, t) in enumerate(cat, 1)) + LAW_PICK_TASK
+    schema = {"type": "object", "required": ["laws"], "properties": {
+        "laws": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "integer", "minimum": 1, "maximum": len(cat)}}}}
+    try:
+        obj, _ = call_json(_LAW_PICK["head"] + "질문: " + str(question or "")[:900] + "\n", schema, temperature=0, max_tokens=40, stage="lawpick")
+    except AiError:
+        return []
+    got = []
+    for i in (obj.get("laws") or []) if isinstance(obj, dict) else []:
+        if isinstance(i, int) and 0 < i <= len(cat) and (cat[i - 1][0], cat[i - 1][1]) not in got:
+            got.append((cat[i - 1][0], cat[i - 1][1]))
+    return got
+
+
 def extract_terms(question: str) -> dict:
     """
     질문 -> 검색어 후보. 반환: {"법령명": [...], "용어": [...]}
@@ -1340,8 +1366,8 @@ def _tidy_answer(text: str) -> str:
 
 # 추론(답을 쓰기 전에 생각을 먼저 쓰게 함). 화면의 세기 → (생각 길이 상한 토큰, Qwen4 의 reasoning effort)
 THINK_NAMES = {"low": "낮음", "mid": "보통", "high": "높음"}
-_THINK_TOK = [int(x) for x in re.findall(r"\d+", os.getenv("THINK_TOKENS", "600,1500,4000"))]
-_THINK_TOK = _THINK_TOK if len(_THINK_TOK) == 3 else [600, 1500, 4000]
+_THINK_TOK = [int(x) for x in re.findall(r"\d+", os.getenv("THINK_TOKENS", "1100,1500,4000"))]
+_THINK_TOK = _THINK_TOK if len(_THINK_TOK) == 3 else [1100, 1500, 4000]
 THINK_LEVELS = {k: (n, e) for k, n, e in zip(THINK_NAMES, _THINK_TOK, ("low", "high", "xhigh"))}
 
 
@@ -1370,7 +1396,7 @@ def answer(question: str, context: str, think: str = "", on_text=None, info: dic
                     applog.warn(f"추론 건너뜀 — 남은 자리 {_room:,}토큰")
                 else:
                     _got = kv_reuse.think_call(prompt, answer_temp(), min(MAXTOK_ANSWER, _room - _budget - 64),
-                                               _budget, _effort, on_text)
+                                               _budget, _effort, on_text, brief=think == "low")
                     if _got and _got[0].strip():
                         if info is not None:
                             info.update(_got[1], level=think)
@@ -2091,6 +2117,7 @@ def _option_in_question(question: str, options) -> str:
                 return o
     return ""
 
+import rules  # noqa: E402
 from rules import CONCLUSION_Q  # noqa: E402
 
 

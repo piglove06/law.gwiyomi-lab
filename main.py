@@ -785,6 +785,7 @@ def _term_keywords(kw: list, terms) -> list:
 
 def _row_kw(question: str, terms=(), base=None) -> list:
     """별표의 행·핵심 줄을 고를 때 쓰는 낱말 묶음: 질문 낱말(아니라고 한 것은 약하게) + 용어 + 물의 톤 = ㎥."""
+    terms = list(terms or []) + [w for w in rules.synonyms(question) if w not in (terms or [])]
     return _water_tons(_term_keywords(_mark_neg(_bp_keywords(question) if base is None else base, question), terms), question)
 
 
@@ -1862,7 +1863,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.95"
+VERSION = "1.96"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -4760,6 +4761,8 @@ def _answer_live(req: AskRequest, q: str, context: str, steps) -> tuple[str, dic
     return text, {"thinking": info}
 
 
+CATALOG_PICK = os.getenv("CATALOG_PICK", "1") != "0"
+TOPIC_ADD = os.getenv("TOPIC_ADD", "1") != "0"
 MISSING_LAW = os.getenv("MISSING_LAW", "1") != "0"
 _NOT_GIVEN_RE = re.compile(r"(?:제공된|받은|주어진|제시된)\s*(?:조문|원문|자료)[^.\n]{0,60}(?:없|않|못|어렵|불가)|(?:조문|원문)이\s*(?:필요|없)|확인할\s*수\s*없|확인이\s*불가|확인되지\s*않|포함되어\s*있지\s*않")
 
@@ -5013,6 +5016,28 @@ def _ask_sync(req: AskRequest, progress: list):
     for _rx, _tm, _law in _plain:
         names = terms["법령명"] = [_law] + [n for n in names if _law_key(n) != _law_key(_law)]
         words = terms["용어"] = [_tm] + [w for w in words if w != _tm]
+
+    # 일상 주제가 가리키는 법(rules.TOPIC_LAWS). LLM 이 뽑은 이름에 하나도 없으면 맨 앞에, 있으면 순서는 그대로 두고 빠진 것만 뒤에
+    _topics = rules.topic_laws(req.question) if TOPIC_ADD and not _user_laws(req) else []
+    _picks = []
+    if CATALOG_PICK and not _user_laws(req) and req.target in ("auto", "law"):
+        try:
+            _picks = ai_client.law_pick(ai_q)
+        except Exception as e:                            # noqa: BLE001
+            applog.warn(f"법 목록에서 고르기 실패 — 건너뜁니다: {type(e).__name__}: {e}")
+        if _picks:
+            steps.append({"name": "법 목록에서 고름", "detail": ", ".join(s or n for n, s in _picks)})
+            _pk = {_law_key(n) for n, _ in _picks}
+            _topics = _picks + [t for t in _topics if _law_key(t[0]) not in _pk]
+    _llm_keys = {_law_key(re.sub(r"\s*(시행령|시행규칙)$", "", n)) for n in names}
+    _tp_new = [x for x, _ in _topics[:2] if _law_key(x) not in _llm_keys]
+    if _picks:                                            # 목록에서 고른 법이 맨 앞(251문항에서 첫째가 맞는 비율 81%, 이름 추측은 61%)
+        _p1 = [n for n, _ in _picks[:2]]
+        names = terms["법령명"] = _p1 + [n for n in names if _law_key(re.sub(r"\s*(시행령|시행규칙)$", "", n)) not in {_law_key(x) for x in _p1}]
+    elif _tp_new:
+        _agree = any(_law_key(x) in _llm_keys for x, _ in _topics)
+        names = terms["법령명"] = (names + _tp_new) if _agree else (_tp_new[:1] + names + _tp_new[1:])
+        steps.append({"name": "주제로 법령 더하기", "detail": ", ".join(_tp_new) + ("" if _agree else " — AI 추측에 없던 법이라 앞에 둠")})
 
     ai_hits, ai_laws, ai_score = [], [], {}
     _main_keys: set = set()      # ★ v1.66 — 주 법령군(선별 목록이 넘칠 때 끝까지 남길 법령, `_main` 표시로 전달)
@@ -5532,15 +5557,23 @@ def _ask_sync(req: AskRequest, progress: list):
                     steps.append({"name": "주 법령 확실",
                                   "detail": f"'{top}' 비중 {_share_top:.0%}, AI 추측과 같음 — 빼는 후보: {', '.join(_cut_l[:3])}"})
 
+        if _topics and cand and not user_resolved:
+            _tk = {_law_key(x) for x, _ in _topics}
+            if _law_key(cand[0]) not in _tk and _law_key(cand[0]) not in _llm_keys:
+                # 검색만으로 1위가 된 법인데 LLM 도 주제 표도 가리키지 않음("구청 … 영업정지" → 주차장법)
+                _t0 = next((c for c in cand if _law_key(c) in _tk), _topics[0][0])
+                steps.append({"name": "주제 법령을 먼저", "detail": f"'{_t0}' 을(를) 먼저 봅니다 (검색 1위 '{cand[0]}' 은 주제·AI 추측 어디에도 없음)"})
+                cand = [_t0] + [c for c in cand if _law_key(c) != _law_key(_t0)]
         _named_q = [] if user_resolved else _laws_named(req.question)
         _common_n = 0                                     # 공통 절차법은 자리를 하나 더 써서 다른 후보를 밀어내지 않게
         _named_new = [x for x in _named_q if not any(_law_key(x) == _law_key(c) for c in cand[:_sure_n or LAW_CANDIDATES])][:2]
-        _common = [] if user_resolved else [law for rx, law in rules.COMMON_LAWS if rx.search(req.question)
-                                            and not any(_law_key(law) == _law_key(x) for x in cand[:_sure_n or LAW_CANDIDATES] + _named_new)][:1]
+        _common = [] if user_resolved else list(dict.fromkeys(
+            law for law in [w for rx, w in rules.COMMON_LAWS if rx.search(req.question)] + [x for x, _ in _topics[:2]]
+            if not any(_law_key(law) == _law_key(x) for x in cand[:_sure_n or LAW_CANDIDATES] + _named_new)))[:2]
         if _common:
             _named_new = _named_new + _common
-            _common_n = 1
-            steps.append({"name": "공통 절차법 추가", "detail": f"{_common[0]} — 어느 법의 과태료이든 가산금·이의제기·자진납부는 이 법에 있음"})
+            _common_n = len(_common)
+            steps.append({"name": "주제 법령 추가", "detail": ", ".join(_common) + " — 후보에 없거나 뒤로 밀려 더함"})
         if _named_new:                                    # 질문이 이름으로 가리킨 법은 꼭 받음(해석35: 지방계약법 시행령 제25조를 못 받아 "확인할 수 없다" 고 답함)
             cand = cand[:1] + _named_new + [c for c in cand[1:] if not any(_law_key(c) == _law_key(x) for x in _named_new)]
             _sure_n = _sure_n and _sure_n + len(_named_new)
@@ -5638,6 +5671,7 @@ def _ask_sync(req: AskRequest, progress: list):
             tree_laws = [L for L in tree["laws"] if L["id"] and L["id"] not in seen]
             if len(tree_laws) > TREE_MAX_LAWS:
                 own = {_law_key(base), _law_key(base + " 시행령"), _law_key(base + " 시행규칙")}
+                own |= {_law_key(s) for _, s in _topics if s}      # "지방공무원법: 하위법령 22개 중 1개만" 에서 휴가를 정한 복무규정이 빠졌음
                 core = [L for L in tree_laws if L.get("level") == "법률" or _law_key(L["name"]) in own]
                 wfr = {w2[i:i + 2] for w2 in (re.sub(r"\s+", "", w) for w in words) for i in range(len(w2) - 1)}
 
@@ -6717,6 +6751,9 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         try:
             _dh = datecalc.hint(f"{req.question} {answered or ''}", _date_rules(context, _kl, _row_kw(req.question, _q_terms(steps))))
             _dh = datecalc.petition(_dh, context)
+            _sx = datecalc.sanction(req.question, context)
+            if _sx:
+                _dh = "\n\n[서버가 미리 계산한 날짜 — 그대로 쓴다]\n" + _sx
         except Exception as e:                            # noqa: BLE001
             applog.warn(f"날짜 미리 계산 실패 — 건너뜁니다: {type(e).__name__}: {e}")
         try:
@@ -6728,14 +6765,18 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             _sh = calcheck.kinds_hint(req.question, context, [w for w in _row_kw(req.question, _q_terms(steps)) if w not in _KW_WEAK and w not in _CASE_SKIP], _full)
             _dk = [w for w in _row_kw(req.question, _q_terms(steps)) if w not in _KW_WEAK and w not in _CASE_SKIP]
             _tb = "\n".join(x for x in (calcheck.money_table_hint(req.question, context, _full), calcheck.delay_hint(req.question, context, _dk, _full)) if x)
-            _ph = "\n".join(x for x in (_ph, calcheck.holiday_pay_hint(req.question, context)) if x)
+            _ph = "\n".join(x for x in (_ph, calcheck.holiday_pay_hint(req.question, context), calcheck.sick_pay_hint(req.question, context),
+                                         calcheck.fine_cut_hint(req.question, context), calcheck.lease_years_hint(req.question, context)) if x)
+            _fh = calcheck.facts_hint(req.question, context, _dk)
         except Exception as e:                            # noqa: BLE001
             applog.warn(f"값 미리 계산 실패 — 건너뜁니다: {type(e).__name__}: {e}")
-            _ph = _rh = _mh = _sh = _tb = ""
+            _ph = _rh = _mh = _sh = _tb = _fh = ""
         if _ph:
             _dh += "\n\n[서버가 미리 계산한 값 — 다시 계산하지 말고 그대로 쓴다]\n" + _ph
         if _rh:
             _dh += "\n\n[질문의 수치가 드는 구간 — 서버가 별표의 구간과 맞춰 본 것. 그 별표로 판단할 때 이 구간의 줄·칸을 읽는다. 비고·단서가 다른 구간의 기준을 쓰라고 하면 비고·단서를 따른다]\n" + _rh
+        if _fh:
+            _dh += "\n\n[질문의 값과 조문의 기준 — 서버가 견준 것. 그 조문을 적용할 때 크고 작음은 이대로 쓴다. 대상·요건이 질문에 맞는지는 따로 본다]\n" + _fh
         if _sh:
             _dh += "\n\n[업종마다 값이 다른 표 — 서버가 같은 위반의 1차 처분을 업종 묶음별로 나란히 옮긴 것. 질문의 업종이 드는 묶음의 값만 쓴다(판매업은 '…판매업' 묶음, 제조·가공업은 '…가공업' 묶음)]\n" + _sh
         if _tb:

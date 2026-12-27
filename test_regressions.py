@@ -2589,6 +2589,35 @@ class V184(unittest.TestCase):
         r = main._fit_keep_notes(t, 1500, ["제4류", "제6류", "적재", "위험물"])
         self.assertIn("│제4류││×│", r); self.assertIn("1/10 이하", r)
 
+    def test_topic_laws_for_everyday_questions(self):
+        f = lambda q: [x for x, _ in main.rules.topic_laws(q)]
+        for q, law in (("시청 직원인데 업체 대표가 축의금 5만원을 냈어요. 받아도 되나요?", "부정청탁 및 금품등 수수의 금지에 관한 법률"), ("헬스장 3개월 등록했는데 환불 받을 수 있나요?", "체육시설의 설치ㆍ이용에 관한 법률"),
+                       ("시청 공무원인데 경조사 휴가는 며칠인가요?", "지방공무원법"), ("영업정지 14일인데 2월 며칠까지 문을 닫아야 하나요?", "행정기본법"), ("17세 알바생을 하루 몇 시간까지 일하게 할 수 있나요?", "근로기준법")):
+            self.assertIn(law, f(q), q)
+        self.assertEqual(f("설 연휴가 끼어 있는데 구청에 언제 가나요?"), [])
+        self.assertEqual(main.rules.topic_laws("시청 공무원 병가는 며칠인가요?")[0][1], "지방공무원 복무규정")
+        self.assertEqual(f(""), [])
+
+    def test_common_calculators(self):
+        import datetime, datecalc
+        c = main.calcheck
+        s = "다만, 취업하지 못한 기간이 3일 이내이면 지급하지 아니한다."
+        self.assertIn("**1,050,000원**", c.sick_pay_hint("산재 승인을 받고 10일 동안 일을 못 했습니다. 평균임금은 하루 15만원이에요. 휴업급여는?", s))
+        self.assertIn("지급하지 않는다", c.sick_pay_hint("산재로 3일 동안 일을 못 했습니다. 휴업급여는?", s))
+        g = "제1항에 따라 감경을 하는 경우에는 법 제18조에 따른 감경을 제외하고는 거듭 감경할 수 없다."
+        self.assertIn("**240,000원**", c.fine_cut_hint("60만원짜리 과태료인데 기초생활수급자이고 의견제출 기한 안에 바로 낸다고 합니다.", g))
+        self.assertEqual(c.fine_cut_hint("60만원짜리 과태료를 바로 내면 얼마인가요?", g), "")
+        r = "전체 임대차기간이 10년을 초과하지 아니하는 범위에서만 행사할 수 있다."
+        self.assertIn("요구할 권리가 없다", c.lease_years_hint("2017년 3월 1일부터 분식집을 합니다. 2027년 2월 28일이면 딱 10년입니다. 갱신을 요구할 수 있나요?", r))
+        self.assertIn("8년 0개월", c.lease_years_hint("2019년 3월 1일부터 가게를 합니다. 2027년 2월 28일이면 끝납니다. 갱신을 요구할 수 있나요?", r))
+        b = "1. 기간을 일, 주, 월 또는 연으로 정한 경우에는 기간의 첫날을 산입한다."
+        self.assertIn("**2027. 2. 14.(일)**", datecalc.sanction("영업정지 14일 처분의 시작일은 2027년 2월 1일(월)입니다. 며칠까지 닫나요?", b, datetime.date(2026, 12, 27)))
+        self.assertEqual(datecalc.sanction("영업정지 14일 처분을 언제 하나요?", b, datetime.date(2026, 12, 27)), "")
+
+    def test_everyday_words_reach_the_right_row(self):
+        self.assertEqual(main.rules.synonyms("새로 뽑은 자가용의 첫 정기검사"), ["최초", "신조차"])
+        self.assertIn("신조차", main._row_kw("새 승용차를 뽑았습니다. 첫 정기검사는 몇 년 뒤인가요?"))
+
     def test_scope_split_keeps_facts_for_calculation(self):
         f = ai_client._scope_cuts_facts
         self.assertTrue(f("월세는 한 달에 최대 얼마까지인가요?", "기준금리 가정 및 계산 요청", "6천만원을 월세로. 기준금리는 연 2.5%라고 보고 계산해 주세요. 월세는 한 달에 최대 얼마까지인가요?"))
@@ -3210,6 +3239,78 @@ class V178Think(unittest.TestCase):
             self.assertEqual(kv_reuse._stream_ids("가뷁"), [1, 2, 3, 4])
             kv_reuse._TL.chunks = [("가", [1]), ("뷁", [])]
             self.assertEqual(kv_reuse._stream_ids("가뷁"), ["가뷁"])
+
+
+class V196Tests(unittest.TestCase):
+    """v1.96 — 법 목록에서 고르기, 질문 값과 조문 기준 견주기, 짧은 추론"""
+
+    def test_catalog(self):
+        import rules
+        self.assertGreater(len(rules.CATALOG), 300)
+        names = [s or n for n, s, _ in rules.CATALOG]
+        self.assertEqual(len(names), len(set(names)))
+        for w in ("근로기준법", "행정기본법", "지방공무원 복무규정", "부정청탁 및 금품등 수수의 금지에 관한 법률"):
+            self.assertIn(w, names)
+        self.assertTrue(all(t.strip() for _, _, t in rules.CATALOG))
+
+    def test_law_pick(self):
+        import unittest.mock as um
+        import rules
+        i = [n for n, _, _ in rules.CATALOG].index("행정기본법") + 1
+        j = [s for _, s, _ in rules.CATALOG].index("지방공무원 복무규정") + 1
+        seen = []
+
+        def fake(got):
+            def f(prompt, schema, **kw):
+                seen.append((prompt, kw))
+                return got, ""
+            return f
+        with um.patch.object(ai_client, "json_enabled", lambda: True):
+            with um.patch.object(ai_client, "call_json", fake({"laws": [i, j, i, 99999, "x"]})):
+                self.assertEqual([x for x in ai_client.law_pick("정지 마지막 날")], [("행정기본법", rules.CATALOG[i - 1][1]), ("지방공무원법", "지방공무원 복무규정")])
+            with um.patch.object(ai_client, "call_json", fake(None)):
+                self.assertEqual(ai_client.law_pick("q"), [])
+            with um.patch.object(ai_client, "call_json", um.Mock(side_effect=ai_client.AiError("x"))):
+                self.assertEqual(ai_client.law_pick("q"), [])
+        self.assertEqual(seen[0][1]["stage"], "lawpick")
+        a, b = seen[0][0], seen[1][0]                      # 질문만 다르고 앞부분은 같아야 읽은 상태를 다시 씀
+        self.assertEqual(a[:a.rindex("질문: ")], b[:b.rindex("질문: ")])
+        self.assertIn("lawpick", kv_reuse.PREFIX_STAGES)
+
+    _CX = ("[지방계약법 시행령] 제50조(계약서의 작성을 생략할 수 있는 경우)\n① 다음 각 호의 경우 계약서 작성을 생략할 수 있다.\n"
+           "1. 계약금액이 5천만원 이하인 계약을 체결하는 경우\n"
+           "[건축법] 제23조(건축물의 설계)\n① 건축신고 대상 증축의 설계는 건축사가 한다.\n1. 바닥면적의 합계가 85제곱미터 미만인 증축\n"
+           "[실내공기질 관리법 시행령] 제2조(적용대상)\n① 연면적 관리 대상은 다음과 같다.\n1. 연면적 2천제곱미터 이상인 지하도상가\n2. 연면적 430제곱미터 이상인 어린이집\n")
+
+    def test_facts_hint(self):
+        import calcheck
+        h = lambda q, w: calcheck.facts_hint(q, self._CX, w)
+        a = h("의자를 4,800만원에 사는 물품 계약인데 계약서 작성을 생략해도 되나요?", ["계약", "계약서", "생략"])
+        self.assertIn("4800만원", a); self.assertIn("**든다**", a); self.assertNotIn("들지 않는다", a)
+        a = h("물품 계약 금액이 5,200만원인데 계약서 작성을 생략해도 되나요?", ["계약", "계약서", "생략"])
+        self.assertIn("**들지 않는다**", a)
+        a = h("증축하는 바닥면적이 90㎡인데 설계를 건축사가 해야 하나요?", ["증축", "바닥면적", "설계"])
+        self.assertIn("**들지 않는다**", a)
+        a = h("연면적 100㎡ 건물에 증축하면 설계는 누가?", ["증축", "바닥면적", "설계"])      # 연면적을 바닥면적 기준에 대지 않음
+        self.assertNotIn("85제곱미터", a)
+        a = h("연면적 500㎡인 어린이집이 관리 대상인가요?", ["연면적", "어린이집", "대상"])
+        self.assertIn("430제곱미터", a); self.assertNotIn("지하도상가", a)
+        # 더해야 할 수 있는 값이 둘이면 견주지 않음
+        self.assertEqual(h("본관은 연면적 280㎡, 별관은 연면적 200㎡인 어린이집이 관리 대상인가요?", ["연면적", "어린이집", "대상"]), "")
+        self.assertEqual(h("바닥면적 30㎡짜리 3동을 증축하면 설계는?", ["증축", "바닥면적", "설계"]), "")
+        self.assertEqual(h("바닥면적이 85㎡를 넘으면 증축 설계는?", ["증축", "바닥면적", "설계"]), "")
+        self.assertEqual(calcheck.facts_hint("", "", []), "")
+
+    def test_brief_reasoning(self):
+        import unittest.mock as um
+        calls = []
+        with um.patch.object(ai_client, "LOCAL_SERVER", "llamacpp"), um.patch.object(kv_reuse, "enabled", lambda: True), \
+                um.patch.object(ai_client, "server_ctx", lambda: 60000), um.patch.object(ai_client, "count_tokens", lambda t: 1000), \
+                um.patch.object(kv_reuse, "think_call", lambda *a, **k: calls.append((a[3], k.get("brief"))) or ("【결론】 네.", {"text": "", "tokens": 1, "sec": 1, "cut": False})):
+            for lv in ("low", "mid"):
+                ai_client.answer("q", "c", think=lv)
+        self.assertEqual(calls, [(1100, True), (1500, False)])
+        self.assertIn("</think>", kv_reuse.THINK_BRIEF_STOP)
 
 
 if __name__ == "__main__":

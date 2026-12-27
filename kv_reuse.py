@@ -43,7 +43,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FLAG_DIR = flags.FLAG_DIR
 
 LOCK = threading.RLock()                 # ai_client._call_local 도 이 잠금을 씁니다
-PREFIX_STAGES = ("answer", "clarify", "review", "edit")
+PREFIX_STAGES = ("answer", "clarify", "review", "edit", "lawpick")
 MIN_PREFIX_CHARS = 1500
 CHAIN_TTL = 900.0
 SLOT_DIR = os.path.join(HERE, "_cache", "slots")      # llm_start.bat 의 --slot-save-path _cache\slots 와 같은 곳
@@ -412,7 +412,7 @@ def _prune_slots(keep_name: str = "") -> None:
     """저장한 앞부분 상태 파일(pfx_*.bin, 하나에 약 100~260MB)을 최근 SLOT_KEEP 개만 남기고 지웁니다."""
     try:
         files = [os.path.join(SLOT_DIR, f) for f in os.listdir(SLOT_DIR)
-                 if f.startswith("pfx_") and f.endswith(".bin") and f != keep_name]
+                 if f.startswith("pfx_") and f.endswith(".bin") and f != keep_name and not f.startswith("pfx_lawpick")]      # 법 목록은 질문마다 씀
     except OSError:
         return
     files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
@@ -449,6 +449,11 @@ def prefix_call(prompt: str, temperature: float, max_tokens: int, stage: str, sc
 THINK_SEED = "질문의 쟁점과 적용할 조문을 원문에서 하나씩 확인한다.\n"      # 한국어로 생각하게 하는 첫 줄
 THINK_CUT = "\n\n생각은 여기까지 하고, 확인한 내용으로 답을 쓴다."            # 길이를 다 썼을 때 붙이는 마무리
 THINK_STOP = ["</think>"]                          # 여기서 생각을 끝냄. 실험(--lab 의 "stop")에서 답안 초안을 쓰기 시작하는 말을 더해 볼 수 있음
+# 짧은 추론(세기 '낮음'): 답안 초안을 쓰기 시작하면 멈추고, 결론을 뒤집을 단서부터 보게 함.
+# 어려운 56문항 — 추론 끔 38~41, 예전 '낮음' 44(21.8초), 짧은 추론 44(13.8초)
+THINK_BRIEF_STOP = ["</think>", "【적용 조건】", "【근거】", "【결론】", "답변 구성", "답변 작성", "답변을 작성"]
+THINK_BRIEF_SEED = ("질문이 묻는 것, 맞는 조문·별표 줄을 원문에서 찾고, 그 결론을 뒤집을 수 있는 단서·비고·제외·합산 규정이 "
+                    "원문에 있는지 하나씩 확인한다.\n")
 THINK_SAMPLING = {"top_p": 0.95, "top_k": 20, "min_p": 0.0}
 THINK_TEMP = 0.6
 
@@ -466,10 +471,10 @@ def think_tags(head: str, tail: str, effort: str):
     return _with_effort(head, effort), tail[:i] + nl, nl + tail[j:]
 
 
-def think_call(prompt: str, temperature: float, max_tokens: int, budget: int, effort: str, on_text=None):
+def think_call(prompt: str, temperature: float, max_tokens: int, budget: int, effort: str, on_text=None, brief: bool = False):
     """
     생각을 budget 토큰까지 쓰게 하고(</think> 를 쓰면 거기서 끝), 같은 상태에서 이어서 답을 쓰게 합니다.
-    on_text(종류, 글): 종류는 "think" / "answer". 돌려주는 값: (답, {"text", "tokens", "sec", "cut"}). 실패하면 None.
+    brief: 짧은 추론(THINK_BRIEF_*). on_text(종류, 글): 종류는 "think" / "answer". 돌려주는 값: (답, {"text", "tokens", "sec", "cut"}). 실패하면 None.
     """
     tpl = template() if enabled() else None
     tags = think_tags(tpl[0], tpl[1], effort) if tpl else None
@@ -477,16 +482,17 @@ def think_call(prompt: str, temperature: float, max_tokens: int, budget: int, ef
         return None
     head, t_open, t_close = tags
     say = on_text or (lambda kind, t: None)
+    seed, stops = (THINK_BRIEF_SEED, THINK_BRIEF_STOP) if brief else (THINK_SEED, THINK_STOP)
     _TL.chain = None
     try:
         with LOCK:
-            parts, restored = _prefix_parts("answer", head + prompt + t_open + THINK_SEED)
+            parts, restored = _prefix_parts("answer", head + prompt + t_open + seed)
             slot = 0 if restored else None
             t0 = time.time()
-            say("think", THINK_SEED)
+            say("think", seed)
             think, toks, _ = complete(parts, THINK_TEMP, budget, "think", slot=slot,
                                       on_text=lambda t: say("think", t),
-                                      extra={**THINK_SAMPLING, "stop": list(THINK_STOP),
+                                      extra={**THINK_SAMPLING, "stop": list(stops),
                                              "preserved_tokens": ["<think>", "</think>"]})
             cut = _TL.stop == "limit"
             sec = time.time() - t0
@@ -500,7 +506,7 @@ def think_call(prompt: str, temperature: float, max_tokens: int, budget: int, ef
                 t_close = t_close.lstrip("\n")
             text, _, _ = complete(parts + toks + [(THINK_CUT if cut else "") + t_close], temperature, max_tokens, "answer",
                                   slot=slot, on_text=lambda t: say("answer", t))
-        return text, {"text": (THINK_SEED + think).strip(), "tokens": n_think, "sec": round(sec, 1), "cut": cut}
+        return text, {"text": (seed + think).strip(), "tokens": n_think, "sec": round(sec, 1), "cut": cut}
     except Exception as e:                               # noqa: BLE001
         applog.warn(f"추론 호출 실패 — 추론 없이 답합니다: {type(e).__name__}: {e}")
         say("reset", "")

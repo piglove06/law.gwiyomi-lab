@@ -48,6 +48,7 @@
 | `applog.py` / `logpipe.py` | 질문 블록 로그(_runs) / llama-server·터널 창 로그에 서울 시간·저장 |
 | `eval_run.py` / `watch_and_test.py` | 평가 실행·채점 / 파일 감시 → 평가 → 커밋·푸시 |
 | `flags.py` / `rules.py` / `evalkit.py` | 스위치(플래그 파일·환경변수) 확인 / 여러 파일이 같이 쓰는 판정 규칙(CONCLUSION_Q) / 평가·감시용 로그인·.env 읽기 — 모두 표준 라이브러리만 |
+| `law_catalog.txt` | 법 고르기 목록 340줄("법 이름\|다루는 일\|꼭 남길 하위법령"). `rules.CATALOG` 가 읽음 |
 | `check_secrets.py` / `check_code_notes.py` | 커밋 전 비밀정보 검사 / 이 문서와 코드 이름 대조 |
 | `pdf_maker.py`, `dump_byeolpyo.py`, `test_law_client_patch.py` | PDF 내보내기, 별표 응답 진단 도구, law_client 파서 테스트 |
 | `test_regressions.py` | 회귀 테스트(LLM·법제처 없이 1초). 감시 프로그램이 평가 전에 `check_code_notes.py` 와 함께 돌림 |
@@ -66,6 +67,7 @@
 | 3a | 조문 직접 조회("○○법 제N조") | `_ask_article` | – | – |
 | 4 | 법령 질문인지·섞인 질문이면 법령 부분만 | `ai_client.scope_split` | scope | SCOPE_CHECK, SCOPE_TRIM |
 | 5 | 검색어 변환(법령명·용어·측면) | `ai_client.extract_terms` | terms | – |
+| 5a | 법 목록(`law_catalog.txt`)에서 번호로 고르기 → 고른 법을 후보 맨 앞에 | `ai_client.law_pick` | lawpick | CATALOG_PICK |
 | 6 | 법제처 지능형 검색(질문 원문) | `law_client.ai_search` | – | – |
 | 7 | 측면별 법 고르기 / 주 법령 고르기 | `pick_aspect_laws` / `pick_main_laws` | aspect_laws / main_laws | LAW_PICK |
 | 8 | 법령 확정·약칭 복구·체계도(법→령→규칙→위임 행정규칙)·원문 | `law_client.search/resolve_abbrev/get_hierarchy`, `law_cache.get_detail` | – | TREE_MAX_LAWS, FETCH_MAX_LAWS, flags/law_cache |
@@ -109,6 +111,10 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 ## 4. 함수별 설명
 
 ## ai_client.py
+
+### ai_client.py :: law_pick
+- 목록 + 질문을 주고 번호 1~3개를 JSON 으로 받음. 목록 부분이 늘 같아 `kv_reuse.PREFIX_STAGES` 의 lawpick 상태를 다시 읽음(문항당 1.8초, 처음 한 번만 목록 전체를 읽음). **목록·지시문을 바꾸면 상태를 새로 만드느라 첫 질문이 몇 초 늦음.**
+- 실패하면 [] — 예전 방식(이름 추측 + 지능형 검색)으로 그대로 감.
 
 ### ai_client.py :: MAXTOK_TERMS
 - 단계별 출력 토큰 상한(TERMS 420·SELECT 400·CLARIFY 800·ANSWER 4000·REVIEW 1100). 상한이 없으면 끝없이 생성. REVIEW 는 주장 6개로 늘며 800→1100(v1.43).
@@ -621,6 +627,15 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 
 ### datecalc.py :: off_hint
 - 결론에 새 날짜가 하나, 기간("14일")도 하나일 때만 봄. 둘을 더하거나 연장한 날짜는 모르므로 말하지 않음.
+
+### calcheck.py :: facts_hint
+- 질문의 값(금액·인원·면적·층 …)을 조문 **본문**의 기준(이상/초과/이하/미만)과 견줘 "든다/들지 않는다" 를 알려 줌. 행7-06 "4,800만원은 5천만원이므로 생략 대상이 아니다" 에서 만듦.
+- 조건: 질문 낱말 둘 이상이 든 줄, 값 앞뒤 말이 기준 앞말과 두 글자 이상 겹침, 면적은 이름(연면적·바닥면적)까지 같음, 기준 뒤의 대상("이상인 지하도상가")이 질문에 있음, 값 차이 20배 이내. 최대 4줄.
+- 같은 것을 재는 값이 둘 이상이면 뺌 — 어린이집 본관 280㎡ + 별관 200㎡ 는 더해서 430㎡ 와 견줘야 함(환4-11). "30㎡짜리 3동" 도 같은 이유로 "짜리" 를 뺌(해석31).
+- 저장된 168문항에서 나온 줄은 10문항, 틀린 판정 0.
+
+### calcheck.py :: sick_pay_hint
+- 산재 휴업급여: 쉰 날이 3일을 넘으면 첫날부터 70%(환7-07). `fine_cut_hint`(수급자 감경 뒤 자진납부 감경), `lease_years_hint`(상가 갱신요구 10년)도 같은 자리에서 부름.
 
 ### calcheck.py :: money_table_hint
 - 묶음(가. 제조·가공업 외 / 나. 제조·가공업)은 고르지 않고 모두 보여 줌. 표 머리의 "단위" 는 칸마다 따로 읽음(매출액은 백만원, 금액은 만원 또는 원).
@@ -1329,6 +1344,9 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 ### kv_reuse.py :: _prune_slots
 - 새 상태를 저장할 때마다 오래된 pfx_*.bin 을 지워 최근 SLOT_KEEP 개만 남김. 파일 하나가 약 100~260MB(12-13 실측: 지시문 2.5k토큰 94MB, 4.6k토큰 117MB — DeltaNet 상태가 커서 짧아도 큼)이고, ctx_first 부터는 조문까지 든 앞부분이 질문마다 새로 생기므로 지우지 않으면 평가 한 번에 수 GB 가 쌓임. 지운 파일을 기억하던 단계는 다음 호출 때 다시 만듦.
 
+### kv_reuse.py :: THINK_BRIEF_STOP
+- 세기 '낮음' 의 짧은 추론. 생각이 늘 길이 한도에서 잘린 까닭이 "생각 안에서 답안 전체를 써 보는 것" 이라, 초안의 제목(【결론】 …)이 나오면 멈춤. 첫 줄(THINK_BRIEF_SEED)은 결론을 뒤집을 단서부터 보게 함. 멈추기만 하면 40/56, 첫 줄까지 바꾸면 44/56.
+
 ### kv_reuse.py :: PREFIX_STAGES
 - 고정 앞부분이 큰 단계(답변 지시문 ~8천 자, 되묻기 ~2천 자)만 상태 저장·복원.
 
@@ -1643,8 +1661,19 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 
 ## rules.py
 
+### rules.py :: CATALOG
+- `law_catalog.txt` 의 "법 이름|다루는 일|꼭 남길 하위법령". 번호는 줄 순서. 이름은 현행인지 확인한 것만 넣음. 다루는 일은 일상말로 씀(이름만 주면 맞는 비율이 76~81%로 떨어짐).
+- `main.py` 의 후보 목록에서 고른 법이 맨 앞. 꼭 남길 하위법령은 체계도를 줄일 때 남김.
+
+### rules.py :: TOPIC_LAWS
+- 낱말 → 법 표. 처음 보는 문항에서 34%만 맞아 목록 고르기의 보조로만 씀(목록에서 고른 것이 있으면 뒤에 붙음).
+
 ### rules.py :: COMMON_LAWS
 - 행5-03(밀린 과태료의 가산금): 어느 법의 과태료인지 적지 않아 검색 1위가 벌금 등 임시조치법, LLM 은 "질서의무불이행에 따른 과태료에 관한 법률" 이라는 없는 법을 지어냄. 물음 낱말로 확실히 정해지는 것만 넣을 것.
+
+### rules.py :: TOPIC_LAWS
+- 앞줄이 먼저. 흔한 낱말 하나로 걸리면 엉뚱한 법이 끼므로 둘 이상을 함께 보게 할 것("식당" + "신고"). 알려진 273문항에서 정답 법이 든 것 259, 표만 엉뚱한 것 5.
+- 법 이름은 현행 정식 명칭이어야 함(12-27 에 121개 모두 확인). 이름이 바뀐 법이 나오면 체계도를 못 찾아 조용히 빠짐.
 
 ### rules.py :: CONCLUSION_Q
 - 결론을 질문자에게 되묻는 꼴: 기한·의무("…언제까지 받아야 합니까?"), 적용·보정·가산 여부, 계산·기산. 사실 질문("언제 설치했습니까?")은 안 걸림. v1.71: "누출검사대상시설로 인정/신고?", "오염관리대상시설에 해당?" 도 결론(조문이 정하는 대상 여부)이라 버림 — '아니오' 를 고르면 답이 '검사 불필요' 로 뒤집힘(12-13·12-25). '지정되었습니까'·정기검사 대상처럼 질문자가 아는 행정 사실은 남김. ai_client `_finalize_clarify` 가 버리고, eval_run 채점이 같은 규칙으로 잡음(v1.52 전엔 eval_run 사본이 첫 갈래만 있어 "보정 적용 여부는?" 을 못 잡았음).
