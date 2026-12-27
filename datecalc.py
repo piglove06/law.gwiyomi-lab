@@ -169,7 +169,15 @@ def _off_days(x: D, n: int, u: str, rules: str) -> str:
         return ""
     # 같은 N일이 다른 문장에는 제외 없이도 나오면("사유가 소멸된 날부터 3일 이내") 그 날짜도 적음
     etc = f" 공휴일·토요일을 뺀다는 말이 없는 다른 문장의 {n}일이면 {say(a)}{_next_work(a)}." if re.search(num + r"(?=\s*(?:이내|안에|까지|전|간))", re.sub(own, " ", rules)) else ""
-    return f"- {say(x)}부터 {n}일: 공휴일과 토요일을 뺀다고 정한 {n}일이면, 첫날을 넣는다는 규정이 따로 없는 한 「민법」 제157조에 따라 다음 날부터 1일째로 센다 → **{say(y)}** 까지.{etc}"
+    days = ""
+    if n <= 10:                                           # 센 날을 보여 줌 — 뺀 날에도 번호를 매겨 하루 이르게 셈(행6-03: 12/31 1일째, 1/1 2일째(제외), 1/4 3일째)
+        z, got = x, []
+        while len(got) < n:
+            z += _ONE
+            if is_workday(z):
+                got.append(f"{z.month}/{z.day}({len(got) + 1}일째)")
+        days = " 센 날: " + " → ".join(got) + "."
+    return f"- {say(x)}부터 {n}일: 공휴일과 토요일을 뺀다고 정한 {n}일이면, 첫날을 넣는다는 규정이 따로 없는 한 「민법」 제157조에 따라 다음 날부터 1일째로 센다 → **{say(y)}** 까지.{days}{etc}"
 
 
 def _where(n: int, u: str, rules: str) -> str:
@@ -328,6 +336,25 @@ def first_day_error(concl: str, rows: str, context: str):
             if inc in ds and out not in ds:
                 return f"{inc[0]}. {inc[1]}. {inc[2]}.", f"{out[0]}. {out[1]}. {out[2]}.{m[8]}"
     return None
+
+
+def force_date(answer: str, wrong: tuple, right: tuple, line: str) -> str:
+    """고쳐 쓰라고 해도 틀린 기한이 남으면 코드가 바꿈 — 글 전체의 그 날짜를 맞는 날짜로, 【계산】 은 서버가 센 줄로. 바꾼 글(못 바꾸면 "")."""
+    y, m, d = wrong
+    wd = "월화수목금토일"[D(*right).weekday()]
+    rx = re.compile(rf"(?<!\d){y}(\s*년\s*|\s*[-.]\s*)0?{m}(\s*월\s*|\s*[-.]\s*)0?{d}(?!\d)(\s*일|\s*\.(?=\s*\())?(\*\*|__)?(\s*\([월화수목금토일](요일)?\))?")
+
+    def put(x):
+        iso = "-" in x[1]
+        t = f"{right[0]}{x[1]}{right[1]:02d}{x[2]}{right[2]:02d}" if iso else f"{right[0]}{x[1]}{right[1]}{x[2]}{right[2]}"
+        return t + (x[3] or "") + (x[4] or "") + (f"({wd}{x[6] or ''})" if x[5] else "")
+    out, n = rx.subn(put, str(answer or ""))
+    if not n:
+        return ""
+    old = "월화수목금토일"[D(*wrong).weekday()]              # "1-6(수)", "1월 6일(수)" 처럼 해 없이 적은 것
+    out = re.sub(rf"(?<![\d.-]){m}(\s*[-/]\s*|월\s*){d}(일)?\s*\({old}(요일)?\)", lambda x: f"{right[1]}{x[1]}{right[2]}{x[2] or ''}({wd}{x[3] or ''})", out)
+    out = re.sub(r"【계산】[\s\S]*?(?=\n\s*【|\Z)", lambda _: "【계산】\n" + re.sub(r"\s*←.*$", "", line.strip().lstrip("- ")) + "\n", out, count=1)
+    return out
 
 
 _SPAN_RE = re.compile(r"(20\d\d)\s*(?:[-.]|년)\s*(\d{1,2})\s*(?:[-.]|월)\s*(\d{1,2})\s*[.일]?\s*(?:\([^)]{1,6}\))?\s*(?:부터|에서|\+|로부터)\s*(\d{1,3})\s*일(?:간|\s*이내|\s*후|째)?\s*(?:\([^)]{0,20}\)\s*)?(?:=|→|은|는|이면|:)\s*"

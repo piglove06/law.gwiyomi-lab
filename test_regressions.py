@@ -3741,6 +3741,41 @@ class V206Tests(unittest.TestCase):
         self.assertEqual(f("신조차인 새 승용차", "신조차"), "")
 
 
+class V207Tests(unittest.TestCase):
+    def test_span_hint(self):
+        f = main.calcheck.span_hint
+        ed = "교육대상: 2) 근로계약기간이 1주일 초과 1개월 이하인 기간제근로자 | 교육시간: 4시간 이상\n교육대상: 1) 근로계약기간이 1주일 이하인 기간제근로자 | 교육시간: 1시간 이상"
+        h = f("3주짜리 기간제 계약으로 뽑습니다", ed)
+        self.assertIn('- 3주: "1주일 초과 1개월 이하" 에 **든다**', h)
+        self.assertIn('"1주일 이하" 에는 들지 않는다', h)
+        tb = "│중상 1명마다│15│3주 이상의 치료를 요하는 의사의 진단이 있는 사고│\n│경상 1명마다│5│3주 미만 5일 이상의 치료를 요하는 의사의 진단이 있는 사고│"
+        h = f("상대는 전치 4주, 같이 탄 두 사람은 전치 2주 진단", tb)
+        self.assertIn('- 4주: "3주 이상" 에 **든다**(│중상', h)
+        self.assertIn('- 2주: "3주 미만 5일 이상" 에 **든다**(│경상', h)
+        self.assertEqual(f("4주짜리 계약", "계약기간이 1개월 이상인 사람"), "")      # 날수로 가를 수 없음
+        self.assertEqual(f("3주 뒤에 이사해요", ed), "")
+
+    def test_band_errors(self):
+        a = "【결론】\n총급여 3천300만원 이하 구간의 한도 74만원이 적용되어 74만원을 공제받습니다.\n\n【적용 조건】\n- 총급여액: 5,000만원 (다른 소득 없음)\n\n【근거】\n"
+        self.assertEqual(len(main.calcheck.band_errors(a)), 1)
+        self.assertEqual(main.calcheck.band_errors(a.replace("3천300만원 이하", "5천500만원 이하")), [])
+        self.assertEqual(main.calcheck.band_errors(a.replace("이하 구간의", "이하만 해당하는")), [])
+
+    def test_force_date(self):
+        import datetime
+        d = main.datecalc
+        rule = "청구를 받은 날부터 5일(공휴일과 토요일은 제외한다) 이내"
+        row = d._off_days(datetime.date(2026, 12, 30), 5, "일", rule)
+        self.assertIn("센 날: 12/31(1일째) → 1/4(2일째) → 1/5(3일째) → 1/6(4일째) → 1/7(5일째)", row)
+        a = ("【결론】\n대금은 청구일부터 5일이 되는 **2027년 1월 6일(수)** 까지 지급해야 합니다.\n\n【계산】\n공휴일과 토요일을 제외하고 5일째: 1-6(수)\n→ 2027-01-06(수)\n\n【설명】\n1. 토요일을 빼므로 5일째는 1-6(수)입니다.")
+        f = main._forced_date(a, "\n" + row, rule, "2026년 12월 30일에 청구서")
+        self.assertIn("**2027년 1월 7일(목)** 까지", f)
+        self.assertIn("5일째는 1-7(목)", f)
+        self.assertNotIn("1-6", f)
+        self.assertNotIn("01-06", f)
+        self.assertEqual(main._forced_date(a.replace("1월 6일(수)", "1월 7일(목)"), "\n" + row, rule, "2026년 12월 30일에 청구서"), "")
+
+
 if __name__ == "__main__":
     res = unittest.main(exit=False, verbosity=1, warnings="ignore").result
     sys.exit(0 if res.wasSuccessful() else 1)

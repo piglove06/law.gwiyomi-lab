@@ -2005,7 +2005,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.06"
+VERSION = "2.07"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -2923,6 +2923,19 @@ def _no_value(question: str, a: str) -> list:
              "fix": "질문이 물은 값을 식으로만 적고 계산하지 않았다. 질문에 적힌 수치(가정으로 준 것 포함)를 넣어 끝까지 계산하고, 【결론】 첫 문장에 그 값을 적는다. 조문에 비율이 둘이면 각각 셈해 조문이 정한 쪽(낮은 쪽·높은 쪽)을 고른다"}]
 
 
+def _forced_date(a: str, hint: str, context: str, user: str) -> str:
+    """결론의 기한이 틀렸고 맞는 날짜가 하나로 정해질 때, 그 날짜로 바꾼 답. 아니면 ""."""
+    concl = (_CONCL_BLOCK_RE.search(a or "") or [""])[0]
+    nums = lambda t: tuple(int(x) for x in re.findall(r"\d+", t)[:3])
+    fd = datecalc.first_day_error(concl, hint, context)
+    if fd:
+        line = next((x for x in hint.split("\n") if fd[1].split("(")[0] in x and "첫날을 빼고" in x), "")
+        return datecalc.force_date(a, nums(fd[0]), nums(fd[1]), line and re.split(r", 첫날을 넣어", line)[0])
+    bad = datecalc.off_hint(concl, "\n".join(x for x in hint.split("\n") if x.startswith("- ")), user, a)
+    right = re.findall(r"\*\*(20\d\d\. \d{1,2}\. \d{1,2}\.)\([^)]*\)\*\*", bad[1]) if bad else []
+    return datecalc.force_date(a, nums(bad[0]), nums(right[0]), re.sub(r" 공휴일·토요일을 뺀다는 말이 없는 다른 문장의.*$", "", bad[1])) if len(right) == 1 else ""
+
+
 def _calc_claims(a: str, context: str, hint: str, user: str = "") -> list:
     """셈이 틀린 곳(calcheck). ⑬ 식의 값 ⑭ 날짜의 요일·미리 계산한 날짜와 다른 기한 ⑮ 수치가 들지 않는 구간."""
     out = []
@@ -2961,6 +2974,9 @@ def _calc_claims(a: str, context: str, hint: str, user: str = "") -> list:
     for wrote, right in calcheck.compare_errors(a)[:1]:
         out.append({"kind": "숫자비교", "quote": wrote, "warn": f"크기 비교가 틀렸습니다: {wrote} (맞는 것: {right}).",
                     "fix": f"\"{wrote}\" 는 틀렸다. 맞는 비교는 {right} 이다. 이 비교에서 나온 판정(한도 적용·대상 여부 등)을 뒤집어 【결론】·【계산】·【설명】을 모두 고친다"})
+    for wrote, mine, band in calcheck.band_errors(a)[:1]:
+        out.append({"kind": "구간", "quote": wrote, "warn": f"{mine} 은(는) {band} 구간이 아닙니다.",
+                    "fix": f"\"{wrote}\" 는 틀렸다. 질문의 값은 {mine} 이라 {band} 구간에 들지 않는다. 그 구간의 한도·기준을 적용한 것을 빼고, 제 값이 드는 구간의 기준만으로 【결론】·【설명】을 모두 고친다"})
     ov = calcheck.off_value(concl, hint)
     if ov and not errs:
         out.append({"kind": "계산", "quote": ov[0], "warn": f"서버가 계산한 값과 다릅니다: {ov[0]} (계산하면 {ov[1]}).",
@@ -7173,6 +7189,9 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         _fh = _h(calcheck.facts_hint, req.question, context, _dk)
         _wn = _h(rules.word_notes, req.question, context)
         _hm = _h(calcheck.member_hint, context, _kl)
+        _sp = _h(calcheck.span_hint, f"{req.question} {_known_only(answered)}", context)
+        if _sp:
+            _dh += "\n\n[질문의 기간이 드는 구간 — 서버가 표·조문의 구간과 견준 것. 드는지 아닌지는 이대로 쓴다]\n" + _sp
         if _wn:
             _dh += "\n\n[질문의 말과 조문의 말 — 일상말이 가리키는 조문의 낱말. 질문의 사정이 그 낱말의 뜻에 맞으면 그 낱말로 정한 규정을 적용한다]\n- " + _wn
         if _hm:
@@ -7337,6 +7356,15 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                     probs = [dict(p, kind=p["kind"] + "(결론만 반영)") for p in probs]
                 else:
                     probs = [dict(p, kind=p["kind"] + "(다시 쓴 답 버림)") for p in probs]
+                if any(p["kind"] == "날짜" for p in _claims(text)):      # 고쳐 쓴 뒤에도 틀린 기한이 남았으면 코드가 바꿈
+                    try:
+                        _fd = _forced_date(text, _dh, context, f"{req.question}\n{answered or ''}")
+                    except Exception as e:                # noqa: BLE001
+                        applog.warn(f"기한 바로잡기 실패: {type(e).__name__}: {e}")
+                        _fd = ""
+                    if _fd and not any(p["kind"] == "날짜" for p in _claims(_fd)):
+                        text, _rewritten = _fd, True
+                        steps.append({"name": "기한 바로잡기", "detail": "고쳐 쓴 답에도 틀린 날짜가 남아 서버가 센 날짜로 바꿈"})
                 steps.append({"name": "답변 검토",
                               "detail": f"지적 {len(probs)}건 → " + ("고쳐 다시 씀: " if not _edited else "원문과 다시 맞춰 보니 고칠 것 없음: " if text2 == _t0 else "틀린 문장만 고침: ")
                                         + " / ".join(f"[{p['kind']}] {p['fix'][:60]}" for p in probs)})

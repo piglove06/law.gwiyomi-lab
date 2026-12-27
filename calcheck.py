@@ -927,3 +927,74 @@ def member_hint(context: str, key_lines: str) -> str:
             if say not in out:
                 out.append(say)
     return "\n".join(out[:3])
+
+
+# ── 기간의 구간 ("1주일 초과 1개월 이하", "3주 미만 5일 이상의 치료") ────────────────────
+_DAY_U = {"일": 1, "주일": 7, "주": 7, "개월": 30, "년": 365}
+_DUR = r"(\d{1,3})\s*(일|주일|주|개월|년)"
+_DUR_Q = re.compile(rf"전치\s*{_DUR}|(?<![\d.]){_DUR}(?=\s*(?:짜리|간|동안|의)?\s*(?:[가-힣]{{1,6}}\s*)?(?:진단|치료|계약|기간제|입원))")
+_DUR_C = re.compile(rf"(?<![\d.]){_DUR}\s*(이상|초과|이하|미만)(?:\s*[,·]?\s*{_DUR}\s*(이상|초과|이하|미만))?")
+_DUR_NOUN = ("치료", "진단", "계약", "입원")
+
+
+def span_hint(question: str, context: str) -> str:
+    """질문의 기간(3주 계약, 전치 4주)이 표·조문의 기간 구간 어디에 드는지. "3주는 1주일 초과 1개월 이하에 해당하지 않으므로", "전치 4주는 경상" 이라고 답함(환6-01, 시6-03)."""
+    q = str(question or "")
+    ds = list(dict.fromkeys((int(m[1] or m[3]), m[2] or m[4]) for m in _DUR_Q.finditer(q)))[:3]
+    nouns = [w for w in _DUR_NOUN if w in q or w == "치료" and "전치" in q]
+    if not ds or not nouns:
+        return ""
+    rows, seen = [], set()
+    for ln in str(context or "").split("\n"):
+        if not any(w in ln for w in nouns):
+            continue
+        for m in _DUR_C.finditer(ln):
+            near = ln[max(0, m.start() - 24):m.end() + 24]
+            if m[0] in seen or not any(w in near for w in nouns):
+                continue
+            seen.add(m[0])
+            rows.append((m, re.sub(r"\s+", " ", ln).strip()))
+    ok = {"이상": lambda v, x: v >= x, "초과": lambda v, x: v > x, "이하": lambda v, x: v <= x, "미만": lambda v, x: v < x}
+    out = []
+    for n, u in ds:
+        v, ins, outs = n * _DAY_U[u], [], []
+        for m, ln in rows:
+            cs = [(int(m[1]) * _DAY_U[m[2]], m[2], m[3])] + ([(int(m[4]) * _DAY_U[m[5]], m[5], m[6])] if m[4] else [])
+            if any(cu.replace("주일", "주") != u.replace("주일", "주") and abs(v - x) <= 3 for x, cu, _ in cs):
+                ins = outs = []
+                break                                     # 4주와 1개월처럼 날수로 가를 수 없는 것
+            (ins if all(ok[w](v, x) for x, _, w in cs) else outs).append((m[0], ln))
+        if ins:
+            out.append(f"- {n}{u}: " + " / ".join(f"\"{a}\" 에 **든다**({b[:130]})" for a, b in ins[:2])
+                       + ("" if not outs else " · " + ", ".join(f"\"{a}\"" for a, _ in outs[:3]) + " 에는 들지 않는다"))
+    return "\n".join(out)
+
+
+_COND_ROW = re.compile(rf"(?m)^\s*[-·•]\s*([가-힣A-Za-z ()]{{2,24}})[:：]\s*(?:약\s*)?({_AMT})\s*(원|명|㎡|제곱미터|세|층|퍼센트|%)(?!\s*(?:이상|이하|초과|미만|~))")
+
+
+def band_errors(answer: str) -> list:
+    """【적용 조건】에 "총급여액: 5,000만원" 이라 적고 "총급여 3천300만원 이하 구간의 한도를 적용" 처럼 제 값이 들지 않는 구간을 쓴 곳 [(글, 내 값, 구간)]."""
+    a = _COMMA.sub("", _MARK.sub("", str(answer or "")))
+    i = a.find("【적용 조건】")
+    if i < 0:
+        return []
+    j = a.find("【", i + 3)
+    conds, rest, out = {}, a[:i] + a[j if j > 0 else len(a):], []
+    for m in _COND_ROW.finditer(a[i:j if j > 0 else None]):
+        k = re.sub(r"\([^)]*\)|\s", "", m[1])
+        v = amount(m[2])
+        if v is not None and len(k) >= 3:
+            conds[k] = None if k in conds else (v, m[3], (m[2] + m[3]).strip())
+    for k, c in conds.items():
+        if not c:
+            continue
+        stem = k[:max(3, len(k) - 1)]
+        for m in re.finditer(rf"{re.escape(stem)}[가-힣]{{0,2}}\s*({_AMT})\s*{re.escape(c[1])}\s*(이하|미만|이상|초과)([^.\n]{{0,60}})", rest):
+            x, tail = amount(m[1]), re.split(r"[,(]", m[3])[0]
+            if x is None or tail.startswith("만") or not re.search(r"적용되|적용하|적용받|제한|해당(?:하므로|합|하여|되)|이므로", tail) or re.search(r"않|아니|아닌|아닙|없|경우|때|다면|이면|이상이|초과하면|만약", tail):
+                continue
+            v = c[0]
+            if not {"이하": v <= x, "미만": v < x, "이상": v >= x, "초과": v > x}[m[2]]:
+                out.append((re.sub(r"\s+", " ", m[0]).strip()[:120], f"{k} {c[2]}", f"{m[1]}{c[1]} {m[2]}"))
+    return out
