@@ -3488,6 +3488,50 @@ class V198Tests(unittest.TestCase):
         self.assertTrue(w.auto_message(["CHANGELOG.md"]).startswith("docs:"))
 
 
+class V199Tests(unittest.TestCase):
+    def test_prefilter_ranks_matching_articles_first(self):
+        f = {"name": "시험법"}
+        art = lambda n, ti, bo: (f, {"조문번호": str(n), "조문제목": ti, "조문내용": bo})
+        flat = [art(i, f"그 밖의 사항 {i}", "행정기관의 장은 필요한 자료의 제출을 요구할 수 있다.") for i in range(1, 300)]
+        flat.insert(150, art(400, "정기검사의 주기", "지게차는 2년마다 정기검사를 받아야 한다."))
+        flat.insert(10, (f, {"조문번호": "", "조문제목": "[별표 7] 검사유효기간", "조문내용": "", "별표전문": "지게차 1톤 이상 정기검사 2년"}))
+        o = main._prefilter("지게차 정기검사는 몇 년마다 받나요?", ["정기검사", "검사유효기간"], flat)
+        self.assertEqual(len(o), len(flat)); self.assertEqual(sorted(o), list(range(len(flat))))
+        self.assertEqual({flat[i][1]["조문제목"] for i in o[:2]}, {"정기검사의 주기", "[별표 7] 검사유효기간"})
+        self.assertEqual(len(main._prefilter("지게차", [], flat, 50)), 50)
+        self.assertEqual(main._prefilter("", None, []), [])
+
+    def test_table_for_other_businesses(self):
+        """ "제조업ㆍ가공업 외의 영업" 과 "제조업ㆍ가공업의 영업" 이 나란히 있으면 질문의 업종으로 고름(행6-02)."""
+        import calcheck
+        cx = ("[식품위생법 시행령] [별표 1] 과징금 산정기준\n가. 식품 및 식품첨가물 제조업ㆍ가공업 외의 영업\n│등급│연간매출액(단위: 백만원)│과징금의 금액 (단위: 만원)│\n│11│470 초과 550 이하│66│\n"
+              "나. 식품 및 식품첨가물 제조업ㆍ가공업의 영업\n│등급│연간매출액(단위: 백만원)│과징금의 금액 (단위: 만원)│\n│5│430 초과 560 이하│27│")
+        h = calcheck.money_table_hint("두부를 만드는 식품제조·가공업체의 총매출액은 5억 2천만원입니다. 과징금은?", cx)
+        self.assertIn("→ 27", h); self.assertNotIn("→ 66", h)
+        h = calcheck.money_table_hint("일반음식점의 연 매출액은 5억 2천만원입니다. 과징금은?", cx)
+        self.assertIn("→ 66", h); self.assertIn("→ 27", h)      # 제조·가공업이라고 하지 않으면 둘 다 보임
+        h = calcheck.money_table_hint("떡을 제조해 파는 가게의 연 매출액은 5억 2천만원입니다. 과징금은?", cx)      # 하나만 맞으면 둘 다 보임
+        self.assertIn("→ 66", h); self.assertIn("→ 27", h)
+
+    def test_saturday_excluded_but_counted(self):
+        import datecalc
+        row = "- 2026. 12. 30.(수)부터 5일: 공휴일과 토요일을 뺀다고 정한 5일이면, 다음 날부터 1일째로 센다 → **2027. 1. 7.(목)** 까지. 공휴일·토요일을 뺀다는 말이 없는 다른 문장의 5일이면 2027. 1. 4.(월)."
+        q = "2026년 12월 30일(수요일)에 청구서를 냅니다."
+        bad = "2027년 1월 4일(월)까지 지급해야 합니다. 5일을 셀 때 공휴일과 토요일은 뺍니다."
+        self.assertEqual(datecalc.off_hint(bad, row, q)[0], "2027. 1. 4.")
+        self.assertIsNone(datecalc.off_hint("2027년 1월 7일(목)까지 지급해야 합니다. 5일을 셀 때 공휴일과 토요일은 뺍니다.", row, q))
+        self.assertIsNone(datecalc.off_hint("2027년 1월 4일(월)까지입니다. 5일 이내입니다.", row, q))      # 뺀다는 말이 없는 다른 기한
+
+    def test_words_joined_with_middle_dot(self):
+        """질문의 "신호위반" 이 표에는 "신호·지시위반" 으로 적혀 있어 그 줄이 먼저 잘렸음(시6-03)."""
+        self.assertEqual(main._joined_words("│14. 신호·지시위반│제5조│15│", ["신호위반", "교통사고"]), ["신호·지시위반"])
+        self.assertEqual(main._joined_words("신호위반 15점, 신호ㆍ지시위반", ["신호위반"]), [])      # 그대로 있으면 그것을 씀
+        self.assertEqual(main._joined_words("신호를 지키지 않고 지시를 위반", ["신호위반"]), [])
+        rows = "\n".join(f"│{i}. 그 밖의 통행방법 위반 {i}│제{i}조│10│" for i in range(1, 160))
+        t = "가. 벌점기준\n│위반사항│적용법조│벌점│\n" + rows + "\n│160. 신호·지시위반│제5조│15│"
+        self.assertIn("신호·지시위반", main._fit_keep_notes(t, 1800, ["신호위반", "교통사고", "벌점"]))
+
+
 if __name__ == "__main__":
     res = unittest.main(exit=False, verbosity=1, warnings="ignore").result
     sys.exit(0 if res.wasSuccessful() else 1)

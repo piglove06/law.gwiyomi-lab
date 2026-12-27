@@ -523,6 +523,25 @@ _UNIT_WON = {"백만원": 1e6, "천만원": 1e7, "만원": 1e4, "억원": 1e8, "
 _MON_Q = re.compile(rf"(매출액?|매출금액|수입금액|총\s*매출|연\s*매출|자본금|공사금액|거래금액|공시지가|가액)[^.?\n]{{0,24}}?({_AMT})\s*원")
 
 
+def _pick_other_than(got: list, question: str) -> list:
+    """
+    [(묶음 제목, 줄)] 에 "제조업ㆍ가공업 외의 영업" 과 "제조업ㆍ가공업의 영업" 이 함께 있으면 질문이 그 업종이면 "외의" 를 뺍니다.
+    둘을 나란히 알려 줘도 두부 제조·가공업에 "외의" 줄을 읽었음(행6-02). 업종 낱말이 일부만 맞으면 고르지 않음.
+    """
+    nz = lambda x: re.sub(r"[\s·ㆍ,]+", "", str(x or ""))
+    q = nz(question)
+    for h, _ in got:
+        m = re.match(r"(?:[가-하]|\d{1,2})[.)]\s*(.+?)\s*외의\s", h)
+        if not m:
+            continue
+        kinds, base = re.findall(r"([가-힣]{2})업(?:자)?(?=[\sㆍ·,]|$)", m[1]), nz(m[1])
+        if not kinds or not any(o != h and "외의" not in o and base in nz(o) for o, _ in got):
+            continue
+        if all(w in q for w in kinds):                    # 업종을 안 밝힌 질문일 수 있어, 반대로 "외의" 만 남기지는 않음
+            return [x for x in got if x[0] != h]
+    return got
+
+
 def money_table_hint(question: str, context: str, full: dict = None) -> str:
     """
     "연간매출액(단위: 백만원)" 표에서 질문의 금액이 드는 줄을 업종 묶음별로 나란히. 단위 바꿔 읽기와 묶음 고르기를 자주 틀림(5억2천만원인 식품제조업에 다른 표의 78만원 — 행6-02).
@@ -560,10 +579,10 @@ def money_table_hint(question: str, context: str, full: dict = None) -> str:
             lo, lo_in, hi, hi_in = (float(r[1]), r[2] == "이상", float(r[3]), r[4] == "이하") if r[1] else (None, True, float(r[3]), r[4] == "이하") if r[3] else (float(r[5]), r[6] == "이상", None, True)
             x = v / unit
             if (lo is None or x > lo or lo_in and x == lo) and (hi is None or x < hi or hi_in and x == hi):
-                got.append(f"[{head[:60] or '표'}] \"{cells[col]}\" 줄 → {' / '.join(y for y in cells[col + 1:] if y)[:60]}" + (f"(단위: {val_unit})" if val_unit else ""))
+                got.append((head[:60] or "표", f"[{head[:60] or '표'}] \"{cells[col]}\" 줄 → {' / '.join(y for y in cells[col + 1:] if y)[:60]}" + (f"(단위: {val_unit})" if val_unit else "")))
         if got:
             u = next(k for k, y in _UNIT_WON.items() if y == unit)
-            out.append(f"- 「{name}」 {no}: {m[1]} {_won(v)}원 = {v / unit:g}{u} → " + " ; ".join(dict.fromkeys(got[:5])))
+            out.append(f"- 「{name}」 {no}: {m[1]} {_won(v)}원 = {v / unit:g}{u} → " + " ; ".join(dict.fromkeys(x for _, x in _pick_other_than(got, q)[:5])))
     return "\n".join(out[:2])
 
 

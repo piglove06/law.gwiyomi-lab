@@ -328,7 +328,7 @@ def sanction(question: str, context: str, today: D = None) -> str:
             "(개월로 정한 처분을 별표가 '1개월은 30일' 로 환산하라고 하면 그 날수로 센다)")
 
 
-def off_hint(concl: str, rows: str, user: str):
+def off_hint(concl: str, rows: str, user: str, body: str = ""):
     """결론의 기한이, 답이 쓴 기간("14일")으로 미리 센 어느 날짜와도 다르면 (적힌 날짜, 계산한 줄). 애매하면 None."""
     c = re.sub(r"\*\*|__", "", str(concl or ""))
     used = set(re.findall(r"(\d+)\s*일(?!\s*\()", re.sub(r"\d+\s*월\s*\d+\s*일", " ", c)))
@@ -341,6 +341,9 @@ def off_hint(concl: str, rows: str, user: str):
         d, start, ok = next(iter(ds)), (int(m[1]), int(m[2]), int(m[3])), ymd(ln)
         if start not in ymd(str(user or "") + c) and not re.search(rf"{start[1]}\s*월\s*{start[2]}\s*일", str(user or "")):
             continue
+        # 답이 스스로 "공휴일·토요일을 뺀다" 고 했으면 그렇게 센 날짜 하나만 맞음(행6-03: 빼야 할 날을 넣어 세고 1월 4일이라 함)
+        if "공휴일과 토요일을 뺀다고 정한" in ln and re.search(r"토요일[^.\n]{0,24}(?:빼|뺀|뺍|제외)|(?:빼|제외)[^.\n]{0,12}토요일", c + "\n" + str(body or "")):
+            ok = ymd(" ".join(re.findall(r"\*\*([^*]+)\*\*", ln))) or ok
         try:
             gap = (D(*d) - D(*start)).days
         except ValueError:

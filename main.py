@@ -1344,6 +1344,7 @@ def _key_lines(context: str, text: str, terms=()) -> str:
     """
     import math
     kws = _row_kw(text, terms)
+    kws = list(kws) + _joined_words(context, kws)
     units, cur = [], None                                 # [(이름, 줄들)]
     for ln in (context or "").split("\n"):
         m = _UNIT_HEAD_RE.match(ln)
@@ -1443,6 +1444,36 @@ def _lex_lines(f: dict, a: dict) -> tuple:
     return _LEX_CACHE.get(k) or ([], [], ([], [], [], [], []))
 
 
+SELECT_TOP = int(os.getenv("SELECT_TOP", "220"))
+_PF_NZ = re.compile(r"[\s·ㆍ「」\[\]]+")
+
+
+def _prefilter(question: str, terms, flat: list, top: int = 0) -> list:
+    """
+    조문 선별 LLM 에 보일 후보를 글자 두 글자 토막의 겹침(BM25, 제목은 더 침)으로 줄 세워 위에서부터 flat 의 번호를 돌려줍니다.
+    후보 제목 600여 개를 읽는 데 4초쯤 걸리는데, 맞은 답이 근거로 든 조문 195개가 모두 300위 안(99%가 200위 안)이었음.
+    """
+    import math
+    nz = lambda x: _PF_NZ.sub("", str(x or ""))
+    g2 = lambda t: {t[i:i + 2] for i in range(len(t) - 1)}
+    tm = " ".join(str(w) for w in terms or [])
+    tq = g2(nz(tm + " " + " ".join(rules.synonyms(question))))
+    q = g2(nz(question)) | tq
+    docs = []
+    for i, (f, a) in enumerate(flat):
+        ti, bo = nz(a.get("조문제목")), nz(a.get("별표전문") or a.get("조문내용"))[:6000]
+        docs.append((i, ti, bo, {b: bo.count(b) for b in q if b in bo}, {b for b in q if b in ti}))
+    n = len(docs) or 1
+    av = sum(len(d[2]) for d in docs) / n or 1
+    df = Counter(b for d in docs for b in set(d[3]) | d[4])
+    idf = {b: math.log(1 + (n - c + .5) / (c + .5)) for b, c in df.items()}
+    out = []
+    for i, _, bo, fr, ti in docs:
+        k = 1.2 * (.25 + .75 * len(bo) / av)
+        out.append((sum(idf[b] * v * 2.2 / (v + k) for b, v in fr.items()) + sum(idf[b] * (1.5 if b in tq else 1.0) for b in ti), -i))
+    return [-i for _, i in sorted(out, reverse=True)][:top or n]
+
+
 def _lex_warm(flat: list) -> None:
     """본문 줄 준비(별표 표 풀기 — 큰 법령군은 1초 넘게 걸림)를 조문 선별 LLM 을 기다리는 동안 미리 해 둡니다."""
     try:
@@ -1507,6 +1538,27 @@ def _best_notes_pos(t: str, keywords, default: int) -> int:
 _TABLE_OFF_RE = re.compile(r"(?:이|위)\s*표[는의를에]?[^.]{0,80}(?:적용하지|적용한다|제외)")
 
 
+def _joined_words(text: str, kws) -> list:
+    """
+    가운뎃점으로 묶어 적은 말에서 질문 낱말을 알아봄: "신호위반" → 글에 적힌 "신호·지시위반". 글에 그대로 있는 낱말은 건드리지 않음.
+    (시6-03: 이 줄이 낱말과 안 맞는다고 벌점표에서 빠져 "신호위반 벌점은 확인되지 않는다" 고 답함)
+    """
+    t = re.sub(r"\s+", "", str(text or ""))
+    if not re.search(r"[·ㆍ]", t):
+        return []
+    out = []
+    for k in kws or []:
+        w = re.sub(r"\s+", "", str(k))
+        if not re.fullmatch(r"[가-힣]{4,10}", w) or w in t:
+            continue
+        for n in range(2, len(w) - 1):
+            m = re.search(re.escape(w[:n]) + r"[·ㆍ](?:[가-힣]{1,8}[·ㆍ]){0,3}[가-힣]{1,8}" + re.escape(w[n:]), t)
+            if m and m[0] not in out:
+                out.append(m[0])
+                break
+    return out[:6]
+
+
 def _fit_keep_notes(text: str, limit: int, keywords=None) -> str:
     """
     limit 자 안으로 줄이되, 표 뒤의 **비고**(보정·예외·적용 범위)는 남깁니다.
@@ -1517,6 +1569,8 @@ def _fit_keep_notes(text: str, limit: int, keywords=None) -> str:
     t = str(text or "")
     if len(t) <= limit:
         return t
+    if keywords:
+        keywords = list(keywords) + _joined_words(t, keywords)
     long_ = len(t) > limit * BP_KW_RATIO
     mt = _NOTES_HEAD.search(t)
     i = mt.start() if mt else -1
@@ -1871,7 +1925,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.98"
+VERSION = "1.99"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -2811,7 +2865,7 @@ def _calc_claims(a: str, context: str, hint: str, user: str = "") -> list:
         out.append({"kind": "날짜", "quote": wrote, "warn": f"날짜와 요일이 맞지 않습니다: {wrote} 은(는) {wd}요일입니다.",
                     "fix": f"\"{wrote}\" 는 요일이 틀렸다({wd}요일). 날을 잘못 세었으니 다시 센다. " + ("서버가 계산한 아래 값에서 조문이 정한 셈 방법에 맞는 날짜를 그대로 쓴다: " + " / ".join(rows[:3])[:1200] if rows else "한 날씩 요일을 붙여 센다")})
     if not any(p["kind"] == "날짜" for p in out):
-        bad = datecalc.off_hint(concl, "\n".join(rows), user)
+        bad = datecalc.off_hint(concl, "\n".join(rows), user, a)
         if bad:
             out.append({"kind": "날짜", "quote": bad[0], "warn": f"서버가 센 날짜와 다릅니다: {bad[0]}.",
                         "fix": f"기한 {bad[0]} 은 어느 셈 방법으로도 나오지 않는다. 직접 다시 세지 말고, 서버가 계산한 아래 값에서 조문이 정한 셈 방법에 맞는 날짜를 그대로 쓴다: {bad[1]}"})
@@ -5659,7 +5713,10 @@ def _ask_sync(req: AskRequest, progress: list):
             _tk = {_law_key(x) for x, _ in _topics}
             if _picks:                                    # 목록에서 고른 법이 있으면 낱말 표는 보지 않음
                 _tk = {_law_key(x) for x, _ in _picks}
-            if _law_key(cand[0]) not in _tk | _llm_keys | _nqk:
+            _s1 = ai_score.get(ai_laws[0], 0.0) if ai_laws else 0.0
+            _dom1 = bool(ai_laws) and _law_key(cand[0]) == _law_key(ai_laws[0]) and _s1 >= LAW_DOM_SCORE \
+                and _s1 >= 3 * max([ai_score.get(b, 0.0) for b in ai_laws[1:]] or [0.0])      # 검색 1위가 압도적이면 그대로(정답 법과 같은 비율 97%)
+            if not _dom1 and _law_key(cand[0]) not in _tk | _llm_keys | _nqk:
                 # 검색만으로 1위가 된 법인데 LLM 도 주제 표도 가리키지 않음("구청 … 영업정지" → 주차장법)
                 _t0 = next((c for c in cand if _law_key(c) in _tk), _topics[0][0])
                 steps.append({"name": "주제 법령을 먼저", "detail": f"'{_t0}' 을(를) 먼저 봅니다 (검색 1위 '{cand[0]}' 은 주제·AI 추측 어디에도 없음)"})
@@ -6037,9 +6094,23 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             #   줄고 답이 틀려 되돌림 — 한도 안이면 줄마다 [법령명] 을 붙인 예전 표기가 더 잘 고름.
             groups, n_form, _form_ask = [], 0, bool(_FORM_ASK_RE.search(req.question))
             _how = os.getenv("SELECT_LIST", "title").strip().lower()      # full = 줄마다 법령명 / group = 법령명은 묶음 머리에 / title = 묶음 + 제목만
+            _top = None
+            _n_real = sum(1 for f, a_ in flat if _form_ask or not _is_form_article(a_, f))
+            if SELECT_TOP and _n_real > SELECT_TOP * 1.25 and not flags.has("select_top_off"):
+                try:
+                    _pool = [i for i, (f, a_) in enumerate(flat) if _form_ask or not _is_form_article(a_, f)]
+                    _top = {_pool[j] for j in _prefilter(req.question, _q_terms(steps), [flat[i] for i in _pool], SELECT_TOP)}
+                    _hk0 = {(_law_key(l), str(j or "").strip().lstrip("0"), str(g or "").strip().lstrip("0")) for l, j, g in ai_hits or []}
+                    _top |= {i for i in _pool if (_law_key(flat[i][0]["name"]), str(flat[i][1].get("조문번호") or "").strip().lstrip("0"),
+                                                  str(flat[i][1].get("조문가지번호") or "").strip().lstrip("0")) in _hk0 and flat[i][1].get("조문번호")}
+                except Exception as e:                    # noqa: BLE001
+                    applog.warn(f"후보 줄이기 실패 — 모두 보여 줍니다: {type(e).__name__}: {e}")
+                    _top = None
             for i, (f, a_) in enumerate(flat):
                 if not _form_ask and _is_form_article(a_, f):
                     n_form += 1
+                    continue
+                if _top is not None and i not in _top:
                     continue
                 if not groups or groups[-1][0] != f["name"]:
                     groups.append((f["name"], []))
@@ -6059,6 +6130,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             steps.append({"name": "선별 목록",
                           "detail": f"{sum(len(ls) for _, ls in groups)}개 조문 · 법령 {len(groups)}개"
                                     + (f" · 양식 {n_form}개 제외" if n_form else "")
+                                    + (f" · 질문과 글자가 겹치는 순으로 {_n_real}개 중에서 추림" if _top is not None else "")
                                     + (f" · {n_full:,}토큰 > 한도 {lim:,} — 법령명 묶음 표기로 {n_sel:,}토큰"
                                        if n_full > lim else f" · {n_sel:,}토큰")})
             if n_sel > lim and len(groups) > 1:
@@ -6566,19 +6638,21 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         context, n_laws = _assemble(keep)
         n_tok = ai_client.count_tokens(context)
         dropped = []
-        def _shrink(cands, to=BP_SHRINK_CHARS):
-            """별표를 덜 중요한 것부터 하나씩 줄여 예산에 맞으면 멈춥니다. 줄인 개수를 돌려줍니다."""
+        def _shrink(cands, to=BP_SHRINK_CHARS, just=False):
+            """별표를 덜 중요한 것부터 하나씩 줄여 예산에 맞으면 멈춥니다. just 면 to 까지 다 줄이지 않고 넘치는 만큼만. 줄인 개수를 돌려줍니다."""
             nonlocal context, n_laws, n_tok
             n, est = 0, n_tok
             for j in cands:
                 if est <= budget:
                     break
-                u = keep[j]
+                u, to_ = keep[j], to
+                if just:
+                    to_ = max(to, len(u[2]) - int((est - budget) * len(u[2]) / max(1, ai_client.count_tokens(u[2])) * 1.2) - 40)
                 b0, b1 = full_bp.get(id(u[1]), ("", ""))
                 if b0 and b0 in u[2]:
-                    short = u[2].replace(b0, _fit_keep_notes(b1, max(800, to - len(u[2]) + len(b0)), row_kw or None), 1)
+                    short = u[2].replace(b0, _fit_keep_notes(b1, max(800, to_ - len(u[2]) + len(b0)), row_kw or None), 1)
                 else:
-                    short = _fit_keep_notes(u[2], to, row_kw or None)
+                    short = _fit_keep_notes(u[2], to_, row_kw or None)
                 est -= ai_client.count_tokens(u[2]) - ai_client.count_tokens(short)
                 keep[j] = (u[0], u[1], short)
                 n += 1
@@ -6608,11 +6682,14 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             _long_bp = sorted((j for j, u in enumerate(keep) if _is_bp(u) and len(u[2]) > BP_SHRINK_CHARS),
                               key=lambda j: (-bp_ord.get(id(keep[j][1]), 98), -prio.get(id(keep[j][1]), 999.0)))
             before_tok = n_tok
-            shrunk = _shrink([j for j in _long_bp if len(keep[j][2]) > BP_CTX_CHARS], BP_CTX_CHARS)      # 조금 넘친 것이면 3,500자로 충분(첫째 별표는 맨 나중)
-            shrunk = max(shrunk, _shrink(_long_bp[:max(0, len(_long_bp) - BP_KEEP_FULL)]))
+            _less = _long_bp[:max(0, len(_long_bp) - BP_KEEP_FULL)]
+            shrunk = _shrink([j for j in _less if len(keep[j][2]) > BP_CTX_CHARS], BP_CTX_CHARS)      # 조금 넘친 것이면 3,500자로 충분
+            shrunk = max(shrunk, _shrink(_less))
+            # 첫째 별표는 맨 나중에, 넘치는 만큼만(시6-03: 벌점표를 3,500자로 줄여 정지 일수 줄이 빠짐)
+            shrunk += _shrink([j for j in _long_bp[len(_less):] if len(keep[j][2]) > BP_CTX_CHARS], BP_CTX_CHARS, just=True)
             if shrunk:
                 steps.append({"name": "별표 축약",
-                              "detail": f"예산 {budget:,}토큰 초과 — 별표 {len(_long_bp)}개 중 {shrunk}개를 3,500자·1,800자로 줄임(비고 유지) "
+                              "detail": f"예산 {budget:,}토큰 초과 — 별표 {len(_long_bp)}개 중 {shrunk}개를 줄임(비고 유지, 첫째 별표는 넘친 만큼만) "
                                         f"{before_tok:,} → {n_tok:,}토큰"})
         if n_tok > budget:
             pos = {id(u[1]): i for i, u in enumerate(keep)}
