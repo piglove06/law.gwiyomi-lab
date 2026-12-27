@@ -1354,6 +1354,13 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 
 ## kv_reuse.py
 
+### kv_reuse.py :: before_other
+- 슬롯(하나)을 다른 프롬프트가 덮어쓰기 직전에 부름. `_STATE["live"]` = 지금 슬롯 앞부분에 있는 조문 묶음의 해시. 아직 쓸 묶음(`need`)이고 파일이 없을 때만 저장. **조문 묶음이 아닌 LLM 호출을 새로 만들면 LOCK 안에서 이것을 먼저 불러야 함**(`_prefix_parts`, `ai_client._call_local` 이 부름).
+- `ctx_done` 은 최종 답이 나간 뒤 `_ask_logged` 가 부름. 되묻기로 끝난 라운드에서는 부르지 않아 다음 라운드가 다시 씀.
+
+### kv_reuse.py :: _check_live
+- 이어 쓴 호출의 재사용 토큰이 묶음의 70% 아래면 어긋난 것으로 봄(다른 프로세스 — `eval_run --lab` — 가 슬롯을 썼거나, LLM 이 다시 떴거나, 되감기 지점이 없음). 답은 그대로 나오고 다시 읽느라 느릴 뿐임.
+
 ### kv_reuse.py :: SLOT_DIR
 - 앞부분 상태 파일이 저장되는 곳(llm_start.bat 의 `--slot-save-path _cache\slots`).
 

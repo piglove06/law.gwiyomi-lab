@@ -1871,7 +1871,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "1.97"
+VERSION = "1.98"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -4996,6 +4996,7 @@ def _ask_logged(req: AskRequest, progress: list):
                 summary = f"결과: {ans[:60]}"
             if result.get("warnings"):
                 summary += f" · 경고 {len(result['warnings'])}건"
+            ai_client.kv_reuse.ctx_done()
             applog.end(sess, summary=summary)
         else:
             applog.clear()
@@ -6669,6 +6670,46 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                        - TAIL_RESERVE - min(ai_client.MAXTOK_ANSWER, ANSWER_RESERVE) - 96)
         _shared = (_budget0, _ctx_n0) + _fit_ctx(_budget0, _ctx_n0)
 
+    _pre_cases, _early_ci, _cands = None, [], []
+
+    def _cases_llm():
+        """같은 쟁점의 해석례 고르기 + 본문 대조(LLM 두 번). (화면에 보일 것, 답변에 넣을 것)"""
+        nonlocal _cands
+        _tw0 = next((s_.get("detail", {}).get("용어", []) for s_ in steps
+                     if s_.get("name") == "검색어 변환" and isinstance(s_.get("detail"), dict)), [])
+        if _case_fut is not None:
+            try:
+                _cands = _case_fut.result(timeout=20)
+            except Exception as e:                    # noqa: BLE001
+                # 시간 초과·오류면 다시 찾지 않고 건너뜀(같은 검색이 백그라운드에서 아직 도는 중일 수 있음)
+                applog.warn(f"참고 사례 후보(미리 찾기) 실패 — 이번 답변에는 넣지 않습니다: {e}")
+                _cands = []
+        else:
+            _cands = _case_candidates(req.question, _tw0, found)
+        _pre = _case_finalize(req.question + (f"\n(확인된 조건: {answered})" if answered else ""), _cands)
+        _ci = _pre.get("items") or []
+        if _ci:
+            _keep = ai_client.confirm_cases(req.question, _ci)
+            if _keep is None:
+                steps.append({"name": "참고 해석례 확인", "detail": "본문 대조 실패 — 답변에는 넣지 않고 화면에만 표시"})
+                _ci = []
+            else:
+                _n0 = len(_ci)
+                _ci = [_ci[k] for k in _keep]
+                _ci.sort(key=lambda c: c.get("kind") != "법제처 법령해석")      # 법제처 해석을 앞에(둘만 넣고, 다르면 이쪽을 따르게)
+                _pre = {"items": _ci, "detail": (_pre.get("detail", "") +
+                                                       f" → 본문 대조 {_n0}건 중 {len(_ci)}건")}
+                steps.append({"name": "참고 해석례 확인", "detail": f"본문 대조 — {_n0}건 중 {len(_ci)}건 같은 쟁점"})
+        return _pre, _ci
+
+    if RELATED_CASES and CASE_IN_ANSWER and _shared is not None and ai_client.kv_reuse.KV_LIVE:
+        # 조문 묶음을 읽기 전에 해 둠 — 되묻기 판단 → 답 → 검토가 이어져야 읽은 상태를 파일로 옮기지 않음(문항당 3초쯤)
+        try:
+            _pre_cases, _early_ci = _cases_llm()
+        except Exception as e:                            # noqa: BLE001
+            applog.warn(f"참고 해석례(미리) 실패 — 답변 전에 다시 합니다: {e}")
+            _pre_cases, _early_ci = None, []
+
     if not req.skip_clarify and req.round == 0 and not it.needs_facts:
         steps.append({"name": "되묻기 생략",
                       "detail": f"질문 유형 '{it.label}' — 사례 사실 없이 답할 수 있음"})
@@ -6794,34 +6835,13 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         _hint += _history_block(req.question, use, prio, bp_kw, steps, answered or "")
     except Exception as e:                                # noqa: BLE001
         applog.warn(f"개정 이력 비교 실패 — 건너뜁니다: {e}")
-    _pre_cases, _cands = None, []
+    _ci = []
     if RELATED_CASES and CASE_IN_ANSWER:
         try:
-            _tw0 = next((s_.get("detail", {}).get("용어", []) for s_ in steps
-                         if s_.get("name") == "검색어 변환" and isinstance(s_.get("detail"), dict)), [])
-            if _case_fut is not None:
-                try:
-                    _cands = _case_fut.result(timeout=20)
-                except Exception as e:                    # noqa: BLE001
-                    # 시간 초과·오류면 다시 찾지 않고 건너뜀(같은 검색이 백그라운드에서 아직 도는 중일 수 있음)
-                    applog.warn(f"참고 사례 후보(미리 찾기) 실패 — 이번 답변에는 넣지 않습니다: {e}")
-                    _cands = []
+            if _pre_cases is None:
+                _pre_cases, _ci = _cases_llm()
             else:
-                _cands = _case_candidates(req.question, _tw0, found)
-            _pre_cases = _case_finalize(req.question + (f"\n(확인된 조건: {answered})" if answered else ""), _cands)
-            _ci = _pre_cases.get("items") or []
-            if _ci:
-                _keep = ai_client.confirm_cases(req.question, _ci)
-                if _keep is None:
-                    steps.append({"name": "참고 해석례 확인", "detail": "본문 대조 실패 — 답변에는 넣지 않고 화면에만 표시"})
-                    _ci = []
-                else:
-                    _n0 = len(_ci)
-                    _ci = [_ci[k] for k in _keep]
-                    _ci.sort(key=lambda c: c.get("kind") != "법제처 법령해석")      # 법제처 해석을 앞에(둘만 넣고, 다르면 이쪽을 따르게)
-                    _pre_cases = {"items": _ci, "detail": (_pre_cases.get("detail", "") +
-                                                           f" → 본문 대조 {_n0}건 중 {len(_ci)}건")}
-                    steps.append({"name": "참고 해석례 확인", "detail": f"본문 대조 — {_n0}건 중 {len(_ci)}건 같은 쟁점"})
+                _ci = _early_ci
             if _ci:
                 _hint += ("\n\n[참고 해석례 — 서버가 법제처에서 가져온 실제 법령해석·부처 해석·판례이고, 이 질문과 같은 쟁점이다. 근거 조문은 [조문 원문]에서 든다.\n"
                           "① 회답이 근거로 든 조문 문구가 지금 [조문 원문]에도 그대로 있으면 **회답의 결론이 이 질문의 답이다.** 【결론】을 회답과 같은 방향으로 쓰고 "

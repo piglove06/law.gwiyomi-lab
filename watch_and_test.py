@@ -165,6 +165,17 @@ def changed_files() -> list[str]:
         return []
 
 
+def release_title() -> str:
+    """CHANGELOG.md 맨 위 버전 제목("v1.98 — 읽은 상태를 …"). 날짜는 커밋에 있으므로 뺍니다. 못 읽으면 ""."""
+    import re
+    try:
+        with open(os.path.join(HERE, "CHANGELOG.md"), encoding="utf-8", errors="replace") as f:
+            m = re.search(r"(?m)^## (v[\d.]+)\s*—\s*(?:\d{4}-\d\d-\d\d\s*—\s*)?(.+)$", f.read(20000))
+        return f"{m[1]} — {m[2].strip()[:80]}" if m else ""
+    except OSError:
+        return ""
+
+
 def auto_message(files: list[str]) -> str:
     """
     바뀐 파일을 보고 커밋 메시지를 짓습니다.
@@ -197,6 +208,10 @@ def auto_message(files: list[str]) -> str:
     else:
         head = "chore: 변경 사항 저장"
 
+    if "CHANGELOG.md" in names and kinds & {"src", "ui"}:      # 새 버전 — 파일 이름 대신 무엇을 바꿨는지
+        title = release_title()
+        if title:
+            return title
     shown = ", ".join(sorted(set(names))[:5])
     if len(set(names)) > 5:
         shown += f" 외 {len(set(names)) - 5}개"
@@ -444,9 +459,10 @@ def main() -> int:
                 continue
 
             rc, path, out = run_eval(args.base, run_extra)
+            suffix = "[실험]" if "--lab" in run_extra else eval_score(out)      # --lab 은 점수가 없어 "[eval 실패]" 로 적히던 것
             run_extra = []
             if not args.no_commit:
-                git_commit_push(push=not args.no_push, suffix=eval_score(out))
+                git_commit_push(push=not args.no_push, suffix=suffix)
             prev = snapshot()
             last_status, status_since = git_status(), time.time()
             log(f"완료 (종료코드 {rc}) → _eval\\latest.md")

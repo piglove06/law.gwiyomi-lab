@@ -252,6 +252,7 @@ def complete(parts: list, temperature: float, max_tokens: int, stage: str, schem
     body.update(extra or {})
     t0 = time.time()
     url = f"{_root()}/completion"
+    live, _STATE["live"] = _STATE.get("live"), ""        # 도중에 실패하면 슬롯을 믿지 않음
     if on_text is not None:
         d = _stream(url, body, on_text)
         if d.get("_status") and body.get("grammar") and ai_client.grammar_rejected(d["_status"], d["_body"]):
@@ -272,6 +273,8 @@ def complete(parts: list, temperature: float, max_tokens: int, stage: str, schem
     prompt_n = int(tm.get("prompt_n") or d.get("tokens_evaluated") or 0)
     pred = int(tm.get("predicted_n") or d.get("tokens_predicted") or 0)
     finish = "length" if max_tokens and (d.get("stop_type") == "limit" or d.get("truncated")) else "stop"
+    _STATE["live"] = live
+    _check_live(cache_n)
     ai_client._llm_health(True)
     applog.llm(stage, prompt_n + cache_n, pred, time.time() - t0, finish=finish,
                tps=tm.get("predicted_per_second"),
@@ -289,6 +292,48 @@ def _save_slot(name: str) -> None:
 
 def _load_slot(name: str) -> bool:
     return _post(f"{_root()}/slots/0?action=restore", json={"filename": name}, timeout=60).status_code < 400
+
+
+# ── 조문 묶음 상태를 메모리에서 이어 쓰기 (v1.98) ──────────────
+#   llama-server 는 읽은 상태의 되감기 지점(context checkpoint)을 메모리에 둠. 조문 묶음을 읽은 뒤 같은 묶음을 쓰는 호출(되묻기 → 답 → 검토)이
+#   이어지면 파일 없이 그 지점으로 돌아감. 전에는 문항마다 상태(560~800MB)를 파일로 한 번 쓰고 두 번 읽어 3초쯤 걸렸음.
+#   다른 프롬프트가 슬롯을 덮어쓸 때만, 아직 쓸 묶음이면 그때 저장함.
+KV_LIVE = os.getenv("KV_LIVE", "1") != "0"
+
+
+def _live_on() -> bool:
+    return KV_LIVE and time.time() - _STATE.get("live_off_t", 0.0) > 3600
+
+
+def before_other() -> None:
+    """조문 묶음이 아닌 프롬프트를 보내기 직전에(LOCK 안에서) 부릅니다. 아직 쓸 묶음의 상태가 슬롯에만 있으면 파일로 저장합니다."""
+    k, _STATE["live"] = _STATE.get("live"), ""
+    st = _CTX.get(k) if k else None
+    if st and st.get("need") and not st["file"]:
+        try:
+            _save_slot(f"pfx_ctx_{k}.bin")
+            st["file"] = f"pfx_ctx_{k}.bin"
+        except Exception as e:                           # noqa: BLE001
+            applog.warn(f"KV 조문 묶음 저장 실패 — 다음에 다시 읽습니다: {type(e).__name__}: {e}")
+
+
+def ctx_done() -> None:
+    """이 질문(스레드)의 답이 끝남 — 조문 묶음 상태를 더 지키지 않아도 됩니다. 되묻기로 끝난 라운드에서는 부르지 않습니다."""
+    st = _CTX.get(getattr(_TL, "ctx", None) or "")
+    if st:
+        st["need"] = False
+
+
+def _check_live(cache_n: int) -> None:
+    """이어 쓰기로 보낸 호출이 정말 앞부분을 다시 썼는지. 세 번 어긋나면(서버가 되감지 못함) 한 시간 동안 예전처럼 파일을 씀."""
+    want, _TL.expect = getattr(_TL, "expect", 0), 0
+    if not want or cache_n >= want * 0.7:
+        return
+    _STATE["live"] = ""
+    _STATE["live_miss"] = _STATE.get("live_miss", 0) + 1
+    applog.warn(f"KV 이어 쓰기 어긋남 — {want:,}토큰 중 {cache_n:,}토큰만 재사용({_STATE['live_miss']}번째)")
+    if _STATE["live_miss"] >= 3:
+        _STATE.update(live_off_t=time.time(), live_miss=0)
 
 
 def ctx_prefix(full: str) -> str:
@@ -347,13 +392,21 @@ def _ctx_parts(text: str, rest: str) -> list:
     _CTX.move_to_end(key)
     while len(_CTX) > max(1, SLOT_KEEP):
         _CTX.popitem(last=False)
+    _TL.ctx = key
+    st["need"] = True
+    if _live_on() and _STATE.get("live") == key:         # 바로 앞 호출도 이 묶음 — 슬롯에 그대로 있음
+        _TL.expect = len(st["ids"])
+        return list(st["ids"]) + [rest]
+    before_other()
     if not (st["file"] and _load_slot(st["file"])):      # 파일이 지워졌거나 LLM 이 다시 떴으면 새로 읽음
         st["file"] = ""
         if rules:
             _load_rules(rules)
         complete(list(st["ids"]), 0.0, 0, "ctx_pfx", slot=0)
-        _save_slot(f"pfx_ctx_{key}.bin")
-        st["file"] = f"pfx_ctx_{key}.bin"
+        if not _live_on():
+            _save_slot(f"pfx_ctx_{key}.bin")
+            st["file"] = f"pfx_ctx_{key}.bin"
+    _STATE["live"] = key
     return list(st["ids"]) + [rest]
 
 
@@ -364,6 +417,7 @@ def _prefix_parts(stage: str, full: str):
     잠금(LOCK) 안에서 불러야 합니다.
     """
     if stage not in PREFIX_STAGES or not _prefix_enabled():
+        before_other()
         return [full], False
     ctx = ctx_prefix(full) if not flags.has("kv_ctx_off") else ""
     if ctx:
@@ -374,6 +428,7 @@ def _prefix_parts(stage: str, full: str):
             applog.warn(f"KV 조문 묶음 저장·복원 건너뜀(1시간 뒤 다시 — llama-server 를 --slot-save-path 로 띄웠는지 확인): "
                         f"{type(e).__name__}: {e}")
             return [full], False
+    before_other()
     if stage in ("review", "edit"):                      # 예전 순서(prompt_legacy)에서는 검토에 고정 앞부분이 거의 없음
         return [full], False
     st = _PFX.setdefault(stage, {"last": "", "text": "", "ids": None, "file": ""})

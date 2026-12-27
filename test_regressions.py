@@ -1462,11 +1462,12 @@ class V173Grading(unittest.TestCase):
 
 class V174SharedContext(unittest.TestCase):
     """되묻기·답변·검토·다시 쓰기가 조문 묶음을 한 번만 읽고 그 상태를 나눠 씀. 가짜 llama-server 는 Qwen 하이브리드처럼
-    '슬롯 내용 전체가 새 프롬프트의 앞부분일 때만' 재사용합니다."""
+    '슬롯 내용 전체가 새 프롬프트의 앞부분일 때' 또는 되감기 지점(checkpoint)까지만 재사용합니다."""
 
     class Server:
         def __init__(self):
             self.slot, self.files, self.read, self.prompts, self.lose = [], {}, 0, [], False
+            self.ck, self.use_ck, self.saves = [], True, 0
 
         def post(self, url, json=None, timeout=None, **kw):
             import httpx
@@ -1477,16 +1478,19 @@ class V174SharedContext(unittest.TestCase):
             if url.endswith("/tokenize"):
                 return ok({"tokens": [ord(c) for c in json["content"]]})
             if "action=save" in url:
-                self.files[json["filename"]] = list(self.slot)
+                self.files[json["filename"]] = (list(self.slot), list(self.ck))
+                self.saves += 1
                 return ok({})
             if "action=restore" in url:
                 if self.lose or json["filename"] not in self.files:
                     return ok({"error": "x"}, 400)
-                self.slot = list(self.files[json["filename"]])
+                self.slot, self.ck = map(list, self.files[json["filename"]])
                 return ok({})
             p = json["prompt"]
             toks = [ord(c) for c in p] if isinstance(p, str) else [t for x in p for t in ([x] if isinstance(x, int) else map(ord, x))]
-            hit = len(self.slot) if self.slot == toks[:len(self.slot)] else 0
+            same = next((i for i, (a, b) in enumerate(zip(self.slot, toks)) if a != b), min(len(self.slot), len(toks)))
+            hit = len(self.slot) if self.slot == toks[:len(self.slot)] else max([c for c in self.ck if c <= same] or [0]) if self.use_ck else 0
+            self.ck = [c for c in self.ck if c <= hit] + [len(toks) - 4]
             self.read += len(toks) - hit
             if json["n_predict"]:
                 self.prompts.append("".join(map(chr, toks)))
@@ -1500,7 +1504,8 @@ class V174SharedContext(unittest.TestCase):
         self.keep = (ai_client.HTTP, dict(kv_reuse._STATE), kv_reuse.SLOT_DIR, ai_client.applog.emit, ai_client._llm_health)
         ai_client.HTTP, kv_reuse.SLOT_DIR = self.srv, tempfile.mkdtemp()
         ai_client.applog.emit, ai_client._llm_health = (lambda *a, **k: None), (lambda ok, why="": None)
-        kv_reuse._STATE.update(tpl=None, tpl_fail_t=0.0, eog=None, slots_ok=None, slots_fail_t=0.0)
+        kv_reuse._STATE.update(tpl=None, tpl_fail_t=0.0, eog=None, slots_ok=None, slots_fail_t=0.0, live="", live_miss=0, live_off_t=0.0)
+        kv_reuse._TL.ctx, kv_reuse._TL.expect = "", 0
         kv_reuse._CTX.clear()
         kv_reuse._PFX.clear()
 
@@ -1512,9 +1517,11 @@ class V174SharedContext(unittest.TestCase):
 
     CTX = "제1조(목적) 이 법은 시험용이다.\n" * 200
 
-    def _round(self, ctx):
+    def _round(self, ctx, other=True):
         self.kv.prefix_call(ai_client.clarify_prompt("R", "질문", "(없음)", ctx), 0, 50, "clarify")
-        self.srv.slot = [9, 9]                            # 다른 단계(사례 고르기 등)가 슬롯을 덮어씀
+        if other:                                         # 다른 단계(사례 고르기 등)가 슬롯을 덮어씀
+            self.kv.before_other()
+            self.srv.slot, self.srv.ck = [9, 9], []
         self.kv.answer_call(ai_client.answer_prompt("질문", ctx), 0, 50)
         self.kv.prefix_call(ai_client.review_prompt("질문", "답", ctx), 0, 50, "review")
         self.kv.answer_call(ai_client.answer_prompt("질문\n[검토 의견] 고칠 것", ctx), 0, 50)
@@ -1525,6 +1532,39 @@ class V174SharedContext(unittest.TestCase):
         self.assertEqual(len(self.srv.prompts), 4)
         total = sum(map(len, self.srv.prompts))
         self.assertGreaterEqual(total - self.srv.read, 3 * block - 5)       # 네 번 중 세 번은 묶음을 다시 읽지 않음
+
+    def test_no_file_when_nothing_interrupts(self):
+        """v1.98 — 되묻기 → 답 → 검토 → 다시 쓰기가 이어지면 상태 파일(560~800MB)을 쓰지도 읽지도 않음."""
+        n0 = self.srv.saves
+        self._round(self.CTX, other=False)
+        rules = 1 if ai_client.layout() == "rules_first" else 0
+        self.assertEqual(self.srv.saves - n0, rules)      # 지시문 상태만 한 번
+        total = sum(map(len, self.srv.prompts))
+        self.assertGreaterEqual(total - self.srv.read, 3 * len(ai_client.ctx_block(self.CTX)) - 20)
+        self.kv.ctx_done()
+        self.kv.before_other()                            # 답이 끝난 묶음은 저장하지 않음
+        self.assertEqual(self.srv.saves - n0, rules)
+
+    def test_two_questions_at_once(self):
+        """다른 질문이 끼어들어도 앞 질문의 묶음을 잃지 않음."""
+        a, b = self.CTX * 8, self.CTX.replace("시험용", "다른 법") * 8
+        self.kv.prefix_call(ai_client.clarify_prompt("R", "질문", "(없음)", a), 0, 50, "clarify")
+        self.kv.prefix_call(ai_client.clarify_prompt("R", "질문", "(없음)", b), 0, 50, "clarify")
+        r0 = self.srv.read
+        self.kv.answer_call(ai_client.answer_prompt("질문", a), 0, 50)
+        self.kv.answer_call(ai_client.answer_prompt("질문", b), 0, 50)
+        self.assertLess(self.srv.read - r0, len(ai_client.ctx_block(a)))
+
+    def test_server_without_checkpoints(self):
+        """되감지 못하는 서버면 세 번 어긋난 뒤 예전처럼 파일을 씀. 답은 그동안에도 나옴."""
+        self.srv.use_ck, big = False, self.CTX * 12
+        self._round(big, other=False)
+        self._round(big.replace("시험용", "둘째"), other=False)
+        self.assertFalse(self.kv._live_on())
+        n0, r0 = self.srv.saves, self.srv.read
+        self._round(big.replace("시험용", "셋째"), other=False)
+        self.assertEqual(self.srv.saves - n0, 1)
+        self.assertLess(self.srv.read - r0, 2 * len(ai_client.ctx_block(big)))
 
     def test_model_sees_the_same_text(self):
         self._round(self.CTX)
@@ -3434,6 +3474,18 @@ class V197Tests(unittest.TestCase):
         self.assertEqual(main._stale_follow("【결론】\n양수인에게는 원상회복을 명할 수 없습니다.", [c], [law])[0]["kind"], "개정전해석")
         self.assertEqual(main._stale_follow("【결론】\n양수인에게도 원상회복을 명할 수 있습니다.", [c], [law]), [])
         self.assertEqual(main._stale_follow("【결론】\n명할 수 없습니다.", [], [law]), [])
+
+
+class V198Tests(unittest.TestCase):
+    def test_commit_title_says_what_changed(self):
+        """커밋 제목이 "fix: 소스 수정 (파일 이름…)" 뿐이라 이력에서 버전을 알 수 없었음."""
+        import watch_and_test as w
+        t = w.release_title()
+        self.assertRegex(t, r"^v\d+\.\d+ — \S")
+        self.assertEqual(t.split(" ")[0], "v" + main.VERSION)          # CHANGELOG 맨 위가 지금 버전
+        self.assertEqual(w.auto_message(["CHANGELOG.md", "main.py"]), t)
+        self.assertTrue(w.auto_message(["main.py"]).startswith("fix: 소스 수정"))
+        self.assertTrue(w.auto_message(["CHANGELOG.md"]).startswith("docs:"))
 
 
 if __name__ == "__main__":

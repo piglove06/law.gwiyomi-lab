@@ -731,6 +731,7 @@ def _call_local(prompt: str, temperature: float, model: str,
     who = "Ollama" if LOCAL_SERVER == "ollama" else "llama-server"
     try:
         with kv_reuse.LOCK:
+            kv_reuse.before_other()
             resp = HTTP.post(url, json=payload, timeout=LOCAL_TIMEOUT)
         resp.raise_for_status()
     except httpx.ConnectError as e:
