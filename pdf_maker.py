@@ -27,7 +27,11 @@ from reportlab.platypus import (
     Paragraph,
     SimpleDocTemplate,
     Spacer,
+    Table,
+    TableStyle,
 )
+
+import bp_view
 
 _FONT_CANDIDATES = [
     ("MalgunGothic", r"C:\Windows\Fonts\malgun.ttf",
@@ -114,6 +118,8 @@ def _styles():
         "art": ParagraphStyle("a", fontName=f, fontSize=9, leading=15,
                               textColor=colors.HexColor(ink),
                               leftIndent=8, spaceAfter=2),
+        "cell": ParagraphStyle("cl", fontName=f, fontSize=8, leading=11.5,
+                               textColor=colors.HexColor(ink)),
         "warn": ParagraphStyle("w", fontName=f, fontSize=8.5, leading=13,
                                textColor=colors.HexColor(seal),
                                borderPadding=4, spaceBefore=10),
@@ -158,6 +164,57 @@ def cite_key(law: dict, a: dict) -> str:
         return f'{law.get("name", "")}|{a["조문번호"]}|{a.get("조문가지번호") or ""}'
     m = _BP_TITLE.match(str(a.get("조문제목") or ""))
     return f'{law.get("name", "")}|{m.group(1)}' + (f' {m.group(2)}' if m.group(2) else "") if m else ""
+
+
+def _bp_flow(text: str, st: dict, width: float) -> list:
+    """별표 원문 → 글과 진짜 표(화면과 같은 bp_view.parse). 한 쪽에 안 들어가는 칸이 있으면 그 표는 행마다 글로 풀어 씁니다."""
+    out = []
+    for x in bp_view.parse(text):
+        if x["t"] != "table":
+            for ln in x["x"].split("\n") if x["t"] == "pre" else [x["x"]]:
+                if ln.strip():
+                    out.append(Paragraph(_esc(ln), st["art"]))
+            continue
+        rows, nc = x["rows"], 0
+        taken, data, spans = set(), [], []
+        for r, row in enumerate(rows):
+            c, line = 0, {}
+            for cell in row:
+                while (r, c) in taken:
+                    c += 1
+                for dr in range(cell["r"]):
+                    for dc in range(cell["c"]):
+                        taken.add((r + dr, c + dc))
+                line[c] = cell
+                if cell["r"] > 1 or cell["c"] > 1:
+                    spans.append(("SPAN", (c, r), (c + cell["c"] - 1, r + cell["r"] - 1)))
+                c += cell["c"]
+            nc = max([nc] + [k[1] + 1 for k in taken])
+            data.append(line)
+        # 열 폭: 그 열에만 있는 칸의 글자 수에 맞춰 나눔(너무 좁거나 넓지 않게)
+        need = [4.0] * nc
+        for line in data:
+            for c, cell in line.items():
+                w = max((bp_view._wid(t) for t in cell["x"].split("\n")), default=0) / cell["c"]
+                for k in range(c, c + cell["c"]):
+                    need[k] = max(need[k], min(w, 44))
+        ws = [width * n / sum(need) for n in need]
+        sty = st["cell"]
+        para = lambda t: Paragraph(_esc(t).replace("\n", "<br/>"), sty)
+        body = [[para(line[c]["x"]) if c in line else "" for c in range(nc)] for line in data]
+        tall = any(p.wrap(sum(ws[c:c + line[c]["c"]]) - 8, 10000)[1] > 600 for line, row in zip(data, body) for c, p in enumerate(row) if c in line) \
+            or any(cell["r"] > 25 for line in data for cell in line.values())
+        if tall:                                          # reportlab 은 한 쪽보다 큰 칸을 나누지 못함
+            for line in data:
+                out.append(Paragraph(_esc(" | ".join(v["x"].replace("\n", " ") for v in line.values() if v["x"])), st["art"]))
+            continue
+        t = Table(body, colWidths=ws, repeatRows=x["head"])
+        t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#b9b5a6")), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                               ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                               ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]
+                              + ([("BACKGROUND", (0, 0), (-1, x["head"] - 1), colors.HexColor("#f3f0e4"))] if x["head"] else []) + spans))
+        out += [Spacer(1, 2 * mm), t, Spacer(1, 2 * mm)]
+    return out
 
 
 def build(payload: dict) -> bytes:
@@ -252,6 +309,12 @@ def build(payload: dict) -> bytes:
                 if label:
                     story.append(Paragraph(f'<font name="{fb}">{_esc(label)}</font>',
                                            st["citen"]))
+                if a.get("구분") == "별표":
+                    try:
+                        story += _bp_flow(a.get("조문내용", ""), st, doc.width)
+                        continue
+                    except Exception:                     # noqa: BLE001  표를 못 그리면 아래에서 글로
+                        pass
                 for ln in _split_hang(a.get("조문내용", "")):
                     story.append(Paragraph(_esc(ln), st["art"]))
             story.append(Spacer(1, 3 * mm))

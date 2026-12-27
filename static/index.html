@@ -157,6 +157,15 @@
   .art.bp{background:#fbfaf4;border-left:2px solid #c9a227;padding-left:9px}
   .art.bp b{color:#7a6410}
   .art .dl{font-size:11.5px;color:var(--accent);margin-left:7px}
+  .bpbox .law-body{max-height:72vh}
+  .bpbody{font-family:-apple-system,"Segoe UI","Malgun Gothic",sans-serif;font-size:13px;line-height:1.65;margin-top:6px}
+  .bpbody p{margin:4px 0;word-break:keep-all;overflow-wrap:anywhere}
+  .bpbody .d1{padding-left:1em}.bpbody .d2{padding-left:2em}.bpbody .d3{padding-left:3em}
+  .bpwrap{overflow-x:auto;margin:8px 0}
+  .bpt{border-collapse:collapse;min-width:60%;font-size:12.5px;line-height:1.5;background:#fff}
+  .bpt td,.bpt th{border:1px solid #cfcbbd;padding:5px 8px;vertical-align:middle;white-space:pre-line;word-break:keep-all;overflow-wrap:anywhere;text-align:left;font-weight:400}
+  .bpt th{background:#f3f0e4;font-weight:700;text-align:center}
+  .bpbody pre{font-family:"D2Coding","GulimChe","굴림체",monospace;font-size:12px;line-height:1.3;overflow-x:auto;margin:8px 0}
   .art .hang{display:block;margin:5px 0 0;padding-left:1.05em;text-indent:-1.05em}
   .art .hang:first-of-type{margin-top:7px}
   .art .amend{color:var(--note);font-size:.88em}
@@ -408,7 +417,7 @@
   <!-- 왼쪽: 질문과 답변 -->
   <div class="left">
     <h2>질문</h2>
-    <textarea id="q" placeholder="예) 주유소 토양오염도검사에서 우려기준을 넘으면 어떤 절차를 밟아야 하나"></textarea>
+    <textarea id="q" placeholder="예) 주유소 토양오염도검사에서 우려기준을 넘으면 어떤 절차를 밟아야 하나&#10;(엔터: 조회 · Shift+엔터: 줄 바꿈)"></textarea>
     <!-- v1.33 — 참고할 법령(선택). 알면 적어 주면 그 법령(시행령·시행규칙 포함) 안에서만 찾습니다. -->
     <div class="lawpick">
       <input id="lawpick" autocomplete="off"
@@ -600,7 +609,7 @@ function formatBody(text){
   //     조각**이 그대로 걸렸습니다. "이 고시는 2017. 12. 26. 개정된…" 이
   //     "…2017. 12." / "26. 개정된…" 두 줄로 쪼개져 시행일을 잘못 읽게 됩니다.
   //     앞이 숫자·점이면 제외하는 룩비하인드를 답니다.
-  t = t.replace(/(^|[가-힣\s.>”"』」\)])(?<!\d\.)(?<!\d\.\s)(\d{1,2})\.\s*(?=[가-힣“"'(「『])/g,
+  t = t.replace(/(^|[가-힣\s.>”"』」\)])(?<!\d\.)(?<!\d\.\s)(?<!\d의)(\d{1,2})\.\s*(?=[가-힣“"'(「『])/g,
                 (mm, pre, no) => `${pre === "\n" ? "" : pre}\n${no}. `);
 
   // "가. 나. 다." 형태의 목
@@ -632,8 +641,50 @@ function articleView(a){
   const flink = a.파일링크
     ? (/^https?:\/\//.test(a.파일링크) ? a.파일링크 : "https://www.law.go.kr" + a.파일링크)
     : "";
-  const dl = flink ? ` <a class="dl" href="${esc(flink)}" target="_blank" rel="noopener">원문 보기</a>` : "";
-  return `<div class="art${isBp ? " bp" : ""}">${head ? `<b>${esc(head)}${dl}</b>` : ""}${formatBody(a.조문내용)}</div>`;
+  const seq = (flink.match(/flSeq=(\d+)/) || [])[1];
+  const dl = flink ? ` <a class="dl" href="${seq ? "/api/bp_pdf?seq=" + seq : esc(flink)}" target="_blank" rel="noopener">${seq ? "원문 PDF 보기" : "원문 보기"}</a>` : "";
+  return `<div class="art${isBp ? " bp" : ""}">${head || dl ? `<b>${esc(head)}${dl}</b>` : ""}${isBp ? bpBody(a.조문내용) : formatBody(a.조문내용)}</div>`;
+}
+
+// 별표: 법제처는 표를 괘선 문자(┌─┬─┐)로 그린 글로 줍니다. 서버(/api/bp)가 칸을 읽어 주면 진짜 표로 바꿔 그립니다.
+// 답이 오기 전이나 실패했을 때는 원문을 그대로 보여 줍니다.
+const BP_VIEW = new Map(), BP_ID = new Map();               // 원문 → 표 구조 / 원문 → 자리 번호
+function bpHtml(items){
+  return items.map(x => x.t === "table"
+    ? `<div class="bpwrap"><table class="bpt">${x.rows.map((r, i) => `<tr>${r.map(c => {
+        const t = i < x.head ? "th" : "td";
+        return `<${t}${c.r > 1 ? ` rowspan="${+c.r}"` : ""}${c.c > 1 ? ` colspan="${+c.c}"` : ""}>${esc(c.x)}</${t}>`;
+      }).join("")}</tr>`).join("")}</table></div>`
+    : x.t === "pre" ? `<pre>${esc(x.x)}</pre>` : `<p class="d${+x.d || 0}">${esc(x.x)}</p>`).join("");
+}
+function bpBody(text){
+  text = String(text || "");
+  const got = BP_VIEW.get(text);
+  if(got) return `<div class="bpbody">${bpHtml(got)}</div>`;
+  if(!BP_VIEW.has(text)) BP_VIEW.set(text, null);
+  if(!BP_ID.has(text)) BP_ID.set(text, String(BP_ID.size));
+  return `<div class="bpbody" data-wait="${BP_ID.get(text)}"><pre>${esc(text)}</pre></div>`;
+}
+async function fillBp(){
+  const want = [...BP_VIEW].filter(([, v]) => v === null).map(([k]) => k).slice(0, 30);
+  if(!want.length) return;
+  want.forEach(k => BP_VIEW.set(k, undefined));           // 같은 별표를 두 번 묻지 않게
+  try{
+    const res = await fetch("/api/bp", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({texts: want})});
+    const d = await res.json();
+    want.forEach((k, i) => { if(d.items && d.items[i]) BP_VIEW.set(k, d.items[i]); });
+  }catch(_){}
+  BP_ID.forEach((id, k) => {
+    const got = BP_VIEW.get(k);
+    if(got) document.querySelectorAll(`.bpbody[data-wait="${id}"]`).forEach(el => { el.innerHTML = bpHtml(got); el.removeAttribute("data-wait"); });
+  });
+  if([...BP_VIEW.values()].some(v => v === null)) fillBp();
+}
+// 답변이 인용한 별표들 [{l, a}] — 근거 조문과 오른쪽 맨 위에 보여 줍니다.
+function citedBp(laws, citedKeys){
+  const cited = new Set(citedKeys || []), out = [];
+  (laws || []).forEach(l => (l.articles || []).forEach(a => { if(a.구분 === "별표" && cited.has(citeKey(l, a))) out.push({l, a}); }));
+  return out;
 }
 
 // 시행일이 최근 6개월 이내면 경고 배지
@@ -844,13 +895,14 @@ function renderAnswer(text){
   return h;
 }
 
-function renderCites(cs){
-  if(!cs || !cs.length){ $("cites").innerHTML = '<div class="empty">인용된 조문이 없습니다.</div>'; return; }
+function renderCites(cs, laws, citedKeys){
+  const bps = citedBp(laws, citedKeys);
+  if((!cs || !cs.length) && !bps.length){ $("cites").innerHTML = '<div class="empty">인용된 조문이 없습니다.</div>'; return; }
 
   // 법률 → 시행령 → 시행규칙 → 그 외 순으로 묶어 소제목을 답니다.
   const ord = ["법률","시행령","시행규칙"];
   const groups = {};
-  cs.forEach(c => {
+  (cs || []).forEach(c => {
     const g = c.ok ? (c.level || "기타") : "확인 안 됨";
     (groups[g] = groups[g] || []).push(c);
   });
@@ -878,7 +930,11 @@ function renderCites(cs){
 
   $("cites").innerHTML = keys.map(k =>
     `<div class="grp">${esc(k)}</div><div class="cites">${groups[k].map(card).join("")}</div>`
-  ).join("");
+  ).join("") + (bps.length ? `<div class="grp">별표</div><div class="cites">${bps.map(({l, a}) => {
+    const m = String(a.조문제목 || "").match(/^\[([^\]]+)\]\s*(.*)$/) || [];
+    return `<div class="cite"><div class="cite-head"><b>${esc(m[1] || "별표")}</b><span class="nm">${esc(l.name)}</span><span class="ti">${esc(m[2] || a.조문제목 || "")}</span></div>`
+         + `<div class="cite-body">${articleView({...a, 조문제목: ""})}</div></div>`;
+  }).join("")}</div>` : "");
   // 헤더를 눌러야 접히고 펼쳐집니다. 본문은 드래그해서 복사할 수 있습니다.
   $("cites").querySelectorAll(".cite").forEach(card => {
     const head = card.querySelector(".cite-head");
@@ -895,6 +951,8 @@ function renderLaws(laws, citedKeys){
     return;
   }
   const cited = new Set(citedKeys || []);
+  const bps = citedBp(laws, citedKeys);                     // 인용한 별표는 맨 위에 따로
+  const isBpHit = (l, a) => a.구분 === "별표" && cited.has(citeKey(l, a));
   const order = ["법률","시행령","시행규칙"];
   const groups = {};
   // v1.37 — 답변이 조문을 인용했으면, 인용 조문이 하나도 없는 법령은 목록에서 빼고
@@ -933,7 +991,8 @@ function renderLaws(laws, citedKeys){
     const arts = (l.articles || []);
     // 법령명까지 포함해 비교합니다. 법률 제3조와 시행령 제3조는 다른 조문입니다.
     const isHit = a => cited.size && cited.has(citeKey(l, a));
-    const hits = cited.size ? arts.filter(isHit) : [];
+    const hits = cited.size ? arts.filter(a => isHit(a) && !isBpHit(l, a)) : [];
+    const upBp = arts.filter(a => isBpHit(l, a)).map(a => (String(a.조문제목).match(/^\[([^\]]+)\]/) || [])[1]).filter(Boolean);
     const rest = cited.size ? arts.filter(a => !isHit(a)) : arts;
 
     const seal = l.enforced
@@ -942,8 +1001,8 @@ function renderLaws(laws, citedKeys){
     const lvl = l.level ? `<span class="lvl">${esc(l.level)}</span>` : "";
     const warn = l.warning ? `<div class="art" style="color:var(--seal)">${esc(l.warning)}</div>` : "";
 
-    const empty = !hits.length;
-    const main = hits.length ? hits.map(articleView).join("") : "";
+    const empty = !hits.length && !upBp.length;
+    const main = (upBp.length ? `<div class="empty">${esc(upBp.join(", "))} 은(는) 맨 위 '별표' 칸에 있습니다.</div>` : "") + hits.map(articleView).join("");
 
     let more = "";
     if(rest.length){
@@ -963,7 +1022,9 @@ function renderLaws(laws, citedKeys){
     </div>`;
   };
 
-  let html = "";
+  let html = bps.length ? `<div class="grp">별표</div>` + bps.map(({l, a}) =>
+    `<div class="law bpbox"><div class="law-head"><strong>${esc(l.name)}${l.level ? `<span class="lvl">${esc(l.level)}</span>` : ""}</strong>${
+      l.enforced ? `<span class="seal">시행 ${esc(l.enforced)}</span>` : ""}</div><div class="law-body">${articleView(a)}</div></div>`).join("") : "";
   ["법령","위임 행정규칙","자치법규","조례","해석례","기타"].forEach(g => {
     if(!groups[g]) return;
     const items = groups[g].sort((a,b) =>
@@ -979,6 +1040,7 @@ function renderLaws(laws, citedKeys){
             unused.map(block).join("") + `</details>`;
   }
   $("laws").innerHTML = html;
+  fillBp();
 }
 
 function renderHistory(){
@@ -1006,7 +1068,7 @@ function renderHistory(){
       question: h.q, answered: h.answered || "", answer: h.answer || "",
       citations: h.citations || [], laws: h.laws || [], cited_keys: h.cited_keys || [],
     };
-    renderCites(h.citations);
+    renderCites(h.citations, h.laws, h.cited_keys);
     renderRefs(h.references);
     renderCases(h.cases);
     renderLaws(h.laws, h.cited_keys);
@@ -1043,6 +1105,7 @@ function renderClarify(asks, round, maxRounds, prevAnswered, after){
     </div>
   </div>`;
 
+  fillBp();
   $("cq-go").onclick = () => {
     const picked = asks.map((a,i) => {
       const el = document.querySelector(`input[name="cq${i}"]:checked`);
@@ -1326,7 +1389,7 @@ async function ask(skipClarify, extra, round){
       answer: warnHead + (data.answer || ""),
       citations: data.citations || [], laws: data.laws || [], cited_keys: data.cited_keys || [],
     };
-    renderCites(data.citations);
+    renderCites(data.citations, data.laws, data.cited_keys);
     renderRefs(data.references);
     renderCases(data.cases);
     renderLaws(data.laws, data.cited_keys);
@@ -1618,7 +1681,7 @@ $("clearhist").onclick = () => {
 // ★ v1.64 — 화면 판 번호. 서버가 지금 디스크의 index.html 에서 이 값을 읽어 돌려주므로(api_version 의 ui),
 //   다르면 브라우저가 예전 화면을 들고 있는 것입니다. 예전에는 서버 버전(VERSION)과 비교해 v1.50 부터
 //   늘 "파이썬 파일도 교체하세요" 가 빨갛게 떴습니다. index.html 을 바꾸면 이 값을 올리세요.
-const UI_VERSION = "2.01";
+const UI_VERSION = "2.02";
 fetch("/api/version").then(r => r.json()).then(d => {
   if(d.ui && d.ui !== UI_VERSION){
     $("vbadge").innerHTML =
@@ -1636,8 +1699,11 @@ renderHistory();   // 저장된 이력 복원
 $("go").onclick = () => ask(false);
 $("q").addEventListener("input", () => autoFollow($("q").value));
 if($("follow")) $("follow").addEventListener("change", () => { FOLLOW_TOUCHED = true; });
+// 엔터 = 조회, Shift+엔터 = 줄 바꿈. 한글을 조합하는 중의 엔터는 글자를 마치는 것이라 넘김
 $("q").addEventListener("keydown", e => {
-  if(e.key === "Enter" && (e.ctrlKey || e.metaKey)) ask(false);
+  if(e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+  e.preventDefault();
+  ask(false);
 });
 </script>
 </body>

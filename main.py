@@ -86,6 +86,7 @@ import law_cache  # noqa: E402
 import answer_cache  # noqa: E402
 import ctx_guard  # noqa: E402
 import bp_grid  # noqa: E402
+import bp_view  # noqa: E402
 import calcheck  # noqa: E402
 import datecalc  # noqa: E402
 import flags  # noqa: E402
@@ -451,6 +452,9 @@ def _glue(a: str, b: str, pad: int = 0, w: int = 99):
         return a + " " + b
     tight = a[-1] in "·ㆍ(「" or _JOSA_HEAD.match(b) or (a[-1].isdigit() and re.match(r"[가-힣%㎡㎥℃]", b)) or (re.search(r"제$", a) and b[0].isdigit())
     return a + ("" if tight else " ") + b
+
+
+bp_view.GLUE, bp_view.STARTS = _glue, _starts_row          # 사람이 볼 표·글도 같은 규칙으로 이음
 
 
 def _join_prose(text: str) -> str:
@@ -1138,7 +1142,11 @@ _PUBLIC_LAND_RE = re.compile(r"(?<![가-힣])[시도군구]유(?:지|재산)(?![
 _COUNCILOR_RE = re.compile(r"(?<![가-힣])(?:[시도군구]|지방)의원(?:들)?(?=[은는이가을를의에도과와]|\s|[,.?]|으로|에게|$)")
 # 일상말 → 그 말을 다루는 법(용어 변환이 엉뚱한 법을 고르던 것만). (찾을 말, 검색 문장에 덧붙일 법률 용어, 맨 앞에 둘 법)
 _COUNCILOR_CTX = re.compile(r"겸|임기|당선된|의회|의정|휴직|사임|의원직|수당|징계|제척|회피|관장|위원|위탁|계약|거래")      # "시의원에게 선물", "의원 선거" 는 지방자치법이 아님
-_PLAIN_LAWS = ((_PUBLIC_LAND_RE, "공유재산", "공유재산 및 물품 관리법"),                 # "시유지" → 국유재산법
+# 그냥 "공원" 은 지능형 검색이 자연공원법(국립·도립공원)으로 잡음. 공원 이름·부지·시설 이야기면 도시공원
+_CITY_PARK_RE = re.compile(r"(?:근린|어린이|소|체육|수변|문화|역사|묘지|도시농업|방재)공원|공원(?=\s*(?:조성\s*계획|부지|시설\s*(?:률|면적|물)|면적)|\s*(?:안|내부|내)?\s*에\s*[^.?!\n]{0,15}(?:설치|짓|지으|지어|만들|건립))")
+_NATURE_PARK_RE = re.compile(r"(?:국립|도립|군립|자연|지질|테마|용산)\s*공원|공원\s*(?:마을|자연보존|자연환경|문화유산)\s*지구|탐방로|도시공원")
+_PLAIN_LAWS = ((_CITY_PARK_RE, "도시공원", "도시공원 및 녹지 등에 관한 법률"),
+               (_PUBLIC_LAND_RE, "공유재산", "공유재산 및 물품 관리법"),                 # "시유지" → 국유재산법
                (_COUNCILOR_RE, "지방의회의원", "지방자치법"))                             # "군의원" → 병역법·도서관법
 _OVERRIDE_RE = re.compile(r"^[│\s]*(?:\d{1,2}\s*[.)]|[가-후]\s*[.)]|[①-⑳]|\(\d{1,2}\))?\s*(?:[가-힣ㆍ]{1,14}[은는이가]\s+)?(?:(?:법|영)?\s*제\s*\d+\s*(?:조|항|호)|\(?\d{1,2}\)|[가-하]목|위\s*표)[^.]{0,30}에도\s*불구하고")
 
@@ -1335,6 +1343,42 @@ def _named_cells(ls: list, i: int) -> str:
         h = low[c] or (top[c] if len(top) == len(row) else "")
         out.append(f"{h}: {x}" if h and len(x) <= 40 and not re.match(r"위반|근거", h) else x)
     return " | ".join(out)
+
+
+# "안 만들 방법 있어?", "하기 싫은데 거절할 근거" — 하지 않아도 되는 법적 근거를 묻는 질문
+_REFUSE_RE = re.compile(r"(?<![가-힣])안\s*(?:만들|만드는|할|하는|지을|짓는|설치할|설치하는|들어줄|해도\s*(?:되는|될|괜찮은)|해줘도\s*되는)\s*(?:수\s*있는\s*)?(?:법적\s*|법적인\s*)?(?:방법|근거|이유|명분|사유)"
+                        r"|(?:하기|만들기|짓기|설치하기)\s*싫|(?:하고|만들고|짓고|설치하고)\s*싶지\s*않"
+                        r"|(?:거절|거부|반대|반려)[가-힣]*\s*(?:수\s*있는\s*)?(?:법적\s*|법적인\s*)?(?:방법|근거|사유|이유|명분)")
+REFUSE_HINT = ("\n\n[이 질문이 바라는 것 — 서버가 덧붙임] 질문자는 **하지 않을 수 있는 법적 근거**를 묻는다. 【결론】에 쓸 수 있는 근거가 무엇인지 먼저 한두 문장으로 답하고, 【설명】은 아래 네 갈래로 나눠 쓴다. "
+               "조문 원문에 있는 것만 쓰고, 원문에 없는 갈래는 '제공된 조문에서는 확인되지 않음' 이라고 쓴다. 지어내지 않는다.\n"
+               "1. 의무인지 — 반드시 해야 한다고 정한 조문이 있는지, 할 수 있다(재량)인지\n"
+               "2. 지금 할 수 없는 사유 — 넘은 기준·금지 규정(조문과 수치)\n"
+               "3. 하려면 먼저 거쳐야 하는 절차 — 계획 변경·심의·의견 듣기 등. 통과하지 못하면 할 수 없는 것\n"
+               "4. 이 근거가 통하지 않는 경우 — 기준을 맞추거나 예외 규정에 해당할 때")
+
+
+def _known_only(answered: str) -> str:
+    """확인된 조건에서 '모름' 인 항목을 뺀 글. 묻기만 하고 답을 못 받은 말("콘크리트 고정구조물을 설치합니까?: 모름")이 핵심 줄을 끌고 가지 않게."""
+    return " / ".join(x for x in str(answered or "").split(" / ") if not re.search(r":\s*모름(?:\s*\([^)]*\))?\s*$", x))
+
+
+def _key_lines_for(context: str, question: str, answered, terms=()) -> str:
+    """
+    핵심 줄. 묻기만 하고 답을 모르는 항목("콘크리트 고정구조물을 설치합니까?: 모름")의 낱말이 정작 질문에 맞는 줄을 밀어내던 것(해석37)을 막으려고,
+    질문만으로 고른 첫 두 줄을 먼저 넣고 나머지를 붙임. 모르는 항목의 줄도 경우를 나눠 답할 때 쓰이므로 아주 빼지는 않음(행8-02·환8-09).
+    """
+    full, known = _key_lines(context, f"{question} {answered or ''}", terms), _known_only(answered)
+    if known == str(answered or "").strip():
+        return full
+    first = _key_lines(context, f"{question} {known}", terms).split("\n- ")
+    head, *rest = full.split("\n- ")
+    out, used = [], 0
+    for x in first[1:3] + [x for x in rest if x not in first[1:3]]:
+        if out and used + len(x) > KEY_LINES_CHARS:
+            break
+        out.append(x)
+        used += len(x)
+    return "\n- ".join([head or first[0]] + out) if out else ""
 
 
 def _key_lines(context: str, text: str, terms=()) -> str:
@@ -1929,7 +1973,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.01"
+VERSION = "2.02"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -3636,6 +3680,43 @@ class PdfRequest(BaseModel):
     cited_keys: list = []       # v1.64 — 있으면 '조문 원문' 에 인용된 조문·별표만
 
 
+class BpRequest(BaseModel):
+    texts: list = []
+
+
+@app.post("/api/bp")
+def api_bp(req: BpRequest):
+    """별표 원문(괘선 문자 표)을 화면에 그릴 구조로 — bp_view.parse. 화면이 별표를 보여 줄 때만 부릅니다."""
+    out = []
+    for t in (req.texts or [])[:30]:
+        try:
+            out.append(bp_view.parse(str(t)[:300000]))
+        except Exception as e:                            # noqa: BLE001
+            applog.warn(f"별표 표 만들기 실패 — 원문 그대로 보여 줍니다: {type(e).__name__}: {e}")
+            out.append(None)
+    return {"items": out}
+
+
+@app.get("/api/bp_pdf")
+def api_bp_pdf(seq: str = ""):
+    """
+    법제처가 주는 별표 원문 PDF 를 새 탭에서 바로 보이게 돌려줍니다(법제처 주소로 열면 파일로 내려받기만 됨).
+    주소는 법제처로 고정하고 번호(flSeq)만 받습니다. PDF 가 아니면(한글 파일 등) 법제처 주소로 보냅니다.
+    """
+    from fastapi.responses import RedirectResponse, Response
+    if not re.fullmatch(r"[0-9]{1,15}", seq or ""):
+        return _err("별표 파일 번호가 올바르지 않습니다.")
+    url = f"https://www.law.go.kr/LSW/flDownload.do?flSeq={seq}"
+    try:
+        r = law_client.HTTP.get(url, timeout=30, follow_redirects=True)
+        if r.status_code == 200 and r.content[:5] == b"%PDF-":
+            return Response(content=r.content, media_type="application/pdf",
+                            headers={"Content-Disposition": f'inline; filename="byeolpyo_{seq}.pdf"', "Cache-Control": "private, max-age=86400"})
+    except Exception as e:                                # noqa: BLE001
+        applog.warn(f"별표 PDF 를 받지 못해 법제처 주소로 보냅니다: {type(e).__name__}")
+    return RedirectResponse(url, status_code=302)
+
+
 @app.post("/api/pdf")
 def api_pdf(req: PdfRequest):
     """
@@ -5149,7 +5230,8 @@ def _ask_sync(req: AskRequest, progress: list):
 
     _ai_first = None
     ai_q = _ai_query(req.question, req.prev_question)
-    _plain = [x for x in _PLAIN_LAWS if x[0].search(req.question) and (x[0] is not _COUNCILOR_RE or _COUNCILOR_CTX.search(req.question))]
+    _plain = [x for x in _PLAIN_LAWS if x[0].search(req.question) and (x[0] is not _COUNCILOR_RE or _COUNCILOR_CTX.search(req.question))
+              and (x[0] is not _CITY_PARK_RE or not _NATURE_PARK_RE.search(req.question))]
     for _rx, _tm, _ in _plain:
         if _tm not in ai_q:
             ai_q = _rx.sub(lambda m, t=_tm: f"{m[0]}({t})", ai_q, count=1)
@@ -6976,7 +7058,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
     _kl = ""
     if KEY_LINES and not flags.has("key_lines_off"):
         try:
-            _kl = _key_lines(context, f"{req.question} {answered or ''}", _q_terms(steps))
+            _kl = _key_lines_for(context, req.question, answered, _q_terms(steps))
         except Exception as e:                            # noqa: BLE001
             applog.warn(f"핵심 줄 뽑기 실패 — 건너뜁니다: {type(e).__name__}: {e}")
             _kl = ""
@@ -6985,6 +7067,9 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             steps.append({"name": "핵심 줄 다시 적기", "detail": f"질문 낱말이 함께 나오는 원문 줄 {_kl.count(chr(10) + '- ')}개"})
 
     _dh = ""
+    if _REFUSE_RE.search(req.question) and not flags.has("refuse_hint_off"):
+        q_for_answer += REFUSE_HINT
+        steps.append({"name": "질문의 뜻", "detail": "하지 않을 수 있는 법적 근거를 묻는 질문 — 의무인지 / 할 수 없는 사유 / 거쳐야 할 절차 / 통하지 않는 경우로 나눠 답하게 함"})
     if DATE_HINT and not flags.has("date_hint_off"):
         try:
             _dh = datecalc.hint(f"{req.question} {answered or ''}", _date_rules(context, _kl, _row_kw(req.question, _q_terms(steps))))

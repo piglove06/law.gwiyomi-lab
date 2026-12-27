@@ -3561,6 +3561,66 @@ class V201Tests(unittest.TestCase):
             self.assertFalse(main._PF_KEEP.search(nz(x)), x)
 
 
+class V202Tests(unittest.TestCase):
+    BP = ("■ 시행령 [별표 3]\n\n┌────┬──────┬───────────────┐\n\n│안전등급│정기안전    │정밀안전점검                  │\n\n"
+          "│        │점검        ├───────┬───────┤\n\n│        │            │건축물        │건축물 외 시설│\n\n│        │            │              │물            │\n\n"
+          "├────┼──────┼───────┼───────┤\n\n│A등급   │반기에 1회  │4년에 1회 이상│3년에 1회 이상│\n\n├────┤이상        ├───────┼───────┤\n\n"
+          "│B등급   │            │3년에 1회 이상│2년에 1회 이상│\n\n└────┴──────┴───────┴───────┘\n\n  비고\n\n  1. 등급을 말한다.\n")
+
+    def test_bp_view(self):
+        items = main.bp_view.parse(self.BP)
+        t = next(x for x in items if x["t"] == "table")
+        self.assertEqual(t["head"], 2)
+        self.assertEqual([(c["x"], c["r"], c["c"]) for c in t["rows"][0]], [("안전등급", 2, 1), ("정기안전 점검", 2, 1), ("정밀안전점검", 1, 2)])
+        self.assertEqual([c["x"] for c in t["rows"][1]], ["건축물", "건축물 외 시설물"])
+        self.assertEqual([(c["x"], c["r"]) for c in t["rows"][2]], [("A등급", 1), ("반기에 1회 이상", 2), ("4년에 1회 이상", 1), ("3년에 1회 이상", 1)])
+        self.assertEqual([x["x"] for x in items if x["t"] == "p"][-2:], ["비고", "1. 등급을 말한다."])
+        bad = main.bp_view.parse("┌──┐\n│깨진 표\n그냥 글")                # 못 읽는 표는 원문 그대로
+        self.assertIn("깨진 표", "".join(x["x"] for x in bad if x["t"] != "table"))
+        self.assertEqual(main.api_bp(main.BpRequest(texts=[self.BP]))["items"][0], items)
+
+    def test_bp_pdf_only_numbers(self):
+        import unittest.mock as um
+        with um.patch.object(main.law_client, "HTTP") as h:
+            for bad in ("", "12a", "1/../2", "http://x", "1" * 16):
+                self.assertEqual(main.api_bp_pdf(bad).status_code, 200)       # 오류 글
+            h.get.assert_not_called()
+            h.get.return_value = um.Mock(status_code=200, content=b"%PDF-1.4 x")
+            r = main.api_bp_pdf("169120871")
+            self.assertEqual((r.media_type, h.get.call_args[0][0]), ("application/pdf", "https://www.law.go.kr/LSW/flDownload.do?flSeq=169120871"))
+            h.get.return_value = um.Mock(status_code=200, content=b"HWP")
+            self.assertEqual(main.api_bp_pdf("1").status_code, 302)
+
+    def test_city_park_and_refusal(self):
+        cp = lambda q: bool(main._CITY_PARK_RE.search(q) and not main._NATURE_PARK_RE.search(q))
+        for q in ("공원부지에 시설물을 더 지으려고 해", "근린공원 시설 비율이 넘어요", "공원조성계획 변경 심의", "공원에 엘리베이터를 설치하라고 해"):
+            self.assertTrue(cp(q), q)
+        for q in ("강아지를 안고 공원에 나갔다가 단속됐어요", "국립공원 공원시설 부지", "공원 바닥분수 수질검사"):
+            self.assertFalse(cp(q), q)
+        for q in ("만들고 싶지 않은데 안만들 방법 알려줘", "하기 싫어. 안 할 수 있는 방법", "안 해도 되는 근거가 있어?", "요청을 거절할 법적 근거"):
+            self.assertTrue(main._REFUSE_RE.search(q), q)
+        for q in ("접근 못 하게 할 수 있나요", "신고를 안 하고 지었는데 방법이 있나요?", "안 하면 과태료가 얼마야?"):
+            self.assertFalse(main._REFUSE_RE.search(q), q)
+
+    def test_key_lines_unknown_answers(self):
+        f = main._known_only
+        self.assertEqual(f("콘크리트를 씁니까?: 모름"), "")
+        self.assertEqual(f("어느 법입니까?: 모름 (모두 찾아보기) / 지원은?: 운영비 보조"), "지원은?: 운영비 보조")
+        self.assertEqual(f("모름지기: 지켜야 함"), "모름지기: 지켜야 함")
+        self.assertEqual(f(None), "")
+        ctx = ("=== 여기부터는 「하천법」 조문입니다 (시행 20260918) ===\n[하천법] 제33조(하천의 점용허가 등)\n①하천구역 안에서 점용하려는 자는 허가를 받아야 한다.\n"
+               "④하천관리청은 다음 각 호의 어느 하나에 해당하는 행위를 하기 위한 경우에는 이를 허가하여서는 아니 된다.\n"
+               "3. 가축을 방목하거나 사육하는 행위(등록대상동물인 반려견을 위한 운동ㆍ휴식 시설을 설치하는 경우는 제외한다)\n"
+               "4. 콘크리트 등의 재료를 사용하여 고정구조물을 설치하는 행위. 다만, 하천의 관리에 지장을 주지 아니하는 행위는 그러하지 아니하다.\n"
+               + "\n".join(f"{i}. 그 밖에 다른 사정에 관한 글 {i}" for i in range(5, 40)))
+        q, un = "하천구역에 반려견 운동ㆍ휴식 시설을 만들려는데 허가되나요?", "콘크리트 등의 재료를 사용하여 고정구조물을 설치합니까?: 모름"
+        kl = main._key_lines_for(ctx, q, un)
+        self.assertIn("반려견을 위한 운동", kl.split("\n- ")[1])         # 질문에 맞는 줄이 먼저
+        self.assertIn("콘크리트", kl)                                    # 모르는 항목의 줄도 남음
+        self.assertEqual(main._key_lines_for(ctx, q, "면적: 300㎡"), main._key_lines(ctx, q + " 면적: 300㎡"))
+        self.assertIn("해고", main.rules.synonyms("회사에서 짤렸는데 돈 받을 수 있어?"))
+
+
 if __name__ == "__main__":
     res = unittest.main(exit=False, verbosity=1, warnings="ignore").result
     sys.exit(0 if res.wasSuccessful() else 1)
