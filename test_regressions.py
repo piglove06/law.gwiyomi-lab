@@ -3855,6 +3855,18 @@ class V210Tests(unittest.TestCase):
             m = main.ordin_db.menu("경기도 성남시")
         self.assertEqual([(n, [x["id"] for x in v]) for n, v in m], [("공인 조례", ["0", "1"]), ("사무전결 처리 규칙", ["2"]), ("바르게살기운동 성남시협의회 지원 조례", ["3"]), ("의회 공인 조례", ["4"])])
 
+    def test_big_city_list(self):
+        """서울시 본청은 이름 검색에 구 것이 섞여 나옴 — 끝까지 받고, 구 목록도 나눠 둠. 본문은 일련번호로 받음."""
+        import unittest.mock as um
+        import tempfile
+        o, rows = main.ordin_db, [{"자치법규일련번호": str(i), "자치법규ID": "9" + str(i), "자치법규명": f"서울특별시 조례{i}", "지자체기관명": "서울특별시" if i % 50 == 0 else "서울특별시 강남구"} for i in range(4000)]
+        with um.patch.object(o, "DIR", tempfile.mkdtemp()), um.patch.object(o, "_MEM", {}), um.patch.object(o, "_page", lambda q, p: (rows[(p - 1) * 100:p * 100], len(rows))):
+            self.assertEqual(len(o.listing("서울특별시")), 80)
+            self.assertEqual(len(o._MEM["서울특별시 강남구"][1]), 3920)
+            self.assertEqual(o.listing("서울특별시")[0]["id"], "0")
+            o._MEM.clear()
+            self.assertEqual(len(o.listing("서울특별시 강남구")), 3920)      # 파일에서
+
     def test_ordin_pick(self):
         import unittest.mock as um
         seen = []

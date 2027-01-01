@@ -762,13 +762,13 @@ def dump_raw(target: str, query_or_id: str, mode: str = "search",
     """
     if mode == "search":
         params = {"target": target, "query": query_or_id, **(extra or {})}
-        return _get(SEARCH_URL, params)
+        return _mask_oc(_get(SEARCH_URL, params))
     params = {"target": target, DETAIL_PARAM.get(target, "ID"): query_or_id,
               **(extra or {})}
     # v1.35 — 값이 비어 있으면 ID 를 빼고 보냅니다(예: MST 로만 조회). 빈 ID 를 주면 법제처가 500 을 냅니다.
     if not query_or_id:
         params.pop(DETAIL_PARAM.get(target, "ID"), None)
-    return _get(SERVICE_URL, params)
+    return _mask_oc(_get(SERVICE_URL, params))
 
 
 def pick(d: dict, *candidates: str, default: str = "") -> str:

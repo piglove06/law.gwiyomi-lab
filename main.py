@@ -116,7 +116,7 @@ FETCH_WORKERS = max(1, int(os.getenv("FETCH_WORKERS", "4")))
 # 법제처 조례 검색은 다른 지자체 결과까지 섞어 돌려주므로,
 # 조회 후 지자체기관명으로 한 번 더 걸러냅니다.
 ORDIN_MAX = 3                                             # "조례·규칙·훈령" 에서 볼 조례 수(그 시행규칙은 따로 셈하지 않음)
-ORDIN_MAX_AUTO = 2                                        # "전체" 에서 법령에 더해 볼 조례 수
+ORDIN_MAX_AUTO = 3                                        # "전체" 에서 법령에 더해 볼 조례 수
 HISTORY_COMPARE = os.getenv("HISTORY_COMPARE", "1") != "0"
 _CACHE_TTL = float(os.getenv("SEARCH_CACHE_TTL", "1800"))
 _CACHE_MAX = int(os.getenv("SEARCH_CACHE_MAX", "200"))
@@ -6174,7 +6174,7 @@ def _ask_sync(req: AskRequest, progress: list):
 
         if f["target"] == "ordin":
             real = detail["meta"].get("자치법규명", "")
-            if real and f["name"] and real.strip() != f["name"].strip():
+            if real and f["name"] and re.sub(r"\s+", "", _DOTS_RE.sub("", real)) != re.sub(r"\s+", "", _DOTS_RE.sub("", f["name"])):      # 목록은 "부과·징수", 본문은 "부과ㆍ징수"
                 f["articles"] = []
                 f["warning"] = f"조회 결과가 '{real}' 로 나와 제외했습니다."
                 continue

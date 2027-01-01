@@ -21,8 +21,8 @@ import law_client
 HERE = os.path.dirname(os.path.abspath(__file__))
 DIR = os.path.join(HERE, "_cache", "ordin")
 FRESH_DAYS = 7
-MAX_PAGES = 30
-FORMAT = 2                                                 # 저장 모양이 바뀌면 올림(2: 본문 조회에 쓰는 일련번호를 id 로)
+MAX_PAGES = 300                                           # 서울시 본청은 이름 검색에 25개 구 것이 다 섞여 나와 150쪽이 넘음(30쪽에서 끊어 186건만 받았음)
+FORMAT = 3                                                 # 저장 모양이 바뀌면 올림(2: 본문 조회에 쓰는 일련번호를 id 로)
 _MEM: dict = {}
 _LOCKS: dict = {}
 _LOCK = threading.Lock()
@@ -65,34 +65,43 @@ def _queries(region: str) -> list:
     return out + list(_OLD.get(region, ()))
 
 
+_METRO = re.compile(r"^[^ ]+(?:특별시|광역시)$")
+
+
 def _page(q: str, page: int) -> tuple:
-    xml = law_client._get(law_client.SEARCH_URL, {"target": "ordin", "query": q, "display": 100, "page": str(page)})
+    params = {"target": "ordin", "query": q, "display": 100, "page": str(page)}
+    try:
+        xml = law_client._get(law_client.SEARCH_URL, params)
+    except law_client.LawApiError:                        # 여러 쪽 가운데 하나가 늦은 것 때문에 전부 버리지 않게 한 번 더
+        time.sleep(1)
+        xml = law_client._get(law_client.SEARCH_URL, params)
     try:
         return law_client._parse_search_rows(ET.fromstring(xml))
     except ET.ParseError as e:
         raise law_client.LawApiError(f"자치법규 목록을 읽지 못함: {e}") from e
 
 
-def _fetch(region: str) -> list:
-    """[{"id","mst","name","kind","enforced","no"}] — 그 지역 것만, 이름순."""
+def _fetch(region: str) -> dict:
+    """{지역: [{"id","mst","name","kind","enforced","no"}]} 이름순. 시 본청을 찾으면 그 시의 구 목록도 함께 나오므로 같이 돌려줌."""
     rows = []
     for q in _queries(region):
         got, total = _page(q, 1)
         rows += got
         last = min(MAX_PAGES, (total + 99) // 100)
         if last > 1:
-            with ThreadPoolExecutor(max_workers=3) as ex:
+            with ThreadPoolExecutor(max_workers=4) as ex:
                 for more, _ in ex.map(lambda p, q=q: _page(q, p), range(2, last + 1)):
                     rows += more
-    out = {}
+    out: dict = {}
     for r in rows:
-        if re.sub(r"\s+", " ", law_client.pick(r, "지자체기관명", "지자체명")).strip() != region:
+        org = re.sub(r"\s+", " ", law_client.pick(r, "지자체기관명", "지자체명")).strip()
+        if org != region and not (_METRO.search(region) and org.startswith(region + " ") and org in NAMES):
             continue
         rid = law_client.row_id("ordin", r)
         if rid:
-            out[rid] = {"id": rid, "mst": rid, "name": law_client.row_name("ordin", r).strip(),
+            out.setdefault(org, {})[rid] = {"id": rid, "mst": rid, "name": law_client.row_name("ordin", r).strip(),
                         "kind": law_client.pick(r, "자치법규종류"), "enforced": law_client.pick(r, "시행일자"), "no": law_client.pick(r, "공포번호")}
-    return sorted(out.values(), key=lambda x: x["name"])
+    return {org: sorted(v.values(), key=lambda x: x["name"]) for org, v in out.items()}
 
 
 def _path(region: str) -> str:
@@ -106,15 +115,15 @@ def _refresh(region: str) -> list:
         hit = _MEM.get(region)
         if hit and time.time() - hit[0] < 60:             # 기다리는 사이 다른 요청이 받아 둠
             return hit[1]
-        rows = _fetch(region)
-        if rows:                                          # 빈 목록은 법제처 장애일 수 있어 저장하지 않음
-            _MEM[region] = (time.time(), rows)
+        got = _fetch(region)
+        for org, rows in got.items():                     # 빈 목록은 법제처 장애일 수 있어 저장하지 않음(아예 없음)
+            _MEM[org] = (time.time(), rows)
             os.makedirs(DIR, exist_ok=True)
-            tmp = _path(region) + ".tmp"
+            tmp = _path(org) + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"t": time.time(), "v": FORMAT, "rows": rows}, f, ensure_ascii=False)
-            os.replace(tmp, _path(region))
-        return rows
+            os.replace(tmp, _path(org))
+        return got.get(region, [])
 
 
 def _quiet_refresh(region: str) -> None:
