@@ -22,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DIR = os.path.join(HERE, "_cache", "ordin")
 FRESH_DAYS = 7
 MAX_PAGES = 30
+FORMAT = 2                                                 # 저장 모양이 바뀌면 올림(2: 본문 조회에 쓰는 일련번호를 id 로)
 _MEM: dict = {}
 _LOCKS: dict = {}
 _LOCK = threading.Lock()
@@ -89,7 +90,7 @@ def _fetch(region: str) -> list:
             continue
         rid = law_client.row_id("ordin", r)
         if rid:
-            out[rid] = {"id": rid, "mst": law_client.pick(r, "자치법규일련번호"), "name": law_client.row_name("ordin", r).strip(),
+            out[rid] = {"id": rid, "mst": rid, "name": law_client.row_name("ordin", r).strip(),
                         "kind": law_client.pick(r, "자치법규종류"), "enforced": law_client.pick(r, "시행일자"), "no": law_client.pick(r, "공포번호")}
     return sorted(out.values(), key=lambda x: x["name"])
 
@@ -111,7 +112,7 @@ def _refresh(region: str) -> list:
             os.makedirs(DIR, exist_ok=True)
             tmp = _path(region) + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"t": time.time(), "rows": rows}, f, ensure_ascii=False)
+                json.dump({"t": time.time(), "v": FORMAT, "rows": rows}, f, ensure_ascii=False)
             os.replace(tmp, _path(region))
         return rows
 
@@ -133,6 +134,8 @@ def listing(region: str) -> list:
         try:
             with open(_path(region), encoding="utf-8") as f:
                 d = json.load(f)
+            if d.get("v") != FORMAT:
+                raise ValueError("옛 모양")
             hit = _MEM[region] = (float(d["t"]), list(d["rows"]))
         except (OSError, ValueError, KeyError, TypeError):
             return _refresh(region)

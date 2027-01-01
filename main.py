@@ -5319,6 +5319,12 @@ def _ask_sync(req: AskRequest, progress: list):
             _it2 = intent_mod.classify(req.question)
             if _it2.kind != intent_mod.ARTICLE_LOOKUP:
                 it = _it2
+        _rg = ordin_db.valid(req.region)
+        if not ok and _rg and req.target in ("auto", "ordin"):      # "모란장날 길가에 차 대도 돼?" — 그 지역 조례에 있는 일이면 답함
+            try:
+                ok = req.target == "ordin" or bool(ai_client.ordin_pick(req.question, _rg, [n for n, _ in ordin_db.menu(_rg)]))
+            except Exception as e:                        # noqa: BLE001
+                applog.warn(f"{_rg} 조례 목록 확인 실패: {type(e).__name__}: {e}")
         if not ok:
             steps.append({"name": "법령 질문 아님", "detail": why or "법령과 무관한 질문"})
             return {
@@ -5332,7 +5338,7 @@ def _ask_sync(req: AskRequest, progress: list):
             }
 
     user_laws = _user_laws(req)
-    region = ordin_db.valid(req.region) if not (user_laws and _laws_mode(req) == "only") else ""
+    region = "" if [x for x in req.laws if str(x).strip()] and _laws_mode(req) == "only" else ordin_db.valid(req.region)      # "어느 법?" 에 답한 것은 조례를 빼라는 뜻이 아님
     if req.target == "ordin" and not region:
         return {"steps": steps, "answer": "조례를 볼 지역(시·군·구)을 먼저 골라 주세요.", "laws": []}
     cache_key = (req.question.strip(), req.target, region, tuple(user_laws), _laws_mode(req) if user_laws else "",
@@ -5346,6 +5352,8 @@ def _ask_sync(req: AskRequest, progress: list):
         found, flat, catalog, refs, ai_hits = cached
         steps.append({"name": "이전 검색 재사용",
                       "detail": f"{len(found)}개 법령 / 조문 {len(flat)}개"})
+        if region and req.target in ("auto", "ordin"):
+            steps.append({"name": "조례 목록에서 고름", "detail": f"{region}: " + (", ".join(f["name"] for f in found if f.get("target") == "ordin") or "관계있는 것 없음")})
         _t_old = _cache_get(("terms",) + cache_key)
         if isinstance(_t_old, dict):
             steps.append({"name": "검색어 변환", "detail": _t_old})
@@ -5638,6 +5646,8 @@ def _ask_sync(req: AskRequest, progress: list):
         share = ai_score.get(ai_laws[0], 0.0) / tot if ai_laws else 0.0
         guess_keys = {_law_key(re.sub(r"\s*(시행령|시행규칙)$", "", n)) for n in names}
         ambiguous = bool(ai_laws) and share < LAW_ASK_SHARE and _law_key(ai_laws[0]) not in guess_keys
+        if ambiguous and law_pick and _picks and _law_key(law_pick[0]) == _law_key(_picks[0][0]):
+            ambiguous = False                             # 법 목록에서 고른 것과 주 법령 판단이 같으면 묻지 않음("구청에 신고하면" 때문에 전남광주통합특별시 특별법이 1위로 나와 물었음)
         if not ai_laws:
             real = []
             _errs19: list = []
@@ -6251,6 +6261,10 @@ def _ai_hit_articles(ai_hits, use: list) -> list:
 
 def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None, ai_hits=None):
     """검색이 끝난 뒤의 단계. 되묻기 라운드마다 여기부터 다시 실행됩니다."""
+    flat_idx = {}                                         # 조문이 적어 선별을 건너뛰면 아래에서 안 만들어짐
+
+    def _nk(x):
+        return str(x or "").strip().lstrip("0")
     excluded = _excluded_terms(answered)
     if excluded:
         dropped = [f for f in found
@@ -6506,9 +6520,6 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             if _new_l:
                 steps.append({"name": "본문 낱말 대조로 추가", "detail": ", ".join(_ctx_key(f, a) for f, a in _new_l)})
 
-        def _nk(x):
-            return str(x or "").strip().lstrip("0")
-        flat_idx = {}
         for f, a in flat:
             if _nk(a.get("조문번호")):
                 flat_idx.setdefault((f["name"], _nk(a.get("조문번호")), _nk(a.get("조문가지번호"))), (f, a))

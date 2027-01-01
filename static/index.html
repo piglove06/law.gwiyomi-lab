@@ -47,6 +47,7 @@
   textarea:focus{outline:2px solid var(--accent); outline-offset:1px; border-color:transparent}
   .region{display:inline-flex; gap:9px; flex-wrap:wrap}
   .region.need select{border-color:#b3261e; box-shadow:0 0 0 2px rgba(179,38,30,.18)}
+  .region-note{margin-top:12px; padding-top:10px; border-top:1px solid #ddd; color:#666; font-size:13px}
   .region-msg{flex-basis:100%; color:#b3261e; font-size:13px}
   .row{display:flex; gap:9px; margin-top:10px; align-items:center; flex-wrap:wrap}
   select{
@@ -1193,6 +1194,17 @@ function regionWarn(on){
     + ($("target").value === "auto" ? "지역을 먼저 골라 주세요. 지역과 관계없는 질문이면 '지역 상관없음'을 고르세요."
                                      : "조례를 볼 지역(시·군·구)을 먼저 골라 주세요.") + "</div>");
 }
+// 답 아래 한 줄: 고른 지역의 조례를 찾아봤는지, 답에 썼는지
+function regionNote(data, region){
+  const s = (data.steps || []).filter(x => x.name === "조례 목록에서 고름" || x.name === "조례 찾기 실패").pop();
+  if(!region || !s) return "";
+  const names = (data.laws || []).filter(l => l.target === "ordin").map(l => l.name);
+  const used = names.filter(n => String(data.answer || "").replace(/\s/g, "").includes(n.replace(/\s/g, "")));
+  const t = s.name === "조례 찾기 실패" ? `${region} 조례 목록을 받지 못해 법령으로만 답했습니다.`
+    : !names.length ? `${region}의 조례·규칙·훈령도 찾아봤지만 이 질문과 관계있는 것이 없어 법령으로만 답했습니다.`
+    : used.length ? "" : `${region} 조례도 함께 봤지만 답의 근거로 쓰지는 않았습니다: ${names.join(", ")}`;
+  return t ? `<div class="region-note">${esc(t)}</div>` : "";
+}
 // 질문을 보내기 전 확인. 안 골랐으면 알려 주고 false
 function regionReady(){
   if(!regionUsed() || !Object.keys(REGIONS).length && $("target").value === "auto") return true;      // 목록을 못 받았으면 법령만이라도 답함
@@ -1448,7 +1460,7 @@ async function ask(skipClarify, extra, round){
 
     $("answer").className = "answer";
     // 근거를 확인하지 못한 내용이 있으면 답변 위에 먼저 경고를 답니다.
-    $("answer").innerHTML = thinkBox(data.thinking) + renderWarnings(data.warnings) + renderAnswer(data.answer);
+    $("answer").innerHTML = thinkBox(data.thinking) + renderWarnings(data.warnings) + renderAnswer(data.answer) + regionNote(data, regionValue());
     CURRENT_LAWS = data.laws || [];
     // PDF 는 결재·민원 안내에 쓰이는 기록입니다.
     // 화면에만 경고를 띄우고 PDF 에 빠지면, 근거 없는 수치가 그대로 문서로 남습니다.
