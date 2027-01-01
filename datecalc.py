@@ -318,7 +318,7 @@ def now_hint(question: str, today: D = None) -> str:
 _BOTH_RE = re.compile(r"^- (20\d\d)\. (\d{1,2})\. (\d{1,2})\.\(.\)부터 (\d+)일: 첫날을 빼고 세면 (20\d\d)\. (\d{1,2})\. (\d{1,2})\.(\([^)]*\)).*?첫날을 넣어 세면 (20\d\d)\. (\d{1,2})\. (\d{1,2})\.")
 
 
-def first_day_error(concl: str, rows: str, context: str):
+def first_day_error(concl: str, rows: str, context: str, body: str = "", user: str = ""):
     """
     결론의 기한이 첫날을 넣어 센 날짜인데 조문 어디에도 첫날을 넣는다는 말이 없으면 (적은 날짜, 맞는 날짜). 아니면 None.
     기간은 첫날을 빼고 세는 것이 원칙(「민법」 제157조) — 행정심판 90일을 하루 이르게 답함(행8-06).
@@ -328,10 +328,11 @@ def first_day_error(concl: str, rows: str, context: str):
     c = re.sub(r"\*\*|__", "", str(concl or ""))
     if re.search(r"정지|효력\s*발생|시행", c):                # 처분 기간의 마지막 날은 첫날을 넣음(행정기본법 제6조제2항)
         return None
-    ds = {(int(x), int(y), int(z)) for x, y, z in re.findall(r"(20\d\d)\s*(?:년|[-.])\s*(\d{1,2})\s*(?:월|[-.])\s*(\d{1,2})", c)}
+    ymd = lambda t: {(int(x), int(y), int(z)) for x, y, z in re.findall(r"(20\d\d)\s*(?:년|[-.])\s*(\d{1,2})\s*(?:월|[-.])\s*(\d{1,2})", t)}
+    ds = ymd(c) - ymd(str(user or ""))                    # 질문에 적힌 날(계약서의 지급일)은 센 날짜가 아님
     for ln in str(rows or "").split("\n"):
         m = _BOTH_RE.match(ln)
-        if m and re.search(rf"(?<!\d){m[4]}\s*일", c):
+        if m and re.search(rf"(?<!\d){m[4]}\s*일", c + "\n" + re.sub(r"\*\*|__", "", str(body or ""))):
             out, inc = tuple(map(int, m.groups()[4:7])), tuple(map(int, m.groups()[8:11]))
             if inc in ds and out not in ds:
                 return f"{inc[0]}. {inc[1]}. {inc[2]}.", f"{out[0]}. {out[1]}. {out[2]}.{m[8]}"
@@ -422,12 +423,14 @@ def sanction(question: str, context: str, today: D = None) -> str:
             "(개월로 정한 처분을 별표가 '1개월은 30일' 로 환산하라고 하면 그 날수로 센다)")
 
 
-def off_hint(concl: str, rows: str, user: str, body: str = ""):
-    """결론의 기한이, 답이 쓴 기간("14일")으로 미리 센 어느 날짜와도 다르면 (적힌 날짜, 계산한 줄). 애매하면 None."""
+def off_hint(concl: str, rows: str, user: str, body: str = "", every: str = ""):
+    """결론의 기한이, 답이 쓴 기간("14일")으로 미리 센 어느 날짜와도 다르면 (적힌 날짜, 계산한 줄). 애매하면 None.
+    every = 거르지 않은 계산 줄 전부 — 본문에 적은 다른 기간(30일)으로 센 날짜와 같으면 틀린 것이 아님(행10-07: 결론에 소송 기한 60일만 적혀 있어 맞는 1월 7일을 틀렸다고 함)."""
     c = re.sub(r"\*\*|__", "", str(concl or ""))
     used = set(re.findall(r"(\d+)\s*(?:영업|근무|업무)?일(?!\s*\()", re.sub(r"\d+\s*월\s*\d+\s*일", " ", c)))
     ymd = lambda t: {(int(a), int(b), int(d)) for a, b, d in re.findall(r"(20\d\d)\s*(?:년|[-.])\s*(\d{1,2})\s*(?:월|[-.])\s*(\d{1,2})", t)}
     ds = ymd(c) - ymd(str(user or ""))
+    text, found = c + "\n" + re.sub(r"\*\*|__", "", str(body or "")), None
     for ln in str(rows or "").split("\n"):
         m = _ROW.match(ln) or re.match(r"^- (20\d\d)\. (\d{1,2})\. (\d{1,2})\. 접수, 처리기간 (\d+)일:", ln)
         if not m or m[4] not in used or len(used) != 1 or len(ds) != 1:
@@ -436,12 +439,17 @@ def off_hint(concl: str, rows: str, user: str, body: str = ""):
         if start not in ymd(str(user or "") + c) and not re.search(rf"{start[1]}\s*월\s*{start[2]}\s*일", str(user or "")):
             continue
         # 답이 스스로 "공휴일·토요일을 뺀다" 고 했으면 그렇게 센 날짜 하나만 맞음(행6-03: 빼야 할 날을 넣어 세고 1월 4일이라 함)
-        if "공휴일과 토요일을 뺀다고 정한" in ln and re.search(r"토요일[^.\n]{0,24}(?:빼|뺀|뺍|제외)|(?:빼|제외)[^.\n]{0,12}토요일", c + "\n" + str(body or "")):
+        only = "공휴일과 토요일을 뺀다고 정한" in ln and re.search(r"토요일[^.\n]{0,24}(?:빼|뺀|뺍|제외)|(?:빼|제외)[^.\n]{0,12}토요일", text)
+        if only:
             ok = ymd(" ".join(re.findall(r"\*\*([^*]+)\*\*", ln))) or ok
+        elif d in ok or any(d in ymd(x) for x in str(every or "").split("\n") if (o := _ROW.match(x)) and re.search(rf"(?<!\d){o[4]}\s*일", text)):
+            return None                                   # 한 줄이라도 맞으면 틀린 것이 아님(같은 20일을 의결한 날과 이송받은 날에서 각각 세어 두면, 앞줄과 다르다고 맞는 답을 고치게 했음 — 행8-04·환10-08)
         try:
             gap = (D(*d) - D(*start)).days
         except ValueError:
             continue
-        if d not in ok and 0 < gap <= int(m[4]) * 2 + 6:
-            return f"{d[0]}. {d[1]}. {d[2]}.", ln.lstrip("- ")
-    return None
+        if d not in ok and 0 < gap <= int(m[4]) * 2 + 6 and (only or not found):
+            found = (f"{d[0]}. {d[1]}. {d[2]}.", ln.lstrip("- "))
+            if only:
+                return found
+    return found

@@ -1142,7 +1142,7 @@ def resolve_current_id(law_name: str, target: str = "") -> str:
         return ""
     tgt = target or LAW_TARGET
     try:
-        rows = search(tgt, law_name, display=20)
+        rows = search(tgt, law_name, display=100)
     except LawApiError:
         return ""
     want = _norm_name(law_name)

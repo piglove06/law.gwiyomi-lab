@@ -2005,7 +2005,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.08"
+VERSION = "2.09"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -2942,11 +2942,11 @@ def _forced_date(a: str, hint: str, context: str, user: str) -> str:
     """결론의 기한이 틀렸고 맞는 날짜가 하나로 정해질 때, 그 날짜로 바꾼 답. 아니면 ""."""
     concl = (_CONCL_BLOCK_RE.search(a or "") or [""])[0]
     nums = lambda t: tuple(int(x) for x in re.findall(r"\d+", t)[:3])
-    fd = datecalc.first_day_error(concl, hint, context)
+    fd = datecalc.first_day_error(concl, hint, context, a, user)
     if fd:
         line = next((x for x in hint.split("\n") if fd[1].split("(")[0] in x and "첫날을 빼고" in x), "")
         return datecalc.force_date(a, nums(fd[0]), nums(fd[1]), line and re.split(r", 첫날을 넣어", line)[0])
-    bad = datecalc.off_hint(concl, "\n".join(x for x in hint.split("\n") if x.startswith("- ")), user, a)
+    bad = datecalc.off_hint(concl, "\n".join(x for x in hint.split("\n") if x.startswith("- ")), user, a, str(hint or ""))
     right = re.findall(r"\*\*(20\d\d\. \d{1,2}\. \d{1,2}\.)\([^)]*\)\*\*", bad[1]) if bad else []
     return datecalc.force_date(a, nums(bad[0]), nums(right[0]), re.sub(r" 공휴일·토요일을 뺀다는 말이 없는 다른 문장의.*$", "", bad[1])) if len(right) == 1 else ""
 
@@ -2973,12 +2973,12 @@ def _calc_claims(a: str, context: str, hint: str, user: str = "") -> list:
         out.append({"kind": "날짜", "quote": wrote, "warn": f"날짜와 요일이 맞지 않습니다: {wrote} 은(는) {wd}요일입니다.",
                     "fix": f"\"{wrote}\" 는 요일이 틀렸다({wd}요일). 날을 잘못 세었으니 다시 센다. " + ("서버가 계산한 아래 값에서 조문이 정한 셈 방법에 맞는 날짜를 그대로 쓴다: " + " / ".join(rows[:3])[:1200] if rows else "한 날씩 요일을 붙여 센다")})
     if not any(p["kind"] == "날짜" for p in out):
-        bad = datecalc.off_hint(concl, "\n".join(rows), user, a)
+        bad = datecalc.off_hint(concl, "\n".join(rows), user, a, str(hint or ""))
         if bad:
             out.append({"kind": "날짜", "quote": bad[0], "warn": f"서버가 센 날짜와 다릅니다: {bad[0]}.",
                         "fix": f"기한 {bad[0]} 은 어느 셈 방법으로도 나오지 않는다. 직접 다시 세지 말고, 서버가 계산한 아래 값에서 조문이 정한 셈 방법에 맞는 날짜를 그대로 쓴다: {bad[1]}"})
     if not any(p["kind"] == "날짜" for p in out):
-        fd = datecalc.first_day_error(concl, hint, context)
+        fd = datecalc.first_day_error(concl, hint, context, a, user)
         if fd:
             out.append({"kind": "날짜", "quote": fd[0], "warn": f"기간의 첫날을 넣어 센 날짜입니다: {fd[0]} (첫날을 빼면 {fd[1]}).",
                         "fix": f"기한 {fd[0]} 은 첫날을 넣어 센 것이다. 조문에 첫날을 넣는다는 말이 없으면 첫날은 빼고 센다(「민법」 제157조). 맞는 날짜 {fd[1]} 로 【결론】·【계산】·【설명】을 모두 고친다"})
@@ -4032,7 +4032,7 @@ def _stmd_rows(name: str, errs: list | None = None) -> list:
             continue
         tried.append(q)
         try:
-            rows = law_client.search("lsStmd", q)
+            rows = law_client.search("lsStmd", q, display=100)      # 가나다순 부분일치라 "상법" 은 배상법·보상법에 밀려 20줄 밖(국가배상법을 대신 썼음)
         except law_client.LawApiError as e:
             rows = []
             had_err = True
@@ -4658,6 +4658,37 @@ def _same_law_refs(use: list, flat_idx: dict, nk, limit: int, top: int = 6, cond
             s[0] += 1
     order = sorted(score.items(), key=lambda x: (x[1][1], -x[1][0]))
     return [(flat_idx[k], i) for k, (_, i) in order[:limit]]
+
+
+def _ref_inline(f: dict, body: str, flat_idx: dict, nk, limit: int = 2) -> str:
+    """"2. 징계 등 사유가 제69조의2제1항 각 호의 어느 하나에 해당하는 경우: 5년" 처럼 값이 걸린 줄 바로 아래에, 가리킨 항의 글을 적어 줌.
+    그 조문을 따로 넣어 주어도 20번째에 떨어져 있으면 이어 보지 못하고 "그 밖의 사유 3년" 으로 답함(행10-05: 접대 = 제69조의2의 향응)."""
+    out, n = [], 0
+    for ln in str(body or "").split("\n"):
+        out.append(ln)
+        for m in _SELF_REF_RE.finditer(ln) if n < limit else ():
+            if re.search(r"(」|법|영|령|규칙|규정|조례|부칙)$", ln[max(0, m.start() - 12):m.start()].rstrip()) or not _REF_VALUE_RE.match(ln[m.end():]) or not m[2] and ln.startswith(f"제{m[1]}조"):
+                continue
+            hit = flat_idx.get((f["name"], nk(m[1]), nk(m[2])))
+            hang = re.search(r"제\s*(\d+)\s*항", m[3] or "")
+            if not hit:
+                continue
+            txt = str(hit[1].get("조문내용", "") or "")
+            txt = _strip_amend(extract_hang(txt, hang[1] if hang else "") or txt)
+            items = [re.sub(r"\s+", " ", x).strip() for x in txt.split("\n") if re.match(r"\s*(?:\d{1,2}(?:의\d+)?\.|[가-하]\.)\s", x)]
+            if not items:
+                continue
+            short, used = [], 0
+            for x in items:
+                if used + len(x) > 420:
+                    short.append("…")
+                    break
+                short.append(x)
+                used += len(x)
+            out.append(f"   (※ 제{m[1]}조{'의' + m[2] if m[2] else ''}{'제' + hang[1] + '항' if hang else ''}: " + " ".join(short) + ")")
+            n += 1
+            break
+    return "\n".join(out) if n else str(body or "")
 
 
 def _neg_items(neg: list, units: list, limit: int = 4) -> list:
@@ -5978,6 +6009,10 @@ def _ask_sync(req: AskRequest, progress: list):
             if row is None:
                 stmd_fail.append(f"{base}(체계도 검색 결과 없음)")
                 continue
+            _rn = law_client.row_name("lsStmd", row)
+            if _law_key(_rn) != _law_key(base):           # 조용히 넘어가면 모름("상법" 대신 국가배상법으로 답하고 있었음)
+                applog.warn(f"'{base}' 와 같은 이름의 법이 없어 '{_rn}' 로 대신합니다")
+                steps.append({"name": "비슷한 이름의 법으로 대신", "detail": f"'{base}' → '{_rn}'"})
             mst = law_client.pick(row, "법령일련번호")
             if not mst:
                 stmd_fail.append(f"{base}(법령일련번호 없음)")
@@ -6743,6 +6778,11 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             _full = _compact_bp(body, records=not _form)
             body = _fit_keep_notes(_full, lim, row_kw)
             full_bp[id(a)] = (body, _full)
+        elif REF_COND:
+            try:
+                body = _ref_inline(f, body, flat_idx, _nk)
+            except Exception as e:                        # noqa: BLE001
+                applog.warn(f"가리킨 조문 덧붙이기 실패 — 건너뜁니다: {type(e).__name__}: {e}")
 
         dele = (f.get("delegated") or {}).get(
             law_client.dele_key(a.get("조문번호", ""), a.get("조문가지번호", "")))

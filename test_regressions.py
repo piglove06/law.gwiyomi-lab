@@ -3795,6 +3795,48 @@ class V208Tests(unittest.TestCase):
             self.assertEqual(main._ruling_denied(a, it, []), [])
 
 
+class V209Tests(unittest.TestCase):
+    def test_short_law_name(self):
+        """"상법" 은 가나다순 부분일치에서 20번째 밖 — 100개까지 받아 같은 이름을 고름."""
+        import unittest.mock as um
+        asked = []
+        names = [f"가{i}배상법" for i in range(40)] + ["상법", "상법 시행령"]
+
+        def fake(target, q, display=20, scope=1, page=1):
+            asked.append(display)
+            return [{"법령명": n, "법령일련번호": str(k)} for k, n in enumerate(names[:display])]
+        with um.patch.object(main.law_client, "search", fake), um.patch.object(main.law_client, "row_name", lambda t, r: r["법령명"]), \
+                um.patch.object(main, "_cache_get", lambda k: None), um.patch.object(main, "_cache_put", lambda *a: None):
+            self.assertEqual(main._pick_stmd(main._stmd_rows("상법"), "상법")["법령명"], "상법")
+        self.assertEqual(asked, [100])
+
+    def test_right_date_is_left_alone(self):
+        f = main.datecalc.off_hint
+        r60 = "- 2026. 12. 8.(화)부터 60일: 첫날을 빼고 세면 2027. 2. 6.(토), 첫날을 넣어 세면 2027. 2. 5.(금)"
+        r30 = "- 2026. 12. 8.(화)부터 30일: 첫날을 빼고 세면 2027. 1. 7.(목), 첫날을 넣어 세면 2027. 1. 6.(수)"
+        q = "재결서를 2026년 12월 8일에 받았습니다"
+        c = "【결론】\n이의신청은 늦어도 2027년 1월 7일(목) 까지. 불복하면 60일 이내에 소송."
+        self.assertIsNone(f(c, r60, q, c + "\n【계산】\n12. 8. + 30일 = 2027. 1. 7.", r60 + "\n" + r30))      # 행10-07: 맞는 날짜를 틀렸다고 해 1월 6일로 바뀜
+        self.assertIsNotNone(f(c.replace("1월 7일(목)", "1월 9일(토)"), r60, q, c, r60 + "\n" + r30))
+        a = "- 2027. 1. 5.(화)부터 20일: 첫날을 빼고 세면 2027. 1. 25.(월), 첫날을 넣어 세면 2027. 1. 24.(일)"
+        b = "- 2027. 1. 8.(금)부터 20일: 첫날을 빼고 세면 2027. 1. 28.(목), 첫날을 넣어 세면 2027. 1. 27.(수)"
+        q = "2027년 1월 5일에 의결했고 2027년 1월 8일에 이송됐습니다"
+        self.assertIsNone(f("【결론】\n20일 이내인 2027년 1월 28일까지", a + "\n" + b, q))                    # 앞줄과 달라도 뒷줄과 같으면 맞음
+        g = main.datecalc.first_day_error
+        self.assertIsNotNone(g("2027년 1월 6일까지", r30, "", "+ 30일"))
+        self.assertIsNone(g("2027년 1월 6일까지", r30, "", "+ 30일", "지급일은 2027년 1월 6일"))                # 질문에 적힌 날은 센 날짜가 아님
+
+    def test_ref_inline(self):
+        nk = lambda x: str(x or "").strip().lstrip("0")
+        f = {"name": "지방공무원법"}
+        t = {"조문번호": "69", "조문가지번호": "2", "조문내용": "제69조의2(징계부가금) ① 다음 각 호의 어느 하나에 해당하는 경우에는 부과한다.\n1. 금전, 향응을 취득한 경우\n2. 횡령한 경우\n② 인사위원회는 …\n1. 다른 것"}
+        b = "① 징계의결 요구는 다음 기간이 지나면 못 한다.\n2. 징계 등 사유가 제69조의2제1항 각 호의 어느 하나에 해당하는 경우: 5년\n3. 그 밖의 경우: 3년"
+        o = main._ref_inline(f, b, {("지방공무원법", "69", "2"): (f, t)}, nk).split("\n")
+        self.assertEqual(o[2].strip(), "(※ 제69조의2제1항: 1. 금전, 향응을 취득한 경우 2. 횡령한 경우)")
+        self.assertEqual(main._ref_inline(f, b, {}, nk), b)
+        self.assertEqual(main._ref_inline(f, b.replace("사유가 제69조", "사유가 「국가공무원법」 제69조"), {("지방공무원법", "69", "2"): (f, t)}, nk), b.replace("사유가 제69조", "사유가 「국가공무원법」 제69조"))
+
+
 if __name__ == "__main__":
     res = unittest.main(exit=False, verbosity=1, warnings="ignore").result
     sys.exit(0 if res.wasSuccessful() else 1)
