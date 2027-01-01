@@ -2008,7 +2008,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.14"
+VERSION = "2.15"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -6131,7 +6131,10 @@ def _ask_sync(req: AskRequest, progress: list):
         try:
             _om = ordin_db.menu(region)
             _op = ai_client.ordin_pick(ai_q, region, [n for n, _ in _om], words)
-            _ol = ordin_db.by_law(names[0] if names else "", req.question, [n for n, _ in _om], _op) if _op or req.target == "ordin" else None
+            _ol = None
+            if _op or req.target == "ordin":
+                _qs = req.question + " " + " ".join(rules.synonyms(req.question))      # "물값" 도 "수도" 로 보이게
+                _ol = next((k for k in (ordin_db.by_law(x, _qs, [n for n, _ in _om], _op) for x in names[:1] + [t for t, _ in rules.topic_laws(req.question)][:2]) if k is not None), None)
             if _ol is not None:
                 _op = _op[:1] + [_ol] + _op[1:]
         except Exception as e:                            # noqa: BLE001

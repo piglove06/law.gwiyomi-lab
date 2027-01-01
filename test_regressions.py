@@ -4005,6 +4005,10 @@ class TestOrdinByLaw(unittest.TestCase):
         self.assertEqual(f("수도법", "수도요금 얼마나 깎아 줘?", names, [0]), 1)
         for law, q, picked in (("수도법", "수도요금 얼마나 깎아 줘?", [1]), ("수도법", "물값 얼마야?", [0]), ("건축법", "아파트 주차장에 차를 세우면?", [0]), ("", "수도요금", [0])):
             self.assertIsNone(f(law, q, names, picked))
+        r = main.rules
+        self.assertEqual(r.topic_laws("벽 속 수도관이 터져서 물값이 많이 나왔어")[0][0], "수도법")
+        self.assertIn("수도요금", r.synonyms("물값 깎아 줘"))
+        self.assertIn("체육시설", r.synonyms("시 운동장을 빌렸는데"))
 
 
 if __name__ == "__main__":
