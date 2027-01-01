@@ -83,6 +83,7 @@ import law_client  # noqa: E402
 import pdf_maker  # noqa: E402
 import intent as intent_mod  # noqa: E402
 import law_cache  # noqa: E402
+import ordin_db  # noqa: E402
 import answer_cache  # noqa: E402
 import ctx_guard  # noqa: E402
 import bp_grid  # noqa: E402
@@ -114,7 +115,8 @@ FETCH_MAX_LAWS = int(os.getenv("FETCH_MAX_LAWS", "7"))
 FETCH_WORKERS = max(1, int(os.getenv("FETCH_WORKERS", "4")))
 # 법제처 조례 검색은 다른 지자체 결과까지 섞어 돌려주므로,
 # 조회 후 지자체기관명으로 한 번 더 걸러냅니다.
-LOCAL_GOV = os.getenv("LOCAL_GOV", "성남시").strip()
+ORDIN_MAX = 3                                             # "조례·규칙·훈령" 에서 볼 조례 수(그 시행규칙은 따로 셈하지 않음)
+ORDIN_MAX_AUTO = 2                                        # "전체" 에서 법령에 더해 볼 조례 수
 HISTORY_COMPARE = os.getenv("HISTORY_COMPARE", "1") != "0"
 _CACHE_TTL = float(os.getenv("SEARCH_CACHE_TTL", "1800"))
 _CACHE_MAX = int(os.getenv("SEARCH_CACHE_MAX", "200"))
@@ -2005,7 +2007,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.09"
+VERSION = "2.10"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -2127,6 +2129,7 @@ class AskRequest(BaseModel):
     prev_conclusion: str = ""
     prev_answered: str = ""     # v1.58 — 앞 질문에서 되묻기로 확인된 조건("질문: 답 / …")
     use_cache: bool = True      # v1.41 — false 면 '같은 질문 결과 불러오기'를 묻지 않음(eval_run 이 씀)
+    region: str = ""            # v2.10 — 조례·규칙·훈령을 볼 지역("경기도 성남시"). static/regions.json 에 있는 이름만
     think: str = ""             # v1.78 — 추론 세기 "low"/"mid"/"high". "off" = 끔, 비우면 settings.env THINK_DEFAULT
 
 
@@ -3921,6 +3924,15 @@ def api_raw(request: Request, target: str, value: str, mode: str = "search"):
         return PlainTextResponse(str(e), status_code=200)
 
 
+@app.get("/api/region")
+def api_region(name: str):
+    """화면에서 지역을 고르면 그 지역의 조례 목록을 미리 받아 둡니다(첫 질문이 기다리지 않게)."""
+    ok = ordin_db.valid(name)
+    if ok:
+        ordin_db.warm(ok)
+    return {"region": ok}
+
+
 @app.post("/api/ask")
 async def api_ask(req: AskRequest):
     """
@@ -5320,7 +5332,10 @@ def _ask_sync(req: AskRequest, progress: list):
             }
 
     user_laws = _user_laws(req)
-    cache_key = (req.question.strip(), req.target, tuple(user_laws), _laws_mode(req) if user_laws else "",
+    region = ordin_db.valid(req.region) if not (user_laws and _laws_mode(req) == "only") else ""
+    if req.target == "ordin" and not region:
+        return {"steps": steps, "answer": "조례를 볼 지역(시·군·구)을 먼저 골라 주세요.", "laws": []}
+    cache_key = (req.question.strip(), req.target, region, tuple(user_laws), _laws_mode(req) if user_laws else "",
                  (req.prev_question or "").strip()[:200])
     cached = _cache_get(cache_key) if req.round > 0 else None
     if req.round == 0:
@@ -5694,11 +5709,6 @@ def _ask_sync(req: AskRequest, progress: list):
         for r in rows:
             if picked_n >= limit:
                 break
-            if target == "ordin" and LOCAL_GOV:
-                org = law_client.pick(r, "지자체기관명", "지자체명")
-                if LOCAL_GOV not in org:
-                    continue
-
             rid = law_client.row_id(target, r)
             if not rid or rid in seen:
                 continue
@@ -6087,18 +6097,32 @@ def _ask_sync(req: AskRequest, progress: list):
         if req.target in ("auto", "admrul"):
             for q in (names + words)[:2]:
                 add("admrul", q, 2, "행정규칙")
-    if req.target == "ordin":
-        gov = LOCAL_GOV or ""
-        for q in (words or names)[:2]:
-            q = q.strip()
-            add("ordin", q if (gov and gov in q) else f"{gov} {q}".strip(), 2, "자치법규")
+    if region and req.target in ("auto", "ordin"):
+        try:
+            _om = ordin_db.menu(region)
+            _op = ai_client.ordin_pick(ai_q, region, [n for n, _ in _om], words)
+        except Exception as e:                            # noqa: BLE001
+            applog.warn(f"{region} 조례 찾기 실패: {type(e).__name__}: {e}")
+            steps.append({"name": "조례 찾기 실패", "detail": f"{region} 목록을 받지 못했습니다" + (" — 법령만으로 답합니다" if found else "")})
+            _om, _op = [], []
+        _on = []
+        for k in _op[:ORDIN_MAX if req.target == "ordin" else ORDIN_MAX_AUTO]:
+            for r in _om[k][1][:3]:
+                if r["id"] not in seen:
+                    seen.add(r["id"])
+                    found.append({"id": r["id"], "target": "ordin", "level": "자치법규", "mst": r["mst"], "name": r["name"], "kind": r["kind"] or "자치법규",
+                                  "enforced": r["enforced"], "promulgation_no": r["no"], "ministry": region})
+                    _on.append(r["name"])
+        if _om:
+            steps.append({"name": "조례 목록에서 고름", "detail": f"{region} {sum(len(v) for _, v in _om)}건 중 " + (", ".join(_on) or "관계있는 것 없음")})
     if req.target == "expc":
         for q in (names + words)[:3]:
             add("expc", q, 3, "해석례")
 
     steps.append({"name": "법령 검색", "detail": [f"{f.get('level') or f.get('kind')}: {f['name']}" for f in found]})
     if not found:
-        return {"steps": steps, "answer": "해당하는 법령을 찾지 못했습니다.", "laws": []}
+        return {"steps": steps, "answer": f"{region}의 조례·규칙·훈령에서 관계있는 것을 찾지 못했습니다. 법률로 정한 일일 수 있으니 '전체'로 다시 찾아보세요." if req.target == "ordin"
+                else "해당하는 법령을 찾지 못했습니다.", "laws": []}
 
     refs = {}
     _fetch = sorted(found, key=lambda f: (0 if f.get("level") in ("법률", "시행령", "시행규칙") else 1))
@@ -6107,6 +6131,9 @@ def _ask_sync(req: AskRequest, progress: list):
                                               1 if f.get("level") in ("시행령", "시행규칙") else 2))
     _nstat = len({_law_key(re.sub(r"\s*(시행령|시행규칙)$", "", f.get("name") or "")) for f in found if f.get("level") in ("법률", "시행령", "시행규칙")})
     _nfetch = FETCH_MAX_LAWS + 2 + (3 if asp_plan else 3 * max(0, min(_nstat, 5) - 3))      # 법이 넷 이상이면 넷째 법도 본문을 받게
+    _od = [f for f in _fetch if f.get("target") == "ordin"]      # 조례는 법령 수와 따로 늘 받음
+    _fetch = _od + [f for f in _fetch if f.get("target") != "ordin"]
+    _nfetch += len(_od)
     _fetched = {id(x) for x in _fetch[:_nfetch]}
 
     def _fetch_one(f):
@@ -6142,9 +6169,9 @@ def _ask_sync(req: AskRequest, progress: list):
                 f["warning"] = f"조회 결과가 '{real}' 로 나와 제외했습니다."
                 continue
             org = detail["meta"].get("지자체기관명", "")
-            if LOCAL_GOV and org and LOCAL_GOV not in org:
+            if region and org and re.sub(r"\s+", " ", org).strip() != region:
                 f["articles"] = []
-                f["warning"] = f"{org} 조례여서 제외했습니다 (설정: {LOCAL_GOV})."
+                f["warning"] = f"{org} 조례여서 제외했습니다 (고른 지역: {region})."
                 continue
 
         for r in law_client.extract_references(detail["articles"], f["name"]):
@@ -6273,7 +6300,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                 a.get("조문제목", ""))
 
     _ul = _user_laws(req)
-    sel_key = ("sel", req.question.strip(), req.target, tuple(_ul), _laws_mode(req) if _ul else "",
+    sel_key = ("sel", req.question.strip(), req.target, ordin_db.valid(req.region), tuple(_ul), _laws_mode(req) if _ul else "",
                (req.prev_question or "").strip()[:200])
     picked = None
     cached_sel = _cache_get(sel_key) if req.round > 0 else None
@@ -7127,6 +7154,11 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         _hint += ("\n(시행일·경과조치를 묻는 질문이라 관련 부칙을 [조문 원문]에 넣었다. 시행일은 부칙의 공포일에 '공포 후 …' 기간을 더해 "
                   "날짜로 계산하고, 기존 시설·종전 규정은 부칙의 적용례·경과조치대로 답한다. 인용은 「법령명」 부칙 <제○호> 제○조 로 쓴다. "
                   "부칙에 없는 경과조치를 지어내지 말고 '넣어 준 부칙에서는 확인되지 않는다' 고 밝힌다)")
+    _rg = ordin_db.valid(req.region)
+    if _rg and any(f.get("target") == "ordin" for f, _ in use):
+        _hint += (f"\n\n[지역 — 질문자는 {_rg} 을(를) 골랐다. 그 지역의 조례·규칙·훈령 조문이 함께 있다. "
+                  + ("그 조문으로 답한다. " if req.target == "ordin" else "법령이 조례로 정하라고 맡긴 것(금액·거리·기간·감면·지원)은 조례의 값을 쓰고, 나머지는 법령으로 답한다. 질문과 관계없는 조례는 쓰지 않는다. ")
+                  + "조례 조문은 「조례 이름」 제○조 로 이름을 줄이지 않고 적는다]")
     if _pending or _carried:
         # ★ v1.65 (A2) — 먼저 답하고 묻기: 확인 항목을 '모름' 으로 두고 답하므로 원칙 → 예외 순서를 못 박습니다.
         #   11-17 [R15] 폐기물처리업: 결론이 "…재활용하는 경우라면 허가가 필요하지 않습니다" 예외 한 줄뿐이라

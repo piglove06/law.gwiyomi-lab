@@ -48,6 +48,7 @@
 | `applog.py` / `logpipe.py` | 질문 블록 로그(_runs) / llama-server·터널 창 로그에 서울 시간·저장 |
 | `eval_run.py` / `watch_and_test.py` | 평가 실행·채점 / 파일 감시 → 평가 → 커밋·푸시 |
 | `flags.py` / `rules.py` / `evalkit.py` | 스위치(플래그 파일·환경변수) 확인 / 여러 파일이 같이 쓰는 판정 규칙(CONCLUSION_Q) / 평가·감시용 로그인·.env 읽기 — 모두 표준 라이브러리만 |
+| `ordin_db.py` / `static/regions.json` | 고른 지역의 조례·규칙·훈령 목록(내부 DB `_cache/ordin/`) / 지역 이름(법제처 지자체기관명 그대로) |
 | `law_catalog.txt` | 법 고르기 목록 551줄("법 이름\|다루는 일\|꼭 남길 하위법령"). `rules.CATALOG` 가 읽음 |
 | `check_secrets.py` / `check_code_notes.py` | 커밋 전 비밀정보 검사 / 이 문서와 코드 이름 대조 |
 | `pdf_maker.py`, `dump_byeolpyo.py`, `test_law_client_patch.py` | PDF 내보내기, 별표 응답 진단 도구, law_client 파서 테스트 |
@@ -126,6 +127,12 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 
 ### main.py :: _ruling_denied
 - "문언" 을 이유로 들고 개정 이야기가 없을 때만. 개정을 이유로 든 것은 `_stale_follow` 쪽 문제.
+
+### ordin_db.py :: _queries
+- 조례 이름은 시·군은 "성남시 …", 광역시의 구는 "대구광역시 달서구 …" 로 시작함. 합친 지역은 옛 이름이 남아 있어 함께 찾고, 그 지역 것인지는 지자체기관명으로 거름(고성군처럼 같은 이름이 두 곳인 것도 이것으로 갈림).
+
+### ordin_db.py :: valid
+- 화면이 보낸 지역은 목록에 있는 이름일 때만 씀(파일 이름·검색어로 쓰이므로).
 
 ### datecalc.py :: off_hint
 - 계산 줄은 여러 개(기간마다, 질문에 나온 날마다)라 **어느 줄과도** 다를 때만 틀린 것. 지적할 줄을 거르더라도 맞는지 볼 때는 거르지 않은 전부(every)를 봄.
@@ -871,9 +878,6 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 
 ### main.py :: SELECT_ARTICLES
 - 조문 선별 사용(0 이면 전체 조문).
-
-### main.py :: LOCAL_GOV
-- 자치법규(조례·규칙)를 찾을 지자체.
 
 ### main.py :: VERSION
 - 앱 버전 문자열. 올릴 때 CHANGELOG 제목과 맞춤(화면·/api/version 에 나옴).

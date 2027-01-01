@@ -43,7 +43,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FLAG_DIR = flags.FLAG_DIR
 
 LOCK = threading.RLock()                 # ai_client._call_local 도 이 잠금을 씁니다
-PREFIX_STAGES = ("answer", "clarify", "review", "edit", "lawpick")
+PREFIX_STAGES = ("answer", "clarify", "review", "edit", "lawpick", "ordpick")
 MIN_PREFIX_CHARS = 1500
 CHAIN_TTL = 900.0
 SLOT_DIR = os.path.join(HERE, "_cache", "slots")      # llm_start.bat 의 --slot-save-path _cache\slots 와 같은 곳
@@ -471,7 +471,10 @@ def _prune_slots(keep_name: str = "") -> None:
         if keep_name.startswith("pfx_lawpick"):           # 목록·지시문이 바뀌어 새로 저장함 — 옛 목록 상태는 다시 쓸 일이 없음
             for f in [f for f in files if os.path.basename(f).startswith("pfx_lawpick")]:
                 os.remove(f)
-        files = [f for f in files if not os.path.basename(f).startswith("pfx_lawpick")]      # 법 목록은 질문마다 써서 남김
+        if keep_name.startswith("pfx_ordpick"):           # 지역 목록 상태는 가장 최근 지역 하나만
+            for f in [f for f in files if os.path.basename(f).startswith("pfx_ordpick")]:
+                os.remove(f)
+        files = [f for f in files if not os.path.basename(f).startswith(("pfx_lawpick", "pfx_ordpick"))]      # 목록은 질문마다 써서 남김
     except OSError:
         return
     files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
@@ -490,7 +493,7 @@ def prefix_call(prompt: str, temperature: float, max_tokens: int, stage: str, sc
     if stage not in PREFIX_STAGES or not enabled() or not _prefix_enabled():
         return None
     eff = getattr(_TL, "effort", "")
-    if stage == "lawpick":                               # 조문을 나눠 쓰지 않는 단계라 추론 세기와 상관없이 같은 앞부분을 씀
+    if stage in ("lawpick", "ordpick"):                  # 조문을 나눠 쓰지 않는 단계라 추론 세기와 상관없이 같은 앞부분을 씀
         _TL.effort = ""
     try:
         tpl = template()

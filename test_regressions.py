@@ -3837,6 +3837,44 @@ class V209Tests(unittest.TestCase):
         self.assertEqual(main._ref_inline(f, b.replace("사유가 제69조", "사유가 「국가공무원법」 제69조"), {("지방공무원법", "69", "2"): (f, t)}, nk), b.replace("사유가 제69조", "사유가 「국가공무원법」 제69조"))
 
 
+class V210Tests(unittest.TestCase):
+    def test_region_names(self):
+        o = main.ordin_db
+        self.assertEqual(o.valid(" 경기도  성남시 "), "경기도 성남시")
+        self.assertEqual(o.valid("경기도교육청"), "경기도교육청")
+        for bad in ("", "../x", "성남시", "none"):
+            self.assertEqual(o.valid(bad), "")
+        self.assertEqual(o._queries("경기도 성남시"), ["성남시"])
+        self.assertEqual(o._queries("대구광역시 달서구"), ["대구광역시 달서구"])
+        self.assertIn("광주광역시 남구", o._queries("전남광주통합특별시 남구"))
+
+    def test_menu_ties_rules(self):
+        import unittest.mock as um
+        rows = [{"id": str(i), "name": n} for i, n in enumerate(["성남시 공인 조례", "성남시 공인 조례 시행규칙", "성남시 사무전결 처리 규칙", "바르게살기운동 성남시협의회 지원 조례", "성남시의회 공인 조례"])]
+        with um.patch.object(main.ordin_db, "listing", lambda r: rows):
+            m = main.ordin_db.menu("경기도 성남시")
+        self.assertEqual([(n, [x["id"] for x in v]) for n, v in m], [("공인 조례", ["0", "1"]), ("사무전결 처리 규칙", ["2"]), ("바르게살기운동 성남시협의회 지원 조례", ["3"]), ("의회 공인 조례", ["4"])])
+
+    def test_ordin_pick(self):
+        import unittest.mock as um
+        seen = []
+
+        def fake(p, schema, **k):
+            seen.append((p, schema["properties"]["picks"]["items"]["maximum"]))
+            return {"picks": [2, 2, 1, 99]}, ""
+        with um.patch.object(ai_client, "call_json", fake), um.patch.object(ai_client, "json_enabled", lambda: True):
+            self.assertEqual(ai_client.ordin_pick("강아지", "경기도 성남시", ["공인 조례", "반려동물 조례"]), [1, 0])
+            names = [f"가나{i} 지원에 관한 조례" for i in range(3000)] + ["도시공원 조례"]
+            got = ai_client.ordin_pick("공원 사용료", "경기도", names, ["도시공원"])
+        self.assertIn("도시공원 조례", seen[1][0])            # 목록이 길어 줄여도 질문과 겹치는 것은 남음
+        self.assertLess(seen[1][1], 3000)
+        self.assertTrue(all(0 <= k < len(names) for k in got))
+
+    def test_region_changes_saved_answer_key(self):
+        a = main.AskRequest(question="공원 사용료", region="경기도 성남시")
+        self.assertNotEqual(answer_cache._qkey(a), answer_cache._qkey(main.AskRequest(question="공원 사용료")))
+
+
 if __name__ == "__main__":
     res = unittest.main(exit=False, verbosity=1, warnings="ignore").result
     sys.exit(0 if res.wasSuccessful() else 1)

@@ -45,6 +45,9 @@
     font:inherit; color:inherit;
   }
   textarea:focus{outline:2px solid var(--accent); outline-offset:1px; border-color:transparent}
+  .region{display:inline-flex; gap:9px; flex-wrap:wrap}
+  .region.need select{border-color:#b3261e; box-shadow:0 0 0 2px rgba(179,38,30,.18)}
+  .region-msg{flex-basis:100%; color:#b3261e; font-size:13px}
   .row{display:flex; gap:9px; margin-top:10px; align-items:center; flex-wrap:wrap}
   select{
     padding:8px 10px; border:1px solid var(--rule); border-radius:3px;
@@ -438,11 +441,16 @@
     </label>
     <div class="row">
       <select id="target">
-        <option value="auto">전체 (법령·시행령·규칙·고시)</option>
+        <option value="auto">전체 (법령·고시 + 우리 지역 조례)</option>
+        <option value="ordin">조례·규칙·훈령만</option>
         <option value="admrul">행정규칙만</option>
-        <option value="ordin">성남시 조례만</option>
         <option value="expc">법령해석례만</option>
       </select>
+      <!-- v2.10 — 조례를 볼 지역. 고른 곳은 이 브라우저가 기억 -->
+      <span class="region" id="regionCtl">
+        <select id="sido" aria-label="시·도"></select>
+        <select id="sigungu" aria-label="시·군·구" style="display:none"></select>
+      </span>
       <!-- v1.78 — 추론: 답을 쓰기 전에 생각을 먼저 쓰게 함. 세기는 생각 길이 -->
       <div class="think-ctl" id="thinkCtl" title="답을 쓰기 전에 AI 가 조문을 따져 보는 과정을 먼저 쓰게 합니다. 세기가 높을수록 오래 생각합니다">
         <button type="button" id="thinkBtn" aria-pressed="false">추론</button>
@@ -716,9 +724,15 @@ function unesc(s){
   return String(s || "").replace(/&amp;/g, "&").replace(/&lt;/g, "<")
                        .replace(/&gt;/g, ">").replace(/&quot;/g, '"');
 }
+// 조례·지역 규칙인지(링크 주소가 다름)
+function isOrdin(name){
+  const n = unesc(name);
+  return /조례(\s*시행규칙)?$/.test(n) || CURRENT_LAWS.some(l => l.target === "ordin" && l.name === n);
+}
 function lawLink(name, label){
   const href = encodeURIComponent(unesc(name));
-  return `<a href="https://www.law.go.kr/법령/${href}"` +
+  const kind = isOrdin(name) ? "자치법규" : "법령";
+  return `<a href="https://www.law.go.kr/${kind}/${href}"` +
          ` target="_blank" rel="noopener" class="lawref">${label || "「" + name + "」"}</a>`;
 }
 
@@ -833,7 +847,7 @@ function linkify(html){
     if(!pre) return m;            // 접두사 없는 "제7조" 는 같은 법령 안이라 건너뜀
     const t = xrefTarget(pre);
     if(!t) return m;
-    const url = `https://www.law.go.kr/법령/${encodeURIComponent(t)}/${encodeURIComponent(jo.replace(/\s/g, ""))}`;
+    const url = `https://www.law.go.kr/${isOrdin(t) ? "자치법규" : "법령"}/${encodeURIComponent(t)}/${encodeURIComponent(jo.replace(/\s/g, ""))}`;
     return `${pre} <a href="${url}" target="_blank" rel="noopener" class="lawref">${esc(jo)}</a>`;
   });
   return html;
@@ -1144,6 +1158,63 @@ function clearPanels(msg){
   if($("cases")) $("cases").innerHTML = m;
 }
 
+// ── 지역(v2.10) ─────────────────────────────────
+// 값: "경기도 성남시" / 도·광역시 조례는 "경기도" / "none" = 지역 상관없음(법령만) / "" = 아직 안 고름
+let REGIONS = {}, REGION = "";
+try{ REGION = localStorage.getItem("lawfinder_region") || ""; }catch(_){}
+function regionUsed(){ return ["auto", "ordin"].includes($("target").value); }
+function regionValue(){ return regionUsed() && REGION !== "none" ? REGION : ""; }
+function opt(v, t){ return `<option value="${esc(v)}">${esc(t)}</option>`; }
+function drawRegion(){
+  const on = regionUsed(), all = $("target").value === "auto";
+  $("regionCtl").style.display = on ? "" : "none";
+  const sido = REGION === "none" ? (all ? "none" : "") : REGION.split(" ")[0].replace(/교육청$/, "");
+  $("sido").innerHTML = opt("", "지역 선택") + (all ? opt("none", "지역 상관없음 (법령만)") : "")
+    + Object.keys(REGIONS).map(s => opt(s, s)).join("");
+  $("sido").value = sido in REGIONS || sido === "none" ? sido : "";
+  const subs = REGIONS[sido] || [];
+  $("sigungu").style.display = subs.length ? "" : "none";
+  $("sigungu").innerHTML = opt("", "시·군·구 선택") + opt(sido, `${sido} (본청)`)
+    + subs.map(s => opt(s.startsWith(sido) ? s : `${sido} ${s}`, s)).join("");
+  $("sigungu").value = REGION_PART ? "" : REGION;
+  regionWarn(false);
+}
+let REGION_PART = false;      // 시·도만 고르고 시·군·구는 아직
+function setRegion(v, part){
+  REGION = v; REGION_PART = !!part; drawRegion();
+  if(part) return;
+  try{ localStorage.setItem("lawfinder_region", v); }catch(_){}
+  if(v && v !== "none") fetch("/api/region?name=" + encodeURIComponent(v)).catch(() => {});      // 목록을 미리 받아 둠
+}
+function regionWarn(on){
+  $("regionCtl").classList.toggle("need", on);
+  const old = document.querySelector(".region-msg"); if(old) old.remove();
+  if(on) $("regionCtl").parentNode.insertAdjacentHTML("beforeend", '<div class="region-msg" role="alert">'
+    + ($("target").value === "auto" ? "지역을 먼저 골라 주세요. 지역과 관계없는 질문이면 '지역 상관없음'을 고르세요."
+                                     : "조례를 볼 지역(시·군·구)을 먼저 골라 주세요.") + "</div>");
+}
+// 질문을 보내기 전 확인. 안 골랐으면 알려 주고 false
+function regionReady(){
+  if(!regionUsed() || !Object.keys(REGIONS).length && $("target").value === "auto") return true;      // 목록을 못 받았으면 법령만이라도 답함
+  const ok = REGION_PART ? false : $("target").value === "auto" ? !!REGION : !!REGION && REGION !== "none";
+  if(!ok){ regionWarn(true); ($("sigungu").style.display === "none" ? $("sido") : $("sigungu")).focus(); }
+  return ok;
+}
+$("sido").onchange = () => {
+  const s = $("sido").value;
+  if(!s || s === "none") setRegion(s);
+  else setRegion(s, (REGIONS[s] || []).length > 0);
+};
+$("sigungu").onchange = () => { const v = $("sigungu").value; v ? setRegion(v) : setRegion($("sido").value, true); };
+$("target").addEventListener("change", drawRegion);
+const regionsLoaded = fetch("/static/regions.json").then(r => r.json()).then(d => {
+  REGIONS = d;
+  const names = new Set(Object.entries(d).flatMap(([s, v]) => [s, ...v.map(x => x.startsWith(s) ? x : `${s} ${x}`)]));
+  if(REGION && REGION !== "none" && !names.has(REGION)) REGION = "";      // 행정구역이 바뀌어 없어진 이름
+  drawRegion();
+  if(regionValue()) fetch("/api/region?name=" + encodeURIComponent(REGION)).catch(() => {});
+}).catch(() => {});
+
 // ── 추론(v1.78) ─────────────────────────────────
 const THINK_NAME = {low:"낮음", mid:"보통", high:"높음"};
 let THINK = {on:false, lv:"low"};
@@ -1242,6 +1313,7 @@ function liveWriter(){
 async function ask(skipClarify, extra, round){
   const base = $("q").value.trim();
   if(!base || $("go").disabled) return;      // 답을 받는 중이면 겹쳐 묻지 않음(Ctrl+Enter)
+  if(!(round > 0) && !regionReady()) return;
   LIVE_MUTE = false;
 
   // 진행 중이던 질문과 다르면 새 질문입니다. 이전 상태를 모두 버립니다.
@@ -1252,7 +1324,7 @@ async function ask(skipClarify, extra, round){
   autoFollow(base);
   const followOn = !!($("follow") && $("follow").checked && PREV_CTX && PREV_CTX.q !== base);
   let prevSent = followOn ? PREV_CTX : null;
-  const lawKey = lawsPicked.join(",") + "||" + (lawsPicked.length ? lawsMode : "");
+  const lawKey = lawsPicked.join(",") + "||" + (lawsPicked.length ? lawsMode : "") + "||" + $("target").value + "|" + regionValue();      // 지역·대상이 바뀌어도 새 질문
   // v1.66 — 되묻기·'먼저 답하고 묻기' 의 다음 라운드(round>0)는 처음 보낸 앞 질문 맥락을 그대로 씁니다.
   //   이어 물은 질문에 먼저 답이 오면 그 자리에서 PREV_CTX 가 지금 질문으로 바뀌어, 답 아래에서 고르면
   //   새 질문으로 잘못 보고 고른 조건을 버리고 처음부터 다시 검색했음.
@@ -1288,7 +1360,7 @@ async function ask(skipClarify, extra, round){
       headers:{"Content-Type":"application/json"},
       // question 에는 질문 본문만 넣습니다. 조건은 answered 로 따로 보냅니다.
       // (질문에 조건을 섞으면 서버의 검색 캐시 키가 매번 달라집니다)
-      body: JSON.stringify({question: base, target: $("target").value,
+      body: JSON.stringify({question: base, target: $("target").value, region: regionValue(),
                             skip_clarify: !!skipClarify, think: thinkLevel(),
                             answered: extra || "", round: round || 0,
                             laws: lawsPicked, laws_mode: lawsMode,
@@ -1681,7 +1753,7 @@ $("clearhist").onclick = () => {
 // ★ v1.64 — 화면 판 번호. 서버가 지금 디스크의 index.html 에서 이 값을 읽어 돌려주므로(api_version 의 ui),
 //   다르면 브라우저가 예전 화면을 들고 있는 것입니다. 예전에는 서버 버전(VERSION)과 비교해 v1.50 부터
 //   늘 "파이썬 파일도 교체하세요" 가 빨갛게 떴습니다. index.html 을 바꾸면 이 값을 올리세요.
-const UI_VERSION = "2.09";
+const UI_VERSION = "2.10";
 fetch("/api/version").then(r => r.json()).then(d => {
   if(d.ui && d.ui !== UI_VERSION){
     $("vbadge").innerHTML =

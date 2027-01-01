@@ -1226,6 +1226,40 @@ def law_pick(question: str) -> list:
     return got
 
 
+ORD_PICK_TASK = ("\n\n[할 일] 질문의 답이 실제로 적혀 있을 조례·규칙·훈령을 위 목록에서 고른다. 가장 맞는 것부터 최대 3개의 번호를 적는다. 일상말은 목록의 말로 바꿔 본다"
+                 "(예: 강아지 → 반려동물, 쓰레기 → 폐기물, 아파트 → 공동주택, 공원에서 할 수 있는 일 → 도시공원). "
+                 "이름에 '위원회'·'기금' 이 든 것은 질문이 그 위원회·기금을 물을 때만 고른다. 질문과 관계있는 것이 하나도 없으면 빈 목록으로 둔다. JSON 하나만 출력한다: {\"picks\":[번호,...]}\n\n")
+ORD_MENU_CHARS = 24000                                    # 목록 글자 상한(약 1만 7천 토큰)
+
+
+def ordin_pick(question: str, region: str, names: list, words=()) -> list:
+    """그 지역의 조례·규칙·훈령 이름 목록에서 질문의 답이 있을 것을 고름 [목록 순서(0부터)]. 관계있는 것이 없거나 실패하면 []."""
+    if not names or not json_enabled():
+        return []
+    idx = list(range(len(names)))
+    if sum(len(n) + 6 for n in names) > ORD_MENU_CHARS:   # 도·광역시 본청처럼 목록이 길면 질문·용어와 글자가 겹치는 것부터 남김
+        nz = lambda t: re.sub(r"[\s·ㆍ]+", "", str(t or ""))
+        q = nz(question) + "|" + "|".join(nz(w) for w in words or [])
+        gr = {q[i:i + 2] for i in range(len(q) - 1) if "|" not in q[i:i + 2]}
+        sc = [sum(1 for i in range(len(n) - 1) if n[i:i + 2] in gr) / (len(n) + 12) ** 0.5 for n in map(nz, names)]
+        room, keep = ORD_MENU_CHARS, []
+        for k in sorted(idx, key=lambda k: -sc[k]):
+            if room < len(names[k]) + 6:
+                break
+            room -= len(names[k]) + 6
+            keep.append(k)
+        idx = sorted(keep)
+    head = f"아래는 {region} 의 조례·규칙·훈령 목록이다. 줄마다 '번호 이름' 이다.\n\n" + "\n".join(f"{i} {names[k]}" for i, k in enumerate(idx, 1)) + ORD_PICK_TASK
+    schema = {"type": "object", "required": ["picks"], "properties": {
+        "picks": {"type": "array", "minItems": 0, "maxItems": 3, "items": {"type": "integer", "minimum": 1, "maximum": len(idx)}}}}
+    try:
+        obj, _ = call_json(head + "질문: " + str(question or "")[:900] + "\n", schema, temperature=0, max_tokens=40, stage="ordpick")
+    except AiError:
+        return []
+    got = [i - 1 for i in (obj.get("picks") or []) if isinstance(i, int) and 0 < i <= len(idx)] if isinstance(obj, dict) else []
+    return [idx[i] for i in dict.fromkeys(got)]
+
+
 def extract_terms(question: str) -> dict:
     """
     질문 -> 검색어 후보. 반환: {"법령명": [...], "용어": [...]}

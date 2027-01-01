@@ -60,6 +60,7 @@ from evalkit import env_value as _env_value, login  # noqa: E402
 
 
 OUTDIR = os.path.join(HERE, "_eval")
+REGION = ""                                      # --region. 조례를 볼 지역
 THINK = ""                                       # --think. 비우면 서버 기본값(settings.env THINK_DEFAULT)
 
 
@@ -175,7 +176,7 @@ def run_case(base: str, case: dict, verbose: bool = True) -> dict:
             "prev_answered": case.get("prev_answered", "")}
     data = ask(base, {"question": q, "target": case.get("target", "auto"),
                       "answered": "", "round": 0, "laws": laws, "laws_mode": laws_mode,
-                      "use_cache": False, "think": THINK, **prev})
+                      "use_cache": False, "think": THINK, "region": case.get("region", REGION), **prev})
 
     def _knows(asks):
         """답 아래에 붙은 되묻기(clarify_after) 중 이 문항이 답을 아는 것이 있는가 — 있으면 실제 사용자처럼 골라서 다시 묻습니다."""
@@ -202,7 +203,7 @@ def run_case(base: str, case: dict, verbose: bool = True) -> dict:
         answered = " / ".join(merged)
         data = ask(base, {"question": q, "target": case.get("target", "auto"),
                           "answered": answered, "round": r, "laws": laws, "laws_mode": laws_mode,
-                          "use_cache": False, "think": THINK, **prev})
+                          "use_cache": False, "think": THINK, "region": case.get("region", REGION), **prev})
 
     for a in data.get("clarify_after") or []:
         clar_items.append({"question": a.get("question", ""), "options": a.get("options", [])})
@@ -700,6 +701,7 @@ def main():
     ap.add_argument("--base", default="http://127.0.0.1:8000")
     ap.add_argument("--only", default="", help="이름에 이 말이 들어간 시나리오만 (| 로 여러 개)")
     ap.add_argument("--cases", default=CASES)
+    ap.add_argument("--region", default="", help="모든 문항에 고른 것으로 볼 지역(예: 경기도_성남시 — 빈칸은 _ 로). 문항에 region 이 있으면 그것")
     ap.add_argument("--think", default="", choices=["", "off", "low", "mid", "high"], help="추론 세기")
     ap.add_argument("--raw-file", default="",
                     help="v1.35 — 한 줄에 'target|value|mode|k=v&k=v' 하나씩. /api/raw 결과를 _eval/raw_N.xml 로 저장(개발용)")
@@ -732,8 +734,8 @@ def main():
         if one:
             case_files.append(one)
 
-    global _AUTH_COOKIE, THINK
-    THINK = args.think
+    global _AUTH_COOKIE, THINK, REGION
+    THINK, REGION = args.think, args.region.replace("_", " ").strip()
     _AUTH_COOKIE = login(args.base)
     if _AUTH_COOKIE:
         print("로그인 완료 (APP_PASSWORD)")
