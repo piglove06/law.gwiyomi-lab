@@ -49,6 +49,7 @@
 | `eval_run.py` / `watch_and_test.py` | 평가 실행·채점 / 파일 감시 → 평가 → 커밋·푸시 |
 | `flags.py` / `rules.py` / `evalkit.py` | 스위치(플래그 파일·환경변수) 확인 / 여러 파일이 같이 쓰는 판정 규칙(CONCLUSION_Q) / 평가·감시용 로그인·.env 읽기 — 모두 표준 라이브러리만 |
 | `ordin_db.py` / `static/regions.json` | 고른 지역의 조례·규칙·훈령 목록(내부 DB `_cache/ordin/`) / 지역 이름(법제처 지자체기관명 그대로) |
+| `hwp_text.py` / `hwp_sample.py` | 한글 파일(HWP·HWPX)에서 글·표 꺼내기(조례 별표) / 시험용 한글 파일 만들기 |
 | `law_catalog.txt` | 법 고르기 목록 551줄("법 이름\|다루는 일\|꼭 남길 하위법령"). `rules.CATALOG` 가 읽음 |
 | `check_secrets.py` / `check_code_notes.py` | 커밋 전 비밀정보 검사 / 이 문서와 코드 이름 대조 |
 | `pdf_maker.py`, `dump_byeolpyo.py`, `test_law_client_patch.py` | PDF 내보내기, 별표 응답 진단 도구, law_client 파서 테스트 |
@@ -130,6 +131,13 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 
 ### ordin_db.py :: _queries
 - 조례 이름은 시·군은 "성남시 …", 광역시의 구는 "대구광역시 달서구 …" 로 시작함. 합친 지역은 옛 이름이 남아 있어 함께 찾고, 그 지역 것인지는 지자체기관명으로 거름(고성군처럼 같은 이름이 두 곳인 것도 이것으로 갈림).
+
+### law_client.py :: fill_ordin_tables
+- 파일을 받지 못했으면 meta 의 `별표미완` 으로 표시해 저장하지 않음(`law_cache._good`). 저장하면 본문 없는 별표가 다음 개정까지 굳음.
+- 주소는 www.law.go.kr 만. 서식(신청서 양식)은 받지 않음.
+
+### hwp_text.py :: _rows
+- 합쳐진 칸은 걸친 행마다 값을 다시 적음. 근거를 줄일 때 줄 단위로 고르므로 줄 하나만 남아도 뜻이 통해야 함.
 
 ### ordin_db.py :: valid
 - 화면이 보낸 지역은 목록에 있는 이름일 때만 씀(파일 이름·검색어로 쓰이므로).

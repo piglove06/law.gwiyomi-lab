@@ -18,6 +18,8 @@ import xml.etree.ElementTree as ET
 
 import httpx
 
+import hwp_text
+
 import law_cache
 
 DAY = 86400.0
@@ -448,7 +450,8 @@ def _get_detail_once(target: str, law_id: str, key: str = "") -> dict:
                 meta[c.tag] = c.text.strip()
 
     articles = _extract_articles(root)
-    return {"meta": meta, "articles": articles, "addenda": _extract_addenda(root)}
+    out = {"meta": meta, "articles": articles, "addenda": _extract_addenda(root)}
+    return fill_ordin_tables(out) if target == "ordin" else out
 
 
 def _extract_addenda(root: ET.Element, keep: int = 30) -> list[dict]:
@@ -518,6 +521,43 @@ def promote_whole(articles: list) -> list:
             a["조문여부"] = "조문"
             a["조문제목"] = a.get("조문제목") or WHOLE_TITLE
     return articles
+
+
+_ORD_BP = re.compile(r"\s*\[\s*(별표|별지|서식)\s*(?:제\s*)?(\d+)?(?:\s*호)?(?:\s*의\s*(\d+))?(?:\s*호)?(?:\s*서식)?\s*\]\s*(.*)", re.S)
+NO_BODY = "(본문이 첨부파일로만 제공됩니다. 원본을 내려받아 확인하세요.)"
+ORD_BP_MAX, ORD_BP_BYTES = 12, 10_000_000
+
+
+def _file_text(url: str) -> str | None:
+    """법제처에 붙은 한글 파일을 받아 글로. 못 읽는 파일은 "", 받지 못했으면 None(다음에 다시)."""
+    u = re.sub(r"^http://", "https://", str(url or ""))
+    if not u.startswith("https://www.law.go.kr/"):
+        return ""
+    try:
+        r = HTTP.get(u, timeout=15, follow_redirects=True)
+        if r.status_code != 200 or r.url.host != "www.law.go.kr":
+            return None
+        return hwp_text.text(r.content) if len(r.content) <= ORD_BP_BYTES else ""
+    except httpx.HTTPError:
+        return None
+
+
+def fill_ordin_tables(d: dict) -> dict:
+    """조례 별표는 본문 없이 한글 파일로만 옴 → 파일을 읽어 채움(서식은 빼고, 앞 ORD_BP_MAX 개). 받지 못한 것이 있으면 meta 에 표시해 저장하지 않게 함."""
+    todo = [a for a in d.get("articles") or [] if a.get("구분") == "별표" and a.get("조문내용") == NO_BODY and a.get("파일링크")][:ORD_BP_MAX]
+    if not todo:
+        return d
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        texts = list(ex.map(lambda a: _file_text(a["파일링크"]), todo))
+    for a, t in zip(todo, texts):
+        if t:
+            a["조문내용"] = t[:BP_SHOW_CHARS]
+            if len(t) > BP_SHOW_CHARS:
+                a["별표전문"] = t[:BP_FULL_CHARS]
+    if None in texts:
+        d.setdefault("meta", {})["별표미완"] = "1"
+    return d
 
 
 def _extract_articles(root: ET.Element) -> list[dict]:
@@ -604,7 +644,7 @@ def _extract_articles(root: ET.Element) -> list[dict]:
         if not (title or body):
             continue
         if not body:
-            body = "(본문이 첨부파일로만 제공됩니다. 원본을 내려받아 확인하세요.)"
+            body = NO_BODY
         kind = bg("별표구분") or "별표"
         _bno, _bgaji = _byl_no(bg("별표번호"))
         # ★ 2026-10-02 — 법령 본문 조회 응답은 번호를 4자리(0003) + 별도 태그
@@ -613,6 +653,9 @@ def _extract_articles(root: ET.Element) -> list[dict]:
             _gj = bg("별표가지번호")
             if _gj.isdigit() and int(_gj):
                 _bgaji = str(int(_gj))
+        _tm = _ORD_BP.match(title)
+        if _tm:                                                # 조례: 별표도 '서식 1' 로 오고 진짜 번호는 제목에만 있음("[별표 1의2] 공영주차장 주차요금표")
+            kind, _bno, _bgaji, title = _tm[1], _tm[2] or "", _tm[3] or "", _tm[4]
         _label = _bno + (f"의{_bgaji}" if _bgaji else "")      # 별표가 하나뿐이면 번호가 없음 → "[별표] 제목"
         articles.append({
             "조문번호": "", "조문가지번호": "",

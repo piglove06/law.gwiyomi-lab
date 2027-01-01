@@ -650,8 +650,8 @@ function articleView(a){
   const flink = a.파일링크
     ? (/^https?:\/\//.test(a.파일링크) ? a.파일링크 : "https://www.law.go.kr" + a.파일링크)
     : "";
-  const seq = (flink.match(/flSeq=(\d+)/) || [])[1];
-  const dl = flink ? ` <a class="dl" href="${seq ? "/api/bp_pdf?seq=" + seq : esc(flink)}" target="_blank" rel="noopener">${seq ? "원문 PDF 보기" : "원문 보기"}</a>` : "";
+  const seq = /gubun=ELIS/.test(flink) ? "" : (flink.match(/flSeq=(\d+)/) || [])[1];      // 조례 별표는 한글 파일이라 그대로 내려받음
+  const dl = flink ? ` <a class="dl" href="${seq ? "/api/bp_pdf?seq=" + seq : esc(flink)}" target="_blank" rel="noopener">${seq ? "원문 PDF 보기" : /gubun=ELIS/.test(flink) ? "원문 파일 받기" : "원문 보기"}</a>` : "";
   return `<div class="art${isBp ? " bp" : ""}">${head || dl ? `<b>${esc(head)}${dl}</b>` : ""}${isBp ? bpBody(a.조문내용) : formatBody(a.조문내용)}</div>`;
 }
 

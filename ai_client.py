@@ -1236,10 +1236,10 @@ def ordin_pick(question: str, region: str, names: list, words=()) -> list:
     """그 지역의 조례·규칙·훈령 이름 목록에서 질문의 답이 있을 것을 고름 [목록 순서(0부터)]. 관계있는 것이 없거나 실패하면 []."""
     if not names or not json_enabled():
         return []
-    idx = list(range(len(names)))
+    idx, syn = list(range(len(names))), [b for b in rules.synonyms(question) if b not in question]
     if sum(len(n) + 6 for n in names) > ORD_MENU_CHARS:   # 도·광역시 본청처럼 목록이 길면 질문·용어와 글자가 겹치는 것부터 남김
         nz = lambda t: re.sub(r"[\s·ㆍ]+", "", str(t or ""))
-        q = nz(question) + "|" + "|".join(nz(w) for w in words or [])
+        q = nz(question) + "|" + "|".join(nz(w) for w in [*(words or []), *syn])
         gr = {q[i:i + 2] for i in range(len(q) - 1) if "|" not in q[i:i + 2]}
         sc = [sum(1 for i in range(len(n) - 1) if n[i:i + 2] in gr) / (len(n) + 12) ** 0.5 for n in map(nz, names)]
         room, keep = ORD_MENU_CHARS, []
@@ -1253,7 +1253,7 @@ def ordin_pick(question: str, region: str, names: list, words=()) -> list:
     schema = {"type": "object", "required": ["picks"], "properties": {
         "picks": {"type": "array", "minItems": 0, "maxItems": 3, "items": {"type": "integer", "minimum": 1, "maximum": len(idx)}}}}
     try:
-        obj, _ = call_json(head + "질문: " + str(question or "")[:900] + "\n", schema, temperature=0, max_tokens=40, stage="ordpick")
+        obj, _ = call_json(head + "질문: " + str(question or "")[:900] + (f" (조례에서 쓰는 말: {', '.join(syn[:4])})" if syn else "") + "\n", schema, temperature=0, max_tokens=40, stage="ordpick")
     except AiError:
         return []
     got = [i - 1 for i in (obj.get("picks") or []) if isinstance(i, int) and 0 < i <= len(idx)] if isinstance(obj, dict) else []

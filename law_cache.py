@@ -57,17 +57,20 @@ def _safe(s: str) -> str:
     return re.sub(r"[^0-9A-Za-z가-힣._-]", "_", str(s or ""))[:80] or "_"
 
 
+ORD_FORMAT = "b4"  # 조례만 따로(b4: 별표를 한글 파일에서 읽어 채움). 법령 저장본은 그대로 씀
 FORMAT = "b3"      # 저장 내용의 모양이 바뀌면 올립니다(b2: v1.60 별표전문, b3: v1.75 부칙). 옛 파일은 안 읽고 새로 받으며, 최근 것만 남기는 정리로 사라집니다.
 
 
 def _path(target: str, law_id: str, mst: str, enforced: str) -> str:
-    return os.path.join(CACHE_DIR, "laws", _safe(target), _safe(law_id), f"{_safe(mst)}_{_safe(enforced)}_{FORMAT}.json")
+    return os.path.join(CACHE_DIR, "laws", _safe(target), _safe(law_id), f"{_safe(mst)}_{_safe(enforced)}_{ORD_FORMAT if target == 'ordin' else FORMAT}.json")
 
 
 def _good(d) -> bool:
     """조문다운 조문을 받았을 때만 저장(law_client._has_real_articles 와 같은 기준 —
     구조를 못 읽어 만든 '(전문)' 통짜 응답은 저장하지 않고 다음에 다시 받습니다)."""
     if not (isinstance(d, dict) and isinstance(d.get("articles"), list) and d["articles"]):
+        return False
+    if (d.get("meta") or {}).get("별표미완"):               # 별표 파일을 못 받은 채로 굳지 않게
         return False
     try:
         import law_client

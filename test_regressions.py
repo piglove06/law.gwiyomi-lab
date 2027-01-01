@@ -3887,6 +3887,63 @@ class V210Tests(unittest.TestCase):
         self.assertNotEqual(answer_cache._qkey(a), answer_cache._qkey(main.AskRequest(question="공원 사용료")))
 
 
+class TestOrdinTables(unittest.TestCase):
+    """조례 별표는 한글 파일로만 옴(v2.11)."""
+    import unittest.mock as um
+    CELLS = [(0, 0, 2, 1, "구 분"), (0, 1, 1, 2, "주차요금"), (1, 1, 1, 1, "2시간\n이내"), (1, 2, 1, 1, "3시간 이후"), (2, 0, 1, 1, "노상"), (2, 1, 1, 1, "무료"), (2, 2, 1, 1, "500")]
+
+    def _hwp(self, flag=1):
+        import hwp_sample as m
+        return m.hwp(m.para(0, "요금표") + m.rec(0x42, 0, b"\0" * 22) + m.rec(0x43, 1, m.u("\x0bxxxxxx\x0b\r")) + m.table(1, self.CELLS) + m.para(0, "1. 비고"), flag)
+
+    def test_hwp_text(self):
+        import hwp_text
+        want = "요금표\n구 분 | 주차요금 | 주차요금\n구 분 | 2시간 이내 | 3시간 이후\n노상 | 무료 | 500\n1. 비고"
+        self.assertEqual([hwp_text.text(self._hwp(f)) for f in (1, 0)], [want] * 2)
+        self.assertEqual([hwp_text.text(x) for x in (self._hwp(3), b"%PDF-1.4", b"", b"PK\x03\x04x", self._hwp()[:700])], [""] * 5)
+
+    def test_hwpx(self):
+        import hwp_text, io, zipfile
+        tc = lambda r, c, t: f'<h:tc><h:subList><h:p><h:run><h:t>{t}</h:t></h:run></h:p></h:subList><h:cellAddr colAddr="{c}" rowAddr="{r}"/><h:cellSpan colSpan="1" rowSpan="1"/></h:tc>'
+        x = f'<s xmlns:h="u"><h:p><h:run><h:t>표</h:t><h:tbl><h:tr>{tc(0, 0, "쇼파")}{tc(0, 1, "8,000")}</h:tr></h:tbl></h:run></h:p></s>'
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            z.writestr("Contents/section0.xml", x)
+        self.assertEqual(hwp_text.text(b.getvalue()), "표\n쇼파 | 8,000")
+
+    def _detail(self, get):
+        x = "<자치법규><자치법규기본정보><자치법규명>가시 조례</자치법규명></자치법규기본정보>" + "".join(
+            f"<별표단위><별표번호>000{i}</별표번호><별표구분>서식</별표구분><별표제목>{t}</별표제목><별표서식파일링크>http://{h}/flDownload.do?gubun=ELIS&amp;flSeq={i}</별표서식파일링크></별표단위>"
+            for i, t, h in ((1, "[별표 1의2] 요금표", "www.law.go.kr"), (2, "[별지 제3호서식] 신청서", "www.law.go.kr"), (3, "[별표] 기준", "evil.example"))) + "</자치법규>"
+        with self.um.patch.object(law_client, "_get", lambda *a, **k: x), self.um.patch.object(law_client, "HTTP") as h:
+            h.get.side_effect = get
+            d = law_client._get_detail_once("ordin", "1")
+            return d, [c[0][0] for c in h.get.call_args_list]
+
+    def test_fill(self):
+        ok = self.um.Mock(status_code=200, content=self._hwp(), url=self.um.Mock(host="www.law.go.kr"))
+        d, urls = self._detail(lambda *a, **k: ok)
+        self.assertEqual(urls, ["https://www.law.go.kr/flDownload.do?gubun=ELIS&flSeq=1"])       # 서식·다른 주소는 받지 않음
+        self.assertEqual([a["조문제목"] for a in d["articles"]], ["[별표 1의2] 요금표", "[별지 3] 신청서", "[별표] 기준"])
+        self.assertIn("노상 | 무료 | 500", d["articles"][0]["조문내용"])
+        self.assertNotIn("별표미완", d["meta"])
+
+    def test_failed_download_not_saved(self):
+        import httpx, law_cache
+        def boom(*a, **k):
+            raise httpx.ConnectError("x")
+        d, _ = self._detail(boom)
+        self.assertEqual((d["meta"].get("별표미완"), d["articles"][0]["조문내용"]), ("1", law_client.NO_BODY))
+        d["articles"].append({"조문번호": "1", "조문내용": "가" * 300})
+        self.assertFalse(law_cache._good(d))
+
+    def test_ordin_pick_gets_synonym(self):
+        seen = []
+        with self.um.patch.object(ai_client, "json_enabled", lambda: True), self.um.patch.object(ai_client, "call_json", lambda p, *a, **k: (seen.append(p), ({"picks": [2]}, ""))[1]):
+            self.assertEqual(ai_client.ordin_pick("차 댈 자리를 집에서 몇 미터 안에?", "제주", ["주차장 조례", "차고지증명 조례"]), [1])
+        self.assertIn("(조례에서 쓰는 말: 차고지)", seen[0])
+
+
 if __name__ == "__main__":
     res = unittest.main(exit=False, verbosity=1, warnings="ignore").result
     sys.exit(0 if res.wasSuccessful() else 1)
