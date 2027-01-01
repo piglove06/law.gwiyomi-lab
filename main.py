@@ -2008,7 +2008,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.12"
+VERSION = "2.13"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -7521,6 +7521,10 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
     if _t_first != text:
         text = _t_first
         steps.append({"name": "첫말 고침", "detail": "결론의 '네/아니요' 가 바로 뒤 문장과 반대라 첫말만 바꿈"})
+    _t_first = calcheck.drop_wrong_no(req.question, text)
+    if _t_first != text:
+        text = _t_first
+        steps.append({"name": "첫말 뺌", "detail": "'아니요' 가 바로 뒤 문장과 반대라 첫말만 뺌"})
     warnings = []
     _vc_final = _concl_conflict(text)
     if _vc_final and CONCL_FIX:

@@ -1018,3 +1018,29 @@ def band_errors(answer: str) -> list:
             if not {"이하": v <= x, "미만": v < x, "이상": v >= x, "초과": v > x}[m[2]]:
                 out.append((re.sub(r"\s+", " ", m[0]).strip()[:120], f"{k} {c[2]}", f"{m[1]}{c[1]} {m[2]}"))
     return out
+
+
+# ── 【결론】 첫마디 ────────────────────
+_LEAD_NO = re.compile(r"(【결론】\s*)(\*\*|__)?(?:아니요|아니오)(\*\*|__)?\s*[,.]\s*(\*\*|__)?\s*(?=\S)")
+_NEGW = re.compile(r"않|없|못|아니|아닙|아닌|(?<![가-힣])안\s|불가|어렵|금지|제외|면제|부족|제한|생략|위반|불법|거부|소멸|지났|지나서|마[세십]")
+
+
+def drop_wrong_no(question: str, answer: str) -> str:
+    """
+    "이 30만원도 카드사가 책임져야 하나요?" 에 "아니요, 카드사가 책임져야 합니다" 처럼 첫마디가 뒤의 말과 반대인 답에서 첫마디만 뺌(시8-04).
+    남의 말("안 된대요")에 대한 "아니요" 라 읽는 사람이 거꾸로 알아들음. 질문이 부정으로 묻거나("안 되나요?") 첫 문장이 부정이면 그대로 둠.
+    """
+    a = str(answer or "")
+    m = _LEAD_NO.search(a)
+    if not m:
+        return a
+    asks = [x for x in re.split(r"(?<=[?.!])\s+", str(question or "").strip()) if x.strip().endswith("?")]
+    last = asks[-1] if asks else ""
+    if not last or _NEGW.search(last):
+        return a
+    first = re.split(r"(?<=[다요음]\.)|\n", _MARK.sub("", a[m.end():]))[0]
+    free = re.search(r"([가-힣]{1,6})지\s*않아도\s*(?:됩|돼|괜찮)", first)
+    if _NEGW.search(first) and not (free and free[1][:2] not in last and free[1][0] not in last):
+        return a
+    opened, closed = m[2] or "", (m[3] or "") + (m[4] or "")
+    return a[:m.start()] + m[1] + ("" if opened and closed else opened or closed) + a[m.end():]

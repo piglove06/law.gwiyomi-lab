@@ -3987,6 +3987,18 @@ class TestV212(unittest.TestCase):
         self.assertEqual(law_client._parse_byeolpyo(x)[0]["hwp"], "https://www.law.go.kr/LSW/flDownload.do?flSeq=1")
 
 
+class TestDropWrongNo(unittest.TestCase):
+    def test_drop(self):
+        import calcheck
+        f = lambda q, a: calcheck.drop_wrong_no(q, "【결론】\n" + a + "\n\n【근거】").split("\n")[1]
+        q = "상담원은 제가 내야 한대요. 이 30만원도 카드사가 책임져야 하나요?"
+        for a, want in (("아니요, 이 30만원은 __내지 않아도 됩니다__.", "이 30만원은 __내지 않아도 됩니다__."), ("**아니요**, 카드사가 책임져야 합니다.", "카드사가 책임져야 합니다."),
+                        ("**아니요, 카드사가 책임져야 합니다.**", "**카드사가 책임져야 합니다.**"), ("아니요, 카드사는 책임지지 않습니다.", None), ("아니요, 책임지지 않아도 됩니다.", None), ("네, 책임져야 합니다.", None)):
+            self.assertEqual(f(q, a), want or a)
+        for q2, a in (("취소가 안 되나요?", "아니요, 취소할 수 있습니다."), ("무급이면 괜찮은가요?", "아니요, 겸직이 제한될 수 있습니다."), ("신고만 하면 되나요, 허가를 받아야 하나요?", "아니요, 신고만으로는 부족합니다.")):
+            self.assertEqual(f(q2, a), a)
+
+
 if __name__ == "__main__":
     res = unittest.main(exit=False, verbosity=1, warnings="ignore").result
     sys.exit(0 if res.wasSuccessful() else 1)

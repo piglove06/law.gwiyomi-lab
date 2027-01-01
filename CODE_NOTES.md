@@ -140,6 +140,9 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 ### law_warm.py :: kick
 - 체계도 저장 기간(하루)을 늘리는 대신 미리 새로 받음. 기간을 늘리면 법이 바뀐 날 옛 본문으로 답함.
 
+### calcheck.py :: drop_wrong_no
+- "네" 로 바꾸지 않고 빼기만 함. 틀리게 짚어도 답의 뜻은 그대로임(`main._fix_first_word` 는 물음과 동사가 같을 때만 "네" 로 바꿈).
+
 ### calcheck.py :: deny_errors
 - `range_errors`(안 드는 구간을 고름)의 반대. 단위가 같고 경계가 하나인 글만 봄. "10명은 5명 이상이 아니라 10명 이상" 처럼 더 좁은 구간을 고르는 말은 빼야 함.
 
