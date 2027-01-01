@@ -29,6 +29,7 @@ import intent  # noqa: E402
 import law_client  # noqa: E402
 import kv_reuse
 import main  # noqa: E402
+main.law_warm.MODE = "0"
 main.daily_terms.MODE = "0"                                # 시험 중에 법제처를 부르지 않게
 
 
@@ -3942,6 +3943,48 @@ class TestOrdinTables(unittest.TestCase):
         with self.um.patch.object(ai_client, "json_enabled", lambda: True), self.um.patch.object(ai_client, "call_json", lambda p, *a, **k: (seen.append(p), ({"picks": [2]}, ""))[1]):
             self.assertEqual(ai_client.ordin_pick("차 댈 자리를 집에서 몇 미터 안에?", "제주", ["주차장 조례", "차고지증명 조례"]), [1])
         self.assertIn("(조례에서 쓰는 말: 차고지)", seen[0])
+
+
+class TestV212(unittest.TestCase):
+    def test_deny_errors(self):
+        import calcheck as c
+        self.assertEqual([x[1:] for x in c.deny_errors('4인용 소파는 "4인이상"에 해당하지 않으므로 "2～3인용"에 해당하여 5,000원')], [("4인", "4인 이상")])
+        for ok in ("30명은 50명 이상에 해당하지 않습니다.", "85㎡는 85㎡ 초과에 해당하지 않습니다.", "4인 가구는 5인 이상이 아닙니다.", "10톤/일은 5톤/년 이상에 해당하지 않습니다.", "4인은 4인 이상에 해당합니다.", "10명은 5명 이상이 아니라 10명 이상 구간입니다."):
+            self.assertEqual(c.deny_errors(ok), [], ok)
+
+    def test_law_warm(self):
+        import datetime, tempfile, unittest.mock as um
+        w, got = main.law_warm, []
+        with tempfile.TemporaryDirectory() as d, um.patch.object(w, "PATH", os.path.join(d, "a", "w.json")), um.patch.object(w, "MODE", "on"), um.patch.object(w, "GAP", 0), \
+                um.patch.object(w, "_KICKED", ""), um.patch.object(w.applog, "emit"):
+            w.note(["민법", "주차장법"]); w.note(["주차장법", "주차장법"])
+            x = w._load(); self.assertEqual({k: v[0] for k, v in x["laws"].items()}, {"민법": 1, "주차장법": 2})
+            x["laws"]["옛법"] = [9, "2020-01-01"]; w._save(x)
+            self.assertEqual(w.pick(x, datetime.date.today()), ["주차장법", "민법"])
+            def one(n):
+                got.append(n)
+                raise RuntimeError("x")
+            for _ in range(2):                            # 하루 한 번만. 하나가 실패해도 이어 감
+                w._BUSY.acquire(); w._run(one)
+            self.assertEqual(got, ["주차장법", "민법"])
+            with um.patch.object(w.threading, "Thread") as th:
+                w.kick(one); w._BUSY.release(); w.kick(one)
+                self.assertEqual(th.call_count, 1)
+
+    def test_warm_law_only_exact_name(self):
+        import unittest.mock as um
+        tree = {"laws": [{"id": "1", "mst": "9", "name": "상법", "level": "법률", "enforced": "20270101"}, {"id": "2", "mst": "8", "name": "상법 시행령", "level": "시행령", "enforced": "20270101"}, {"id": "3", "mst": "7", "name": "다른 규칙", "level": "시행규칙", "enforced": ""}], "admruls": []}
+        with um.patch.object(main, "_stmd_rows", lambda n: [{"법령명": "상법", "법령일련번호": "9"}]), um.patch.object(law_client, "row_name", lambda t, r: r["법령명"]), um.patch.object(law_client, "get_hierarchy", lambda m: tree), \
+                um.patch.object(main.law_cache, "get_detail") as g, um.patch.object(law_client, "delegation_map") as dm:
+            main._warm_law("상법")
+            self.assertEqual(([c[0][1] for c in g.call_args_list], dm.call_args[0]), (["1", "2"], ("1",)))
+            g.reset_mock(); main._warm_law("보상법")
+            self.assertEqual(g.call_count, 0)
+
+    def test_byl_row_keeps_hwp_link(self):
+        import xml.etree.ElementTree as ET
+        x = ET.fromstring("<r><admbyl><별표번호>000400</별표번호><별표명>기준</별표명><별표서식파일링크>/LSW/flDownload.do?flSeq=1</별표서식파일링크></admbyl></r>")
+        self.assertEqual(law_client._parse_byeolpyo(x)[0]["hwp"], "https://www.law.go.kr/LSW/flDownload.do?flSeq=1")
 
 
 if __name__ == "__main__":

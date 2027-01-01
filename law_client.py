@@ -787,6 +787,7 @@ def _parse_byeolpyo(root: ET.Element) -> list[dict]:
             "body": _clean_body(body),
             "link": view or f_link,
             "view": view, "file": f_link, "seq": seq,
+            "hwp": re.sub(r"^/", "https://www.law.go.kr/", pick(row, "별표서식파일링크")),
             "law": pick(row, "관련법령명", "법령명", "법령명_한글"),
         })
     return out

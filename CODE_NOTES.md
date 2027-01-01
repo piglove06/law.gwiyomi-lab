@@ -50,6 +50,7 @@
 | `flags.py` / `rules.py` / `evalkit.py` | 스위치(플래그 파일·환경변수) 확인 / 여러 파일이 같이 쓰는 판정 규칙(CONCLUSION_Q) / 평가·감시용 로그인·.env 읽기 — 모두 표준 라이브러리만 |
 | `ordin_db.py` / `static/regions.json` | 고른 지역의 조례·규칙·훈령 목록(내부 DB `_cache/ordin/`) / 지역 이름(법제처 지자체기관명 그대로) |
 | `hwp_text.py` / `hwp_sample.py` | 한글 파일(HWP·HWPX)에서 글·표 꺼내기(조례 별표) / 시험용 한글 파일 만들기 |
+| `law_warm.py` | 자주 쓰는 법을 하루 한 번 미리 받기(`_cache/warm_laws.json`: 법 이름·횟수) |
 | `law_catalog.txt` | 법 고르기 목록 551줄("법 이름\|다루는 일\|꼭 남길 하위법령"). `rules.CATALOG` 가 읽음 |
 | `check_secrets.py` / `check_code_notes.py` | 커밋 전 비밀정보 검사 / 이 문서와 코드 이름 대조 |
 | `pdf_maker.py`, `dump_byeolpyo.py`, `test_law_client_patch.py` | PDF 내보내기, 별표 응답 진단 도구, law_client 파서 테스트 |
@@ -135,6 +136,12 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 ### law_client.py :: fill_ordin_tables
 - 파일을 받지 못했으면 meta 의 `별표미완` 으로 표시해 저장하지 않음(`law_cache._good`). 저장하면 본문 없는 별표가 다음 개정까지 굳음.
 - 주소는 www.law.go.kr 만. 서식(신청서 양식)은 받지 않음.
+
+### law_warm.py :: kick
+- 체계도 저장 기간(하루)을 늘리는 대신 미리 새로 받음. 기간을 늘리면 법이 바뀐 날 옛 본문으로 답함.
+
+### calcheck.py :: deny_errors
+- `range_errors`(안 드는 구간을 고름)의 반대. 단위가 같고 경계가 하나인 글만 봄. "10명은 5명 이상이 아니라 10명 이상" 처럼 더 좁은 구간을 고르는 말은 빼야 함.
 
 ### hwp_text.py :: _rows
 - 합쳐진 칸은 걸친 행마다 값을 다시 적음. 근거를 줄일 때 줄 단위로 고르므로 줄 하나만 남아도 뜻이 통해야 함.

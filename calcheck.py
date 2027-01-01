@@ -259,6 +259,26 @@ def range_errors(answer: str) -> list:
     return out
 
 
+_DENY = re.compile(rf"(?<![\d.~∼])({_AMT})\s*{_U}(?:용|짜리)?(?![가-힣]*(?:이상|초과|이하|미만))[^.\n\"”'’,\d]{{0,20}}(?:은|는|이므로|이라)\s*[^.\n,\d]{{0,12}}?[\"“'‘]?[^.\n,\d]{{0,6}}?"
+                   rf"({_AMT})\s*{_U}\s*(이상|초과|이하|미만)(?!\s*[,~∼]?\s*\d)\s*(?:\([^()]{{0,8}}\))?[\"”'’]?\s*(?:구간|규격|규모|기준|행|칸)?\s*(?:에는?|이|가)\s*(?:해당(?:하|되)지\s*않|들지\s*않|속하지\s*않|포함되지\s*않|아니|아닙|아닌)")
+
+
+def deny_errors(answer: str) -> list:
+    """ "4인용은 '4인이상' 에 해당하지 않으므로 2~3인용" 처럼 드는 구간을 안 든다고 한 곳 [(글, 수치, 구간)](조1)."""
+    out = []
+    t = _COMMA.sub("", _MARK.sub("", str(answer or "")))
+    for m in _DENY.finditer(t):
+        if re.match(r"라[^.\n]{0,25}\d[^.\n]{0,8}(?:이상|초과|이하|미만)", t[m.end():]):
+            continue                                      # "10명은 5명 이상이 아니라 10명 이상 구간" — 더 좁은 구간을 고르는 말
+        v, x, (f, k), (f1, k1) = amount(m[1]), amount(m[3]), _FAM[m[2]], _FAM[m[4]]
+        if v is None or x is None or f != f1 or "/" in m[0]:
+            continue
+        v, x = v * k, x * k1
+        if {"이상": v >= x, "초과": v > x, "이하": v <= x, "미만": v < x}[m[5]]:
+            out.append((re.sub(r"\s+", " ", m[0]).strip()[:140], (m[1] + m[2]).strip(), f"{m[3].strip()}{m[4]} {m[5]}"))
+    return out
+
+
 _HI = re.compile(rf"(?<![\d.])({_AMT})\s*{_U}\s*(미만|이하)")
 
 

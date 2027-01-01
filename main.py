@@ -84,6 +84,7 @@ import pdf_maker  # noqa: E402
 import intent as intent_mod  # noqa: E402
 import law_cache  # noqa: E402
 import ordin_db  # noqa: E402
+import law_warm  # noqa: E402
 import answer_cache  # noqa: E402
 import ctx_guard  # noqa: E402
 import bp_grid  # noqa: E402
@@ -2007,7 +2008,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.11"
+VERSION = "2.12"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -2999,6 +3000,9 @@ def _calc_claims(a: str, context: str, hint: str, user: str = "") -> list:
     if ov and not errs:
         out.append({"kind": "계산", "quote": ov[0], "warn": f"서버가 계산한 값과 다릅니다: {ov[0]} (계산하면 {ov[1]}).",
                     "fix": f"결론의 {ov[0]} 은 서버가 조문대로 계산한 값과 다르다. 다시 계산하지 말고 이 줄의 값으로 【결론】·【계산】·【설명】을 모두 고친다: {ov[2][:420]}"})
+    for sent, val, rng in calcheck.deny_errors(a)[:1]:
+        out.append({"kind": "구간", "quote": sent, "warn": f"{val} 은(는) \"{rng}\" 에 듭니다.",
+                    "fix": f"\"{sent}\" 는 틀렸다. {val} 은 \"{rng}\" 에 든다(같은 수도 이상·이하에는 든다). \"{rng}\" 줄의 값으로 【결론】·【계산】·【설명】을 모두 고친다"})
     for sent, val, rng in calcheck.range_errors(a)[:1]:
         near = calcheck.right_rows(val, rng, context)
         out.append({"kind": "구간", "quote": sent, "warn": f"{val} 은(는) \"{rng}\" 에 들지 않습니다.",
@@ -3857,6 +3861,7 @@ def _ui_version() -> str:
 
 @app.get("/")
 def index():
+    law_warm.kick(_warm_law)
     # ★ v1.64 — 매번 서버에 새 판이 있는지 묻게(no-cache: 바뀌지 않았으면 304 로 가볍게 끝남)
     return FileResponse("static/index.html", headers={"Cache-Control": "no-cache"})
 
@@ -4080,6 +4085,21 @@ def _prefetch_trees(names: list) -> dict:
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=min(4, len(names))) as ex:
         return dict(x for x in ex.map(one, names) if x)
+
+
+def _warm_law(name: str) -> None:
+    """법 하나의 체계도·본문(법률·시행령·시행규칙)·위임 정보를 받아 저장해 둠(law_warm). 저장본이 있으면 바로 끝남."""
+    rows = _stmd_rows(name)
+    row = _pick_stmd(rows, name) if rows else None
+    mst = law_client.pick(row, "법령일련번호") if row else ""
+    if not mst or _law_key(law_client.row_name("lsStmd", row)) != _law_key(name):
+        return
+    own = {_law_key(name), _law_key(name + " 시행령"), _law_key(name + " 시행규칙")}
+    for f in law_client.get_hierarchy(mst)["laws"]:
+        if f.get("id") and _law_key(f["name"]) in own:
+            law_cache.get_detail(law_client.LAW_TARGET, f["id"], f["mst"], f["enforced"], lambda f=f: law_client.get_detail(law_client.LAW_TARGET, f["id"]))
+            if f["level"] == "법률":
+                law_client.delegation_map(f["id"])
 
 
 def _pick_stmd(rows: list, name: str):
@@ -6145,6 +6165,8 @@ def _ask_sync(req: AskRequest, progress: list):
     _fetch = _od + [f for f in _fetch if f.get("target") != "ordin"]
     _nfetch += len(_od)
     _fetched = {id(x) for x in _fetch[:_nfetch]}
+    law_warm.note([f["name"] for f in _fetch[:_nfetch] if f.get("level") == "법률"])
+    law_warm.kick(_warm_law)
 
     def _fetch_one(f):
         """법령 하나의 본문(+법률이면 위임 정보)을 받습니다. 법제처 대기뿐이라 여러 법령을 동시에 받습니다(v1.60)."""
@@ -6736,6 +6758,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             for f in found:
                 by_name.setdefault(f["name"], f)
             fetched = []
+            _nfile = 0
             _byl_rows: dict = {}     # ★ v1.62 — 같은 법령의 별표 목록을 별표마다 다시 받지 않게
             for law_name, kind, no in still:
                 f = by_name.get(law_name)
@@ -6753,6 +6776,9 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                             and (r.get("kind") or "별표") == kind), None)
                 link = (row or {}).get("link", "")
                 title, _long = (row or {}).get("title", ""), ""
+                if row and not row.get("body") and kind == "별표" and row.get("hwp") and _nfile < 4:
+                    _nfile += 1                           # 행정규칙(지침·고시)의 별표도 한글 파일로만 오는 것이 있음
+                    row["body"] = law_client._file_text(row["hwp"]) or ""
                 if row and row.get("body"):
                     body, _long = row["body"][:BP_FETCH_CHARS], row["body"]
                     fetched.append(f"{law_name} {kind} {no}")
