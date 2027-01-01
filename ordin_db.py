@@ -189,3 +189,17 @@ def menu(region: str) -> list:
         if r["id"] not in used:
             out.append((head.sub("", r["name"], count=1) or r["name"], [r] + tied.get(r["id"], [])))
     return out
+
+
+def by_law(law: str, question: str, names: list, picked: list) -> int | None:
+    """
+    이미 찾은 법의 줄기로 시작하는 조례(수도법 → "수도 급수 조례")를 LLM 이 하나도 안 골랐으면 그 번호.
+    "수도요금을 얼마나 깎아 줘?" 에 '감면' 만 보고 "시세 감면 조례" 를 골랐음(지7·지8). 질문에 그 말이 있을 때만 — 없이 더하면 118문항에서 엉뚱한 것 19개가 딸려 옴.
+    """
+    nz = lambda t: re.sub(r"[\s·ㆍ]+", "", str(t or ""))
+    stem = re.split(r"및|등에관한|에관한|의설치|의이용", nz(re.sub(r"\s*(?:시행령|시행규칙)$", "", str(law or ""))))[0]
+    stem = re.sub(r"(?:관리|기본|운영|진흥|보전|보호|안전|특별)*(?:법률|법)$", "", stem)
+    if len(stem) < 2 or stem not in nz(question) or any(stem in nz(names[k]) for k in picked):
+        return None
+    c = [k for k, n in enumerate(names) if nz(n).startswith(stem) and not re.search(r"위원회|기금|특별회계|공기업", n)]
+    return min(c, key=lambda k: len(names[k])) if c else None

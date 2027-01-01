@@ -3999,6 +3999,14 @@ class TestDropWrongNo(unittest.TestCase):
             self.assertEqual(f(q2, a), a)
 
 
+class TestOrdinByLaw(unittest.TestCase):
+    def test_by_law(self):
+        f, names = main.ordin_db.by_law, ["시세 감면 조례", "수도 급수 조례", "수도사업 공기업 특별회계 조례", "건축 조례"]
+        self.assertEqual(f("수도법", "수도요금 얼마나 깎아 줘?", names, [0]), 1)
+        for law, q, picked in (("수도법", "수도요금 얼마나 깎아 줘?", [1]), ("수도법", "물값 얼마야?", [0]), ("건축법", "아파트 주차장에 차를 세우면?", [0]), ("", "수도요금", [0])):
+            self.assertIsNone(f(law, q, names, picked))
+
+
 if __name__ == "__main__":
     res = unittest.main(exit=False, verbosity=1, warnings="ignore").result
     sys.exit(0 if res.wasSuccessful() else 1)

@@ -2008,7 +2008,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.13"
+VERSION = "2.14"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -6131,6 +6131,9 @@ def _ask_sync(req: AskRequest, progress: list):
         try:
             _om = ordin_db.menu(region)
             _op = ai_client.ordin_pick(ai_q, region, [n for n, _ in _om], words)
+            _ol = ordin_db.by_law(names[0] if names else "", req.question, [n for n, _ in _om], _op) if _op or req.target == "ordin" else None
+            if _ol is not None:
+                _op = _op[:1] + [_ol] + _op[1:]
         except Exception as e:                            # noqa: BLE001
             applog.warn(f"{region} 조례 찾기 실패: {type(e).__name__}: {e}")
             steps.append({"name": "조례 찾기 실패", "detail": f"{region} 목록을 받지 못했습니다" + (" — 법령만으로 답합니다" if found else "")})
