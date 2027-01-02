@@ -106,7 +106,7 @@ def similar(req, steps: list) -> str:
         if not top:
             return ""
         import ai_client                                  # 서로 부르는 모듈이라 늦게 불러옴
-        for o in top:                                     # 여러 개를 한꺼번에 보이는 것보다 하나씩 견주는 쪽이 더 잘 찾음(실험: 120/121 대 107/121, 잘못 묶음은 둘 다 0/120)
+        for o in top:                                     # 여러 개를 한꺼번에 보이는 것보다 하나씩 견주는 쪽이 더 잘 찾음(실험: 129/130 대 115/130, 잘못 묶음은 둘 다 0/130)
             obj, _raw = ai_client.call_json(f"{_SAME_RULE}\n[예전 질문] {o}\n[새 질문] {q}\n\n{_SAME_ASK}", _SAME_SCHEMA, temperature=0, max_tokens=160, stage="same_q")
             if (obj or {}).get("same") is True:
                 steps.append({"name": "같은 뜻의 질문", "detail": f"전에 받은 질문과 같은 뜻으로 봄: {o[:120]}"})

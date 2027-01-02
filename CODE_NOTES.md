@@ -1563,6 +1563,11 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 ### answer_cache.py :: after
 - 법이 바뀌었는지를 따로 묻지 않음. 늘 지금 법으로 답을 만들고(조문이 같으면 llm_memo 덕에 금방), 지난 답과 글자로 견줌. 그래서 하위법령·별표만 바뀐 것도 놓치지 않음.
 
+## bp_view.py 덧붙임
+
+### bp_view.py :: _bars
+- 조례 HWP 표는 괘선이 없고 "칸 | 칸 |" 줄이라 문단으로 이어 붙어 읽을 수 없었음(v2.20).
+
 ## ctx_guard.py
 
 ### ctx_guard.py :: cited_in_question
@@ -1816,3 +1821,11 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 ### test_regressions.py :: LawClient
 - 기존 파서 테스트 `test_law_client_patch.py` 를 서브프로세스로 같이 돌림(그 파일은 import 하면 바로 실행되는 스크립트).
 
+### main.py :: _now_addenda
+- 부칙 전체를 늘 넣으면 글이 길어지므로, 고른 조문 번호가 적혀 있고 적힌 기간 안에 오늘이 드는 특례만(1,500자까지).
+
+### calcheck.py :: year_age
+- "○○세부터" 정의가 문맥에 있을 때만 켜짐(병역법 제2조제2항). 청소년 보호법의 "19세가 되는 해" 는 그 조문에 직접 적혀 있어 대상이 아님.
+
+### calcheck.py :: speed_hint
+- 질문에 제한속도와 달린 속도가 모두 있을 때만. 경계("딱 20")는 "이하" 에 듦.

@@ -16,7 +16,7 @@ import unicodedata
 import urllib.parse
 from collections import Counter
 from types import SimpleNamespace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import logging
 import os
 import re
@@ -2029,7 +2029,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.19"
+VERSION = "2.20"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -4683,6 +4683,50 @@ def _pick_addenda(question: str, laws: list, kws: list, limit: int = 2200) -> li
     return out
 
 
+_ADD_SPAN_RE = re.compile(r"(20\d\d)년(?:\s*(\d{1,2})월\s*(\d{1,2})일)?부터\s*(20\d\d)년(?:\s*(\d{1,2})월\s*(\d{1,2})일)?까지|(20\d\d)년\s*(\d{1,2})월\s*(\d{1,2})일까지")
+
+
+def _now_addenda(use: list, today=None, limit: int = 1500) -> list:
+    """
+    고른 조문의 값을 **오늘** 다르게 정한 부칙 특례(v2.20). "제4조의 개정규정에도 불구하고 2026년부터 2029년까지는 … 2027년: 10세" 를 못 보고 본문의 13세로 답했음(시12-06).
+    그 조문 번호가 적혀 있고, 적힌 기간 안에 오늘이 드는 것만. 질문이 부칙을 묻지 않아도 넣음.
+    """
+    t = today or datetime.now().date()
+    nos, laws = {}, {}
+    for f, a in use:
+        if f.get("_addenda") and a.get("조문번호"):
+            nos.setdefault(f["name"], set()).add((str(a["조문번호"]), str(a.get("조문가지번호") or "")))
+            laws[f["name"]] = f
+    out, used = [], 0
+    for nm, f in laws.items():
+        for p in f["_addenda"]:
+            x = p["text"]
+            if p["title"].startswith("시행일") or not re.search(r"불구하고|개정규정|적용(?:할|하는)", x):
+                continue
+            if not {(m[1], m[2] or "") for m in re.finditer(r"(?<!법률 )제\s*(\d+)조(?:의\s*(\d+))?", x[len(p["label"]):])} & nos[nm]:
+                continue
+            for m in _ADD_SPAN_RE.finditer(x):
+                try:
+                    a = date(int(m[1]), int(m[2] or 1), int(m[3] or 1)) if m[1] else t
+                    b = date(int(m[4]), int(m[5] or 12), int(m[6] or 31)) if m[1] else date(int(m[7]), int(m[8]), int(m[9]))
+                except ValueError:
+                    continue
+                if a <= t <= b and used + len(x) <= limit:
+                    out.append((f, p))
+                    used += len(x)
+                    break
+    return out[:3]
+
+
+def _add_unit(f: dict, p: dict, prio: dict) -> tuple:
+    d = p["date"]
+    head = f"부칙 <제{p['no']}호, {d[:4]}. {int(d[4:6])}. {int(d[6:8])}.>" if len(d) == 8 and d.isdigit() else "부칙"
+    art = {"조문번호": "", "조문가지번호": "", "조문제목": f"{head} {p['label']}".strip(), "조문여부": "조문",
+           "시행일자": "", "구분": "부칙", "조문내용": p["text"]}
+    prio[id(art)] = 1.5
+    return f, art, f"[{f['name']}] {art['조문제목']}\n{p['text']}"
+
+
 _SELF_REF_RE = re.compile(r"제\s*(\d+)\s*조(?:\s*의\s*(\d+))?((?:\s*제\s*\d+\s*[항호])*)")
 _REF_USE_RE = re.compile(r"^[^.\n]{0,25}?(따른|따라|따르|불구하고|준용|위반|해당하는|각\s*호|본문|단서|규정|정하는|적용)")
 
@@ -6108,7 +6152,7 @@ def _ask_sync(req: AskRequest, progress: list):
                 return sum(1 for fr in frags if fr in nm)
 
             tree_laws = [L for L in tree["laws"] if L["id"] and L["id"] not in seen]
-            if len(tree_laws) > TREE_MAX_LAWS:
+            if len(tree_laws) > TREE_MAX_LAWS + 2:        # 한둘 넘는 것은 다 봄 — "산업안전보건법: 5개 중 4개만" 에서 산업안전보건기준에 관한 규칙이 빠졌음(환12-06)
                 own = {_law_key(base), _law_key(base + " 시행령"), _law_key(base + " 시행규칙")}
                 own |= {_law_key(s) for _, s in _topics if s}      # "지방공무원법: 하위법령 22개 중 1개만" 에서 휴가를 정한 복무규정이 빠졌음
                 core = [L for L in tree_laws if L.get("level") == "법률" or _law_key(L["name"]) in own]
@@ -6927,16 +6971,17 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
         units.append((f, a, f"[{f['name']}] " + (body.lstrip() if _same else f"{_lb}\n{body}")))
 
     _adds = []
-    if _ADD_ASK_RE.search(req.question):
+    if not _ADD_ASK_RE.search(req.question):
+        _adds = _now_addenda(use)
+        for f, p in _adds:
+            units.append(_add_unit(f, p, prio))
+        if _adds:
+            steps.append({"name": "지금 적용되는 부칙 특례", "detail": ", ".join(f"{f['name']} 부칙 제{p['no']}호 {p['label']}({p['title'][:20]})" for f, p in _adds)})
+    else:
         _al = list({f["name"]: f for f, _ in use if f.get("_addenda")}.values())[:5]
         _adds = _pick_addenda(req.question, [(f, f["_addenda"]) for f in _al], bp_kw)
         for f, p in _adds:
-            d = p["date"]
-            head = f"부칙 <제{p['no']}호, {d[:4]}. {int(d[4:6])}. {int(d[6:8])}.>" if len(d) == 8 and d.isdigit() else "부칙"
-            art = {"조문번호": "", "조문가지번호": "", "조문제목": f"{head} {p['label']}".strip(), "조문여부": "조문",
-                   "시행일자": "", "구분": "부칙", "조문내용": p["text"]}
-            prio[id(art)] = 1.5
-            units.append((f, art, f"[{f['name']}] {art['조문제목']}\n{p['text']}"))
+            units.append(_add_unit(f, p, prio))
         steps.append({"name": "부칙 포함", "detail": ", ".join(f"{f['name']} 부칙 제{p['no']}호 {p['label']}({p['title'][:20]})" for f, p in _adds)
                       or "질문에 맞는 시행일·적용례·경과조치 부칙 없음"})
     if delegated_hits:
@@ -7227,7 +7272,10 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
     if _asp:
         _hint += ("\n(이 질문은 여러 측면을 함께 묻는다: " + " / ".join(f"{i + 1}) {q}" for i, q in enumerate(_asp))
                   + " — 【결론】과 【설명】에서 측면마다 근거 조문을 들어 나눠 답한다. 조문이 없는 측면은 그렇다고 밝힌다)")
-    if _adds:
+    if _adds and not _ADD_ASK_RE.search(req.question):
+        _hint += (f"\n(오늘({datetime.now():%Y. %m. %d.}) 적용되는 부칙 특례를 [조문 원문]에 함께 넣었다. 본문 조문의 값(나이·금액·기한)보다 이 특례가 먼저다 — "
+                  "질문의 사정이 특례에 들면 올해에 해당하는 값으로 답하고, 인용은 「법령명」 부칙 <제○호> 제○조 로 쓴다)")
+    elif _adds:
         _hint += ("\n(시행일·경과조치를 묻는 질문이라 관련 부칙을 [조문 원문]에 넣었다. 시행일은 부칙의 공포일에 '공포 후 …' 기간을 더해 "
                   "날짜로 계산하고, 기존 시설·종전 규정은 부칙의 적용례·경과조치대로 답한다. 인용은 「법령명」 부칙 <제○호> 제○조 로 쓴다. "
                   "부칙에 없는 경과조치를 지어내지 말고 '넣어 준 부칙에서는 확인되지 않는다' 고 밝힌다)")
@@ -7344,13 +7392,14 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
             _full = {}
         _qa = f"{req.question} {answered or ''}"
         _dk = [w for w in _row_kw(req.question, _q_terms(steps)) if w not in _KW_WEAK and w not in _CASE_SKIP]
+        _yq, _ya = _h(calcheck.year_age, req.question, context) or (req.question, "")
         _ph = "\n".join(x for x in [_h(calcheck.unit_hint, req.question), _h(calcheck.split_hint, context)]
-                        + [_h(f, req.question, context) for f in (calcheck.rent_hint, calcheck.broker_fee_hint, calcheck.holiday_pay_hint, calcheck.sick_pay_hint, calcheck.fine_cut_hint, calcheck.lease_years_hint, calcheck.inherit_hint, calcheck.gift_hint)] if x)
+                        + [_h(f, req.question, context) for f in (calcheck.rent_hint, calcheck.broker_fee_hint, calcheck.holiday_pay_hint, calcheck.sick_pay_hint, calcheck.fine_cut_hint, calcheck.lease_years_hint, calcheck.inherit_hint, calcheck.gift_hint, calcheck.speed_hint)] + [_ya] if x)
         _rh = _h(calcheck.range_hint, _qa, context, _kl)
         _mh = _h(calcheck.multi_hint, _qa, context, _full)
         _sh = _h(calcheck.kinds_hint, req.question, context, _dk, _full)
         _tb = "\n".join(x for x in (_h(calcheck.money_table_hint, req.question, context, _full), _h(calcheck.delay_hint, req.question, context, _dk, _full)) if x)
-        _fh = _h(calcheck.facts_hint, req.question, context, _dk)
+        _fh = _h(calcheck.facts_hint, _yq, context, _dk)
         _wn = _h(rules.word_notes, req.question, context)
         _hm = _h(calcheck.member_hint, context, _kl)
         _sp = _h(calcheck.span_hint, f"{req.question} {_known_only(answered)}", context)

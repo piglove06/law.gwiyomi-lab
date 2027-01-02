@@ -170,8 +170,44 @@ def _paras(lines: list, width: int) -> list:
     return out
 
 
+def _bars(lines: list):
+    """조례 HWP 표를 hwp_text 가 "칸 | 칸 | 칸 |" 줄로 옮긴 것 → 표. 첫 칸이 이어서 같으면 하나로 묶음."""
+    rows = [[c.strip() for c in ln.strip().strip("|").split("|")] for ln in lines]
+    nc = max(len(r) for r in rows)
+    while nc > 1 and not any(len(r) >= nc and r[nc - 1] for r in rows):
+        nc -= 1
+    if nc < 2:
+        return None
+    rows = [(r + [""] * nc)[:nc] for r in rows]
+    out, top = [], None
+    for i, r in enumerate(rows):
+        cells = [{"x": x, "r": 1, "c": 1} for x in r]
+        if i > 1 and top and r[0] and r[0] == top["x"]:
+            top["r"] += 1
+            cells = cells[1:]
+        else:
+            top = cells[0]
+        out.append(cells)
+    return {"t": "table", "head": 0 if re.search(r"\d", "".join(rows[0])) else 1, "rows": out}
+
+
 def parse(text: str) -> list:
     lines = [re.sub(r"[\r\u200b]", "", x) for x in str(text or "").split("\n")]
+    bar = [ln.count(" |") >= 2 and ln.lstrip()[:1] not in _BOX for ln in lines]
+    if sum(bar) >= 3:
+        out, i = [], 0
+        while i < len(lines):
+            j = i
+            while j < len(lines) and bar[j] == bar[i]:
+                j += 1
+            tb = _bars(lines[i:j]) if bar[i] and j - i >= 2 else None
+            out += [tb] if tb else _boxed(lines[i:j])
+            i = j
+        return out
+    return _boxed(lines)
+
+
+def _boxed(lines: list) -> list:
     out, i, n = [], 0, len(lines)
     plain = sorted(w for w in (_wid(x.rstrip()) for x in lines if x.strip() and x.lstrip()[0] not in _BOX) if w >= 40)
     width = plain[int(len(plain) * 0.8)] if plain else 80

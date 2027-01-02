@@ -97,7 +97,7 @@ def _next_work(x: D) -> str:
     if x.year not in LUNAR or is_workday(x):
         return ""
     y = add_workdays(x, 1, False)
-    return f"[토요일·공휴일이라 「민법」 제161조를 따르는 기간이면 다음 근무일 {say(y)}]" if y else ""
+    return f"[토요일·공휴일이라 「민법」 제161조를 따르는 기간이면 다음 근무일 {say(y)}. 세금 신고·납부 기한도 「국세기본법」 제5조에 따라 같음]" if y else ""
 
 
 _DATE_RE = re.compile(r"(?:(?<!\d)((?:19|20)\d\d)\s*[년.\-/]\s*|(올해|금년|작년|지난해|내년)\s*(?:의\s*)?|(?<![\d.]))(\d{1,2})\s*(?:월|[.\-/])\s*(\d{1,2})\s*일?(?![\d]|\s*(?:회|명|톤|배|%))")
@@ -286,7 +286,7 @@ def hint(question: str, rules: str, today: D = None) -> str:
                 if eom and u != "일":                     # "상속개시일이 속하는 달의 말일부터 6개월"
                     e = add_months(D(x.year, x.month, 1), 1) - _ONE
                     y = add_months(D(e.year, e.month, 1), n * (12 if u == "년" else 1) + 1) - _ONE
-                    lines.append(f"- {say(x)}이 속하는 달의 말일 {say(e)}부터 {n}{u}: {say(y)}")
+                    lines.append(f"- {say(x)}이 속하는 달의 말일 {say(e)}부터 {n}{u}: {say(y)}{_next_work(y)}")
     if not lines:
         return ""
     return ("\n\n[서버가 미리 계산한 날짜·일수 — 조문이 정한 셈 방법(첫날 산입 여부, 토요일·공휴일 산입 여부)에 맞는 값을 골라 그대로 쓴다. "
@@ -297,7 +297,7 @@ _ROW = re.compile(r"^- (20\d\d)\. (\d{1,2})\. (\d{1,2})\.\(.\)부터 (\d+)일:")
 
 
 _NOW_RE = re.compile(r"올해|금년|내년|내후년|작년|지난해|재작년|이번\s*달|다음\s*달|지난\s*달|오늘|내일|어제|이번\s*주|다음\s*주")
-_BORN_RE = re.compile(r"(?<!\d)((?:19|20)?\d\d)\s*년\s*생")
+_BORN_RE = re.compile(r"(?<!\d)((?:19|20)?\d\d)\s*년\s*(?:\d{1,2}\s*월\s*(?:\d{1,2}\s*일\s*)?)?생")
 
 
 def now_hint(question: str, today: D = None) -> str:

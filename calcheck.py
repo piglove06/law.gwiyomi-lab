@@ -782,6 +782,44 @@ def _fact_nouns(t: str) -> set:
     return out
 
 
+_YEAR_AGE = re.compile(r"[\"“]?○○세부터[\"”]?란\s*그\s*연령이\s*되는\s*해의\s*1월\s*1일부터")
+
+
+def year_age(question: str, context: str, today=None) -> tuple:
+    """
+    병역법은 나이를 "그 연령이 되는 해의 1월 1일부터" 로 셈(제2조제2항). 생일 전 "만 24세" 를 25세 기준에 안 든다고 견줬음(시12-04).
+    (고친 질문, 알릴 줄). 해당 없으면 (질문, "").
+    """
+    m = re.search(r"(?<!\d)((?:19|20)?\d\d)\s*년\s*(?:\d{1,2}\s*월\s*(?:\d{1,2}\s*일\s*)?)?생", str(question or ""))
+    if not m or not _YEAR_AGE.search(str(context or "")):
+        return question, ""
+    now = (today or _dt.date.today()).year
+    y = int(m[1]) if len(m[1]) == 4 else (2000 + int(m[1]) if int(m[1]) <= now % 100 else 1900 + int(m[1]))
+    a = now - y
+    if not 0 < a < 110:
+        return question, ""
+    return (re.sub(rf"(?:만\s*)?(?<!\d)(?:{a - 1}|{a})\s*(?:세|살)", f"{a}세", question),
+            f"- {y}년생의 나이: 「병역법」 제2조제2항은 \"○○세부터\" 를 그 나이가 되는 해의 1월 1일부터로 본다 → {now}년에는 생일이 안 지났어도 **{a}세**로 보고 이 법의 나이 기준을 적용한다")
+
+
+_SPEED_Q = re.compile(r"(?:제한|규정|최고)\s*속도[^\d\n.?]{0,12}(?:시속\s*)?(\d{2,3})(?!\s*(?:만|원|년|일))[^\d\n?]{0,40}?(\d{2,3})(?!\s*(?:만|원|년|일|점|인승|살|세|\d))")
+
+
+def speed_hint(question: str, context: str) -> str:
+    """과속 과태료·범칙금 표는 '넘은 속도' 로 나뉨 — 달린 속도(70)로 "40 초과 60 이하" 줄을 읽었음(시12-03)."""
+    m = _SPEED_Q.search(str(question or ""))
+    if not m or not 0 < (d := int(m[2]) - int(m[1])) < 200:
+        return ""
+    rows = []
+    for ln in str(context or "").split("\n"):
+        for s in re.finditer(r"(?:(\d{2,3})\s*(?:㎞/h|km/h|킬로미터)\s*초과\s*)?(?:(\d{2,3})\s*(?:㎞/h|km/h|킬로미터)\s*이하)?", ln):
+            lo, hi = s[1] and int(s[1]), s[2] and int(s[2])
+            if (lo or hi) and (not lo or d > lo) and (not hi or d <= hi) and s[0].strip() not in rows:
+                rows.append(s[0].strip())
+    return (f"- 제한속도를 넘은 속도: {m[2]} − {m[1]} = **{d}㎞/h**"
+            + (f" → 속도위반 표에서 \"{'·'.join(rows[:2])}\" 줄을 읽는다({d}은 \"{d} 이하\" 에 들고 \"{d} 초과\" 에는 안 든다)" if rows else ""))
+
+
 def facts_hint(question: str, context: str, words=()) -> str:
     """
     질문의 값(금액·사람 수·나이·면적 …)이 조문 본문의 기준에 드는지 미리 견줌. 표는 range_hint 가 봄.

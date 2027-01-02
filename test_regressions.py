@@ -5,6 +5,7 @@
 
 사고 경위는 CODE_NOTES.md 4장의 같은 함수 항목에 있습니다.
 """
+import datetime
 import json
 import os
 import re
@@ -28,6 +29,8 @@ import eval_run  # noqa: E402
 import intent  # noqa: E402
 import law_client  # noqa: E402
 import kv_reuse
+import calcheck  # noqa: E402
+import datecalc  # noqa: E402
 import main  # noqa: E402
 main.law_warm.MODE = "0"
 ai_client.llm_memo.MODE = "0"
@@ -4144,6 +4147,42 @@ class V219Tests(unittest.TestCase):
             self.assertEqual(len(m.asked(c._scope(R("x")), 10)), 1)
         finally:
             m.PATH, m.MODE, m._DB, c.enabled, ai_client.call_json = keep
+
+class V220Tests(unittest.TestCase):
+    """처음 보는 24문항(eval_env12)에서 틀린 것."""
+    T = datetime.date(2027, 1, 2)
+
+    def test_year_age_of_military_act(self):
+        ctx = '[병역법] 제2조(정의)\n② "○○세부터"란 그 연령이 되는 해의 1월 1일부터를 말한다.'
+        q, ln = calcheck.year_age("아들이 2002년 9월 10일생이라 아직 만 24세입니다", ctx, self.T)
+        self.assertIn("25세", q)
+        self.assertIn("**25세**", ln)
+        self.assertEqual(calcheck.year_age("2002년생 만 24세", "다른 법", self.T), ("2002년생 만 24세", ""))
+
+    def test_speed_over_limit(self):
+        ctx = "│다. 20㎞/h 초과 40㎞/h 이하││7만원│\n│라. 20㎞/h 이하││4만원│"
+        self.assertIn('"20㎞/h 이하"', calcheck.speed_hint("제한속도 50인 길에서 딱 70으로 찍혔어", ctx))
+        self.assertIn('"20㎞/h 초과 40㎞/h 이하"', calcheck.speed_hint("제한속도 50인 길에서 71로 찍혔어", ctx))
+        self.assertEqual(calcheck.speed_hint("제한속도 50인 길에서 과태료 얼마야", ctx), "")
+
+    def test_month_end_deadline_on_sunday(self):
+        h = datecalc.hint("2026년 7월 10일에 돌아가셨습니다. 언제까지 신고하나요?", "상속개시일이 속하는 달의 말일부터 6개월 이내", self.T)
+        self.assertRegex(h, r"말일 2026\. 7\. 31\.\(금\)부터 6개월: 2027\. 1\. 31\.\(일\)\[.*2027\. 2\. 1\.\(월\)")
+
+    def test_addenda_in_force_today(self):
+        txt = ("제1조(시행일) 이 법은 공포한 날부터 시행한다.\n제2조(지급 연령에 관한 특례) 제4조의 개정규정에도 불구하고 2026년부터 2029년까지는 다음에 따른다.\n2027년: 10세\n"
+               "제3조(적용례) 제9조의 개정규정은 2020년 1월 1일부터 2021년 12월 31일까지 적용한다.")
+        f = {"name": "아동수당법", "_addenda": main._addenda_pieces([{"date": "20260320", "no": "21489", "text": txt}])}
+        got = main._now_addenda([(f, {"조문번호": "4"}), (f, {"조문번호": "9"})], self.T)
+        self.assertEqual([p["label"] for _, p in got], ["제2조"])
+        self.assertEqual(main._now_addenda([(f, {"조문번호": "9"})], self.T), [])
+
+    def test_bar_lines_become_table(self):
+        import bp_view
+        got = bp_view.parse("[별표 1]\n품명 | 규격 | 값\n소파 | 4인 | 8,000 |\n소파 | 3인 | 5,000 |\n비고: 없음")
+        tb = [x for x in got if x["t"] == "table"]
+        self.assertEqual(len(tb), 1)
+        self.assertEqual([len(r) for r in tb[0]["rows"]], [3, 3, 2])
 
 if __name__ == "__main__":
     res = unittest.main(exit=False, verbosity=1, warnings="ignore").result
