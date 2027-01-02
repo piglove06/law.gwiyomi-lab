@@ -4254,8 +4254,11 @@ class V221Tests(unittest.TestCase):
 class V223Tests(unittest.TestCase):
     def test_littering_is_waste_act(self):
         import rules
-        self.assertEqual(rules.topic_laws("담배꽁초 길에 버리면 과태료 얼마야?")[0][0], "폐기물관리법")
-        self.assertEqual(rules.topic_laws("길에서 주운 지갑 돌려주면 보상금 얼마야?"), [])
+        hit = lambda q: [w for rx, w in rules.COMMON_LAWS if rx.search(q)]                    # noqa: E731
+        self.assertEqual(hit("담배꽁초 길에 버리면 과태료 얼마야?"), ["폐기물관리법"])
+        self.assertEqual(hit("차창 밖 도로에 쓰레기 버리면?"), ["폐기물관리법"])
+        self.assertEqual(hit("길에서 주운 지갑 돌려주면 보상금 얼마야?"), [])
+
 
 if __name__ == "__main__":
     res = unittest.main(exit=False, verbosity=1, warnings="ignore").result
