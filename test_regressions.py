@@ -4177,12 +4177,69 @@ class V220Tests(unittest.TestCase):
         self.assertEqual([p["label"] for _, p in got], ["제2조"])
         self.assertEqual(main._now_addenda([(f, {"조문번호": "9"})], self.T), [])
 
+    def test_addenda_always_loaded(self):
+        src = open(os.path.join(HERE, "main.py"), encoding="utf-8").read()
+        i = src.index('f["_addenda"] = _addenda_pieces(')
+        self.assertNotIn("_ADD_ASK_RE", src[i - 120:i])             # 부칙을 묻는 질문에서만 읽으면 _now_addenda 가 늘 빈손이었음
+
     def test_bar_lines_become_table(self):
         import bp_view
         got = bp_view.parse("[별표 1]\n품명 | 규격 | 값\n소파 | 4인 | 8,000 |\n소파 | 3인 | 5,000 |\n비고: 없음")
         tb = [x for x in got if x["t"] == "table"]
         self.assertEqual(len(tb), 1)
         self.assertEqual([len(r) for r in tb[0]["rows"]], [3, 3, 2])
+
+class V221Tests(unittest.TestCase):
+    """햄스터 길잡이(ham_chat)."""
+    def setUp(self):
+        import tempfile
+        import ham_chat
+        self.h, self.keep = ham_chat, (ham_chat.DIR, ai_client.call_json)
+        ham_chat.DIR = tempfile.mkdtemp()
+        ham_chat._HITS.clear()
+        ai_client.call_json = lambda *a, **k: ({"law": False, "reply": "지역을 고르면 조례도 찾아요."}, "")
+
+    def tearDown(self):
+        self.h.DIR, ai_client.call_json = self.keep
+
+    def test_saved_and_filtered(self):
+        png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        self.assertTrue(self.h.handle({"text": "지역은 왜 골라요?", "kind": "ask"}, "a", False)["saved"])
+        self.assertTrue(self.h.handle({"text": "질문: 가 / 답: <b>나</b>", "kind": "qna", "image": png}, "a", False)["saved"])
+        self.assertEqual([r["kind"] for r in self.h.rows()], ["qna", "ask"])
+        self.assertEqual(len(self.h.rows("qna")), 1)
+        self.assertEqual(len(self.h.rows("", "지역은")), 1)
+        pg = self.h.page("qna")
+        self.assertIn("&lt;b&gt;나", pg)
+        self.assertNotIn("지역은 왜", pg)
+        md = [f for f in os.listdir(self.h.DIR) if f.endswith(".md")]
+        self.assertIn("![그림](img/", open(os.path.join(self.h.DIR, md[0]), encoding="utf-8").read())
+
+    def test_rejects_fake_image_and_flood(self):
+        self.assertIn("error", self.h.handle({"text": "가", "image": "data:image/png;base64,PHNjcmlwdD4="}, "b", False))
+        self.assertIn("error", self.h.handle({"text": "가", "image": "data:image/svg+xml;base64,PHN2Zz4="}, "b", False))
+        for _ in range(self.h.PER_10MIN):
+            self.h.handle({"text": "가", "kind": "opinion"}, "c", False)
+        self.assertIn("error", self.h.handle({"text": "가", "kind": "opinion"}, "c", False))
+        self.assertTrue(self.h.handle({"text": "가", "kind": "opinion"}, "d", False)["saved"])
+
+    def test_no_llm_while_answering(self):
+        ai_client.call_json = lambda *a, **k: self.fail("질문을 처리하는 중에는 부르지 않아야 함")
+        r = self.h.handle({"text": "담배꽁초 버리면 과태료 얼마예요?"}, "e", True)
+        self.assertTrue(r["law"] and r["saved"])
+
+    def test_log_page_is_local_only(self):
+        from fastapi.testclient import TestClient
+        c = TestClient(main.app, client=("127.0.0.1", 5000))
+        self.assertEqual(c.get("/hamlog").status_code, 200)
+        self.assertEqual(c.get("/hamlog", headers={"cf-connecting-ip": "1.2.3.4"}).status_code, 403)
+        self.assertEqual(c.get("/hamlog/img/..%2Fchat.jsonl").status_code, 404)
+        self.assertEqual(TestClient(main.app, client=("192.168.0.9", 5000)).get("/hamlog").status_code, 403)
+        self.assertTrue(c.post("/api/ham", json={"text": "안녕"}).json()["saved"])
+        self.assertEqual(c.post("/api/ham", content=b"[1]").status_code, 400)
+
+    def test_chat_folder_is_ignored_by_git(self):
+        self.assertIn("\n_chat/\n", open(os.path.join(HERE, ".gitignore"), encoding="utf-8").read())
 
 if __name__ == "__main__":
     res = unittest.main(exit=False, verbosity=1, warnings="ignore").result

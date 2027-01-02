@@ -20,6 +20,7 @@ from datetime import date, datetime, timedelta, timezone
 import logging
 import os
 import re
+import threading
 import secrets
 import time
 
@@ -93,6 +94,7 @@ import calcheck  # noqa: E402
 import daily_terms  # noqa: E402
 import datecalc  # noqa: E402
 import flags  # noqa: E402
+import ham_chat  # noqa: E402
 import rules  # noqa: E402
 
 # ══ 설정 (settings.env 에서 바꿈 — 우선순위: 환경변수 > .env > settings.env > 아래 기본값) ══
@@ -2029,7 +2031,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.20"
+VERSION = "2.21"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -3923,6 +3925,48 @@ def api_detail(id: str, target: str = "law"):
     return _public_result({"laws": [data]})["laws"][0]
 
 
+def _local_only(request: Request) -> bool:
+    """서버 PC 에서 직접 연 것인지. 터널로 들어온 요청은 머리글로 구분합니다(api_raw 설명)."""
+    host = (request.client.host if request.client else "") or ""
+    fwd = request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for")
+    return not fwd and host in ("127.0.0.1", "::1", "localhost")
+
+
+@app.post("/api/ham")
+async def api_ham(request: Request):
+    """햄스터 길잡이와의 대화(ham_chat)."""
+    if int(request.headers.get("content-length") or 0) > 4_500_000:
+        return JSONResponse({"error": "그림이 너무 커요. 3MB까지 받을 수 있어요."}, status_code=413)
+    raw = b""
+    async for part in request.stream():
+        raw += part
+        if len(raw) > 4_500_000:
+            return JSONResponse({"error": "그림이 너무 커요. 3MB까지 받을 수 있어요."}, status_code=413)
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "보낸 글을 읽지 못했어요."}, status_code=400)
+    who = request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "") or "?"
+    return await asyncio.get_running_loop().run_in_executor(None, ham_chat.handle, body, who, _ASKING["n"] > 0)
+
+
+@app.get("/hamlog", response_class=HTMLResponse)
+def hamlog(request: Request, kind: str = "", q: str = ""):
+    if not _local_only(request):
+        return PlainTextResponse("이 주소는 서버 PC 에서만 쓸 수 있습니다.", status_code=403)
+    return HTMLResponse(ham_chat.page(kind if kind in ham_chat.KINDS else "", q[:100]), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/hamlog/img/{name}")
+def hamlog_img(request: Request, name: str):
+    if not _local_only(request) or not re.fullmatch(r"[0-9a-f_]{10,40}\.(?:png|jpg|webp)", name):
+        return PlainTextResponse("없음", status_code=404)
+    p = os.path.join(ham_chat.DIR, "img", name)
+    return FileResponse(p, headers={"X-Content-Type-Options": "nosniff"}) if os.path.isfile(p) else PlainTextResponse("없음", status_code=404)
+
+
 @app.get("/api/raw", response_class=PlainTextResponse)
 def api_raw(request: Request, target: str, value: str, mode: str = "search"):
     """
@@ -3938,11 +3982,8 @@ def api_raw(request: Request, target: str, value: str, mode: str = "search"):
     """
     #   공개 주소(Cloudflare 터널)로 들어온 요청은 cloudflared 가 같은 PC 에서 넘겨주므로 접속 주소만으로는
     #   구분이 안 돼, 터널이 붙이는 머리글(Cf-Connecting-Ip / X-Forwarded-For)이 있으면 막습니다.
-    if os.getenv("RAW_API_PUBLIC", "0") != "1":
-        host = (request.client.host if request.client else "") or ""
-        fwd = request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for")
-        if fwd or host not in ("127.0.0.1", "::1", "localhost"):
-            return PlainTextResponse("이 주소는 서버 PC 에서만 쓸 수 있습니다.", status_code=403)
+    if os.getenv("RAW_API_PUBLIC", "0") != "1" and not _local_only(request):
+        return PlainTextResponse("이 주소는 서버 PC 에서만 쓸 수 있습니다.", status_code=403)
     extra = {k: v for k, v in request.query_params.items()
              if k not in ("target", "value", "mode", "OC", "oc", "type")}
     try:
@@ -5298,7 +5339,20 @@ def _scope_obvious(q: str) -> bool:
     return bool(_SCOPE_LEGAL_RE.search(q or "")) and not _SCOPE_OFF_RE.search(q or "")
 
 
+_ASKING, _ASKING_LOCK = {"n": 0}, threading.Lock()       # 지금 처리 중인 질문 수(햄스터가 GPU 를 양보하게)
+
+
 def _ask_logged(req: AskRequest, progress: list):
+    with _ASKING_LOCK:
+        _ASKING["n"] += 1
+    try:
+        return _ask_logged_in(req, progress)
+    finally:
+        with _ASKING_LOCK:
+            _ASKING["n"] -= 1
+
+
+def _ask_logged_in(req: AskRequest, progress: list):
     """
     _ask_sync 를 질문 블록 로그로 감쌉니다.
 
@@ -6272,8 +6326,7 @@ def _ask_sync(req: AskRequest, progress: list):
         f["meta"] = detail["meta"]
         f["articles"] = detail["articles"]
         f["ministry"] = f.get("ministry") or str(detail["meta"].get("소관부처") or "")      # 체계도로 모은 법은 빈칸이었음 → 부처 해석을 "환경" 든 법만 찾고 있었음
-        if _ADD_ASK_RE.search(req.question):
-            f["_addenda"] = _addenda_pieces(detail.get("addenda"))[:60]
+        f["_addenda"] = _addenda_pieces(detail.get("addenda"))[:60]      # 부칙을 묻지 않아도 오늘 적용되는 특례를 찾으므로(_now_addenda) 늘 둠
 
         if _dele is not None:
             f["delegated"] = _dele

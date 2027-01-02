@@ -97,11 +97,11 @@
   .hero h2{margin:0 0 22px; font-size:clamp(28px,4.6vw,44px); line-height:1.2; letter-spacing:-.035em; font-weight:700; color:#fff; text-wrap:balance}
   .hero p{margin:0 0 26px; color:#cfe2df; font-size:17px}
   .hero h2+p{margin-top:-10px}
-  .hero svg{flex:none; width:clamp(112px,19vw,176px); height:auto; margin:0 14px -30px 0}
+  .hero svg{flex:none; cursor:pointer; width:clamp(112px,19vw,176px); height:auto; margin:0 14px -12px 0}
   body.home textarea{min-height:92px}
   body.home .wrap{display:block; max-width:calc(860px + 2*max(4vw,16px)); padding-left:max(4vw,16px); padding-right:max(4vw,16px)}
   body.home #sec-hist:has(.empty){display:none}
-  body.home .res, body.home .right, body.home #hammy, body:not(.home) .egs, body:not(.home) .warn{display:none}
+  body.home .res, body.home .right, body:not(.home) .egs, body:not(.home) .warn{display:none}
 
   body.busy #sec-cites, body.busy #sec-cases, body.busy #sec-refs{display:none}        /* 새 질문을 처리하는 동안 앞 질문의 근거가 남아 보이지 않게 */
   #clarify:not(:empty)~.res, body:has(#clarify:not(:empty)) .right{display:none}        /* 되묻는 동안은 빈 칸을 보이지 않음 */
@@ -260,32 +260,79 @@
   footer .k{color:var(--ink); font-weight:600}
   footer .cav{margin-bottom:12px; color:var(--ink); font-size:14.5px}
   footer summary{cursor:pointer; color:var(--accent); font-weight:600; min-height:32px}
-  @media (max-width:600px){ .ask{padding:14px} #go{width:100%} .row select{flex:1 1 140px} .concl{padding:16px; font-size:17.5px} .right{padding:14px} body.home .hero{align-items:flex-end} .hero svg{margin:0 0 -22px; width:92px} }
+  @media (max-width:600px){ .ask{padding:14px} #go{width:100%} .row select{flex:1 1 140px} .concl{padding:16px; font-size:17.5px} .right{padding:14px} body.home .hero{align-items:flex-end} .hero svg{margin:0 0 -8px; width:92px} }
 
-  /* 햄스터 */
-  #hammy{position:fixed;bottom:6px;left:40px;width:52px;height:44px;z-index:40;
-         pointer-events:auto;cursor:pointer;transition:transform .25s;
-         filter:drop-shadow(0 2px 3px rgba(0,0,0,.16))}
-  #hammy.flip{transform:scaleX(-1)}
-  #hammy .body{animation:hop .42s ease-in-out infinite}
-  #hammy.idle .body{animation:breathe 2.6s ease-in-out infinite}
-  #hammy.happy .body{animation:spin .7s ease-in-out}
-  @keyframes hop{0%,100%{transform:translateY(0)}50%{transform:translateY(-2.5px)}}
-  @keyframes breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.035)}}
-  @keyframes spin{0%{transform:translateY(0) rotate(0)}
-                  40%{transform:translateY(-11px) rotate(-14deg)}
-                  100%{transform:translateY(0) rotate(0)}}
-  #hammy .leg{animation:scoot .21s linear infinite alternate}
-  #hammy.idle .leg{animation:none}
-  @keyframes scoot{from{transform:translateX(-1.4px)}to{transform:translateX(1.4px)}}
-  .seed{position:fixed;bottom:9px;font-size:15px;z-index:39;
-        animation:fade 2.4s ease-out forwards;pointer-events:none}
-  @keyframes fade{0%{opacity:0;transform:translateY(-9px) scale(.5)}
-                  22%{opacity:1;transform:translateY(0) scale(1)}
-                  100%{opacity:0;transform:translateY(2px) scale(.85)}}
-  @media (prefers-reduced-motion:reduce){
-    #hammy{transition:none} #hammy *{animation:none !important}
-  }
+  /* 햄스터 길잡이 */
+  #hammy{position:fixed;bottom:4px;left:40px;width:74px;height:82px;z-index:40;overflow:visible;cursor:pointer;
+         touch-action:manipulation;-webkit-tap-highlight-color:transparent;filter:drop-shadow(0 3px 3px rgba(0,0,0,.18))}
+  #hammy:focus-visible{outline:3px solid var(--warm);outline-offset:4px;border-radius:14px}
+  #hammy *{transform-box:fill-box}
+  #hammy .bob{transform-box:view-box;transform-origin:40px 84px;animation:breathe 2.4s ease-in-out infinite}
+  #hammy .arm.l{transform-origin:10% 0} #hammy .arm.r{transform-origin:90% 0}
+  /* 걸을 때는 옆모습으로 네 발, 멈추면 앞발을 모으고 앉음 */
+  #hammy.idle .walk,#hammy.happy .walk,#hammy.talk .walk,#hammy.eat .walk{display:none} #hammy:not(.idle):not(.happy):not(.talk):not(.eat) .bob{display:none}
+  #hammy .walk{transform-box:view-box;transform-origin:40px 44px;transform:translateX(-4px)} #hammy.flip .walk{transform:scaleX(-1) translateX(-4px)}
+  #hammy .trot{transform-box:view-box;transform-origin:44px 84px;animation:trot .3s ease-in-out infinite}
+  #hammy .w{transform-origin:50% 0;animation:paw .6s linear infinite} #hammy .w.b{animation-delay:-.3s}
+  #hammy .loaf{transform-box:view-box;transform-origin:70px 60px;animation:loaf .6s ease-in-out infinite}
+  #hammy .ear{transform-origin:50% 90%;animation:ear 3.4s ease-in-out infinite} #hammy .ear.r{animation-delay:.1s}
+  #hammy .eyes{transform-origin:50% 50%;animation:blink 3.8s infinite}
+  #hammy .tail{transform-origin:0 50%;animation:ear .5s ease-in-out infinite}
+  #hammy .grin,#hammy .seedhold{opacity:0}
+  #hammy.talk .seedhold{opacity:1}
+  /* 먹을수록 볼이 빵빵해짐(--ch 0~1, 다섯 개면 꽉 참) */
+  #hammy .ck,#hammy .bl{transition:transform .5s cubic-bezier(.3,1.6,.5,1)}
+  #hammy .ck.l{transform-origin:80% 40%;transform:scale(calc(1 + var(--ch,0)*.62),calc(1 + var(--ch,0)*.5))} #hammy .ck.r{transform-origin:20% 40%;transform:scale(calc(1 + var(--ch,0)*.62),calc(1 + var(--ch,0)*.5))}
+  #hammy .ck.s{transform-origin:50% 30%;transform:scale(calc(1 + var(--ch,0)*.5),calc(1 + var(--ch,0)*.75))} #hammy .bl.s{transform:translateY(calc(var(--ch,0)*2px))}
+  #hammy .ck.m{transform-origin:50% 0;transform:scaleY(calc(1 + var(--ch,0)*.5))}
+  #hammy .bl.l{transform:translate(calc(var(--ch,0)*-5px),calc(var(--ch,0)*2px))} #hammy .bl.r{transform:translate(calc(var(--ch,0)*5px),calc(var(--ch,0)*2px))}
+  #hammy.eat .head{transform-origin:50% 90%;animation:nibble .16s ease-in-out infinite alternate}
+  #hammy.talk .head{transform-origin:50% 90%;animation:nibble .5s ease-in-out infinite alternate}
+  #hammy.happy .bob{animation:hop .75s cubic-bezier(.3,.1,.3,1)}
+  #hammy.happy .arm.l{animation:cheerl .75s ease-in-out} #hammy.happy .arm.r{animation:cheerr .75s ease-in-out}
+  #hammy.happy .grin{opacity:1} #hammy.happy .mouth{opacity:0}
+  @keyframes trot{0%,100%{transform:none}50%{transform:translateY(-1.4px)}}
+  @keyframes paw{0%{transform:rotate(-20deg)}55%{transform:rotate(20deg)}78%{transform:translate(1px,-3.5px) rotate(4deg)}100%{transform:rotate(-20deg)}}
+  @keyframes loaf{0%,100%{transform:scale(1.012,.985)}50%{transform:scale(.988,1.015)}}
+  @keyframes breathe{0%,100%{transform:none}50%{transform:scale(1.02,.975)}}
+  @keyframes blink{0%,94%,100%{transform:none}97%{transform:scaleY(.1)}}
+  @keyframes ear{0%,86%,100%{transform:none}92%{transform:rotate(9deg)}}
+  @keyframes nibble{from{transform:none}to{transform:translateY(1.4px)}}
+  @keyframes hop{0%,100%{transform:none}14%{transform:scale(1.1,.86)}45%{transform:translateY(-20px) rotate(-7deg) scale(.97,1.05)}80%{transform:scale(1.06,.93)}}
+  @keyframes cheerl{20%,75%{transform:translate(-5px,-9px) rotate(105deg)}} @keyframes cheerr{20%,75%{transform:translate(5px,-9px) rotate(-105deg)}}
+  .food{position:fixed;bottom:6px;z-index:41;font-size:21px;line-height:1;pointer-events:none;animation:drop .62s cubic-bezier(.4,0,.8,1)}
+  .food.held{animation:bite 1.5s steps(4,end) forwards}
+  @keyframes drop{0%{transform:translate(var(--fx),-84px) rotate(-60deg);animation-timing-function:ease-out}30%{transform:translate(calc(var(--fx)*.65),-112px) rotate(60deg);animation-timing-function:ease-in}78%{transform:translate(0,0) rotate(300deg)}88%{transform:translate(0,-9px) rotate(340deg)}100%{transform:none}}
+  @keyframes bite{to{transform:scale(.25);opacity:.9}}
+
+  /* 햄스터와 대화 — 노란 말풍선 */
+  #hamtip,#hamchat{position:fixed;z-index:41;background:#fff8d2;color:#2a2418;border:1.5px solid #6b5a2c;border-radius:16px}
+  #hamtip{bottom:92px;padding:9px 14px;font-size:14.5px;font-weight:600;cursor:pointer}
+  #hamchat{bottom:98px;left:16px;width:min(372px,calc(100vw - 32px));max-height:min(540px,calc(100dvh - 116px));display:flex;flex-direction:column;box-shadow:0 12px 34px rgba(30,24,5,.24)}
+  #hamtip::after,#hamchat::after{content:"";position:absolute;bottom:-9px;left:var(--tail,40px);width:15px;height:15px;background:#fff8d2;border:solid #6b5a2c;border-width:0 1.5px 1.5px 0;transform:rotate(45deg) skew(8deg,8deg)}
+  .hc-top{display:flex;align-items:center;gap:8px;padding:11px 10px 8px 16px}
+  .hc-top b{font-size:16px} .hc-top span{font-size:13px;color:#77673c;flex:1}
+  #hamchat button{min-height:36px;padding:0 12px;font-size:14px;border-radius:10px}
+  #hamchat .x{background:none;color:#6b5a2c;font-size:20px;line-height:1;padding:0 10px}
+  #hamchat .x:hover{background:#f3e7ac}
+  .hc-kind{display:flex;gap:6px;padding:0 14px 8px}
+  .hc-kind button{background:#f5eab3;color:#5b4d22;font-weight:500}
+  .hc-kind button[aria-pressed=true]{background:#6b5a2c;color:#fff;font-weight:700}
+  .hc-log{flex:1;min-height:110px;overflow-y:auto;padding:4px 14px 8px;display:flex;flex-direction:column;gap:8px;font-size:15px;line-height:1.55}
+  .hc-log div{max-width:88%;padding:8px 12px;border-radius:13px;white-space:pre-wrap;overflow-wrap:anywhere}
+  .hc-log .h{background:#fff;align-self:flex-start;border-bottom-left-radius:4px}
+  .hc-log .m{background:var(--accent);color:#fff;align-self:flex-end;border-bottom-right-radius:4px}
+  .hc-log img{display:block;max-width:100%;max-height:150px;border-radius:8px;margin-bottom:4px}
+  .hc-log button{display:block;margin-top:8px}
+  .hc-in{display:flex;gap:6px;align-items:flex-end;padding:8px 12px 6px}
+  .hc-in textarea{flex:1;min-height:40px;max-height:120px;padding:8px 11px;border:1.5px solid #cdbb78;border-radius:11px;background:#fff;font-size:16px;line-height:1.45;resize:none}
+  body #hamchat textarea{min-height:40px}
+  .hc-in textarea:focus{border-color:var(--accent)}
+  #hamchat .pic{background:#f5eab3;color:#5b4d22;padding:0 11px;min-height:40px} #hamchat .go{min-height:40px}
+  .hc-pre{display:flex;align-items:center;gap:8px;padding:0 14px;font-size:13px} .hc-pre img{height:46px;border-radius:7px}
+  .hc-note{padding:0 16px 12px;font-size:13px;color:#77673c}
+  @media (prefers-reduced-motion:reduce){ #hammy *,.food{animation:none !important} }
+  @media (max-width:600px){ #hammy{width:60px;height:66px} #hamchat{bottom:80px;left:8px;width:calc(100vw - 16px);max-height:calc(100dvh - 92px)} #hamtip{bottom:76px} }
 
   /* ── 인쇄 / PDF 저장 ─────────────────────────────────────
      브라우저의 "PDF로 저장" 은 텍스트를 그대로 남깁니다.
@@ -296,7 +343,7 @@
     @page{ size:A4; margin:14mm 12mm; }
 
     /* 화면에서만 쓰는 것들은 인쇄에서 제외 */
-    #hammy, .seed, .ask, .warn, #steps-wrap, #sec-hist, footer, .egs, .lawpick, .tools, .acts, .clarify,
+    #hammy, #hamchat, #hamtip, .seed, .ask, .warn, #steps-wrap, #sec-hist, footer, .egs, .lawpick, .tools, .acts, .clarify,
     #copy, #clearhist, #pdf, .fullbtn, .hist, footer .cav{ display:none !important; }
     textarea, select, button, .think{ display:none !important; }
 
@@ -340,7 +387,7 @@
   </header>
   <div class="hero">
     <div><h2>어떤 법이 궁금한가요?</h2><p>평소 말로 물어보면 조문을 찾아 근거와 함께 답합니다.</p></div>
-    <svg viewBox="4 2 56 42" aria-hidden="true"><use href="#hambody"/></svg>
+    <svg id="heroham" viewBox="8 4 64 40" aria-hidden="true"><use href="#hamhead"/></svg>
   </div>
   <div class="ask">
     <textarea id="q" placeholder="예) 주유소 토양오염도검사에서 우려기준을 넘으면 어떤 절차를 밟아야 하나&#10;(엔터: 조회 · Shift+엔터: 줄 바꿈)"></textarea>
@@ -444,31 +491,67 @@
   </div>
 </div>
 
-<svg id="hammy" class="idle" viewBox="0 0 64 54" aria-hidden="true">
-  <g class="body"><g id="hambody">
-    <ellipse cx="21" cy="13" rx="6.4" ry="7" fill="#d9b38a"/>
-    <ellipse cx="43" cy="13" rx="6.4" ry="7" fill="#d9b38a"/>
-    <ellipse cx="21" cy="13.8" rx="3.4" ry="3.9" fill="#e8b7b0"/>
-    <ellipse cx="43" cy="13.8" rx="3.4" ry="3.9" fill="#e8b7b0"/>
-    <ellipse cx="32" cy="30" rx="23" ry="19.5" fill="#e8c9a4"/>
-    <ellipse cx="32" cy="37" rx="15" ry="11.5" fill="#f7ecdb"/>
-    <ellipse cx="23.5" cy="26.5" rx="3.1" ry="3.6" fill="#262019"/>
-    <ellipse cx="40.5" cy="26.5" rx="3.1" ry="3.6" fill="#262019"/>
-    <circle cx="24.6" cy="25.2" r="1.1" fill="#fff"/>
-    <circle cx="41.6" cy="25.2" r="1.1" fill="#fff"/>
-    <ellipse cx="32" cy="33" rx="2.3" ry="1.7" fill="#c98b86"/>
-    <path d="M32 34.6v2.2M32 36.8q-3 2.4-5.4 0M32 36.8q3 2.4 5.4 0"
-          stroke="#8a6a52" stroke-width="1.7" fill="none" stroke-linecap="round"/>
-    <ellipse cx="15" cy="34" rx="3.9" ry="2.8" fill="#f0b9b3" opacity=".55"/>
-    <ellipse cx="49" cy="34" rx="3.9" ry="2.8" fill="#f0b9b3" opacity=".55"/>
-    <path d="M9 29h9M9 32.5h9M55 29h-9M55 32.5h-9"
-          stroke="#c9ab88" stroke-width=".9" stroke-linecap="round"/>
-    </g><g class="leg">
-      <ellipse cx="24" cy="49" rx="4.4" ry="2.7" fill="#d9b38a"/>
-      <ellipse cx="40" cy="49" rx="4.4" ry="2.7" fill="#d9b38a"/>
+<svg id="hammy" class="idle" viewBox="0 0 80 88" role="button" tabindex="0" aria-label="햄스터 길잡이에게 먹이 주기">
+  <defs><linearGradient id="hfur" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e2a05a"/><stop offset=".45" stop-color="#eeb878"/><stop offset="1" stop-color="#f4cb98"/></linearGradient><clipPath id="hclip"><path d="M5 74C-3 62 0 45 11 35 20 27 33 25 44 27.5 50 29 53 30.4 57 30.6 60 27.5 65.5 26 71 26.8 80 28 86 34 88 42 88.8 45 91.5 47 91.5 51.5 91.5 59 86 65.5 78 68.5 73 73.5 66 76.5 58 78.3 51 80 42 80.5 33 80.5 19 80.5 9 80 5 74z"/></clipPath></defs>
+  <g class="walk"><g class="trot">
+    <g class="w far a"><path d="M21 72l1 8" stroke="#e8cda9" stroke-width="7" stroke-linecap="round"/><path d="M18 82.5c0-2.2 2.5-3.2 5.5-3.2s7 1.1 7 3-2 2.3-6 2.3-6.5-.3-6.5-2.1z" fill="#dc9d92"/></g>
+    <g class="w far b"><path d="M60 70l1.5 9" stroke="#e8cda9" stroke-width="6" stroke-linecap="round"/><path d="M58.5 82.5c0-2 2-3 4.3-3s5.7 1 5.7 2.9-1.7 2.2-5 2.2-5-.4-5-2.1z" fill="#dc9d92"/></g>
+    <g class="ear r"><path d="M65 32c-1.5-6 1-11.5 5.5-11.5S77 26 75 33z" fill="#c98a4c"/></g>
+    <g class="loaf">
+      <path d="M3.5 66c-3.5-.5-5 1.5-4.5 3.5s3.5 3 6 1.5z" fill="#f4c3b6"/>
+      <path d="M5 74C-3 62 0 45 11 35 20 27 33 25 44 27.5 50 29 53 30.4 57 30.6 60 27.5 65.5 26 71 26.8 80 28 86 34 88 42 88.8 45 91.5 47 91.5 51.5 91.5 59 86 65.5 78 68.5 73 73.5 66 76.5 58 78.3 51 80 42 80.5 33 80.5 19 80.5 9 80 5 74z" fill="url(#hfur)"/>
+      <g clip-path="url(#hclip)">
+        <path d="M0 84V71c5 1.5 8-2 13-1.5 6 .6 8 3 14 1.5 6-1.6 8-5 14-5 5 0 8.5.5 12-3.5 2.8-3.2 3.5-8.5 8-11.5 5-3.3 12-1.5 17-2.5 4-.8 8-1.5 16-.5v36z" fill="#fff4e2"/>
+        <path d="M14 76c-4-8-1-18 8-21" fill="none" stroke="#cf9150" stroke-width="2" stroke-linecap="round" opacity=".38"/>
+        
+      </g>
+      <ellipse class="ck s" cx="75" cy="59" rx="11" ry="8.5" fill="#fff4e2"/>
     </g>
+    <g class="ear l"><path d="M53.5 34c-2.6-6-.5-14 6-14.5s10 6 7.5 13.5c-1 3.2-11.5 4.8-13.5 1z" fill="#dd9d5b"/><path d="M56 33.5c-2-4.6-.4-9.8 3.4-10.1s5.9 4.2 4.4 9.3c-.6 2.2-6.6 3.3-7.8.8z" fill="#f6bcb2"/></g>
+    <g class="eyes"><ellipse cx="74.5" cy="43.5" rx="4.6" ry="5.2" fill="#241b16"/><circle cx="76.2" cy="41.5" r="1.8" fill="#fff"/><circle cx="73" cy="45.8" r=".9" fill="#fff"/></g>
+    <ellipse class="bl s" cx="69.5" cy="55" rx="4.4" ry="2.8" fill="#f79f96" opacity=".55"/>
+    <path d="M87.6 46.2c2.2-.6 4.5.7 4.6 2.5s-1.8 2.5-3.4 1.9-2.9-3.9-1.2-4.4z" fill="#e8877e"/>
+    <path d="M89 51c-.2 3.2-2.8 4.8-5.6 3.9" fill="none" stroke="#8d5a45" stroke-width="1.4" stroke-linecap="round"/>
+    <path d="M83 53l-7.5-1.6M82.5 55.2l-7.5 1.2" stroke="#c9a27a" stroke-width=".8" stroke-linecap="round" opacity=".8"/>
+    <g class="w near b"><path d="M14 72c0 4 2 7 5 8.5" stroke="#fbe6c9" stroke-width="8" stroke-linecap="round" fill="none"/><path d="M13 82.6c0-2.6 3-3.9 6.8-3.9s9 1.3 9 3.7-2.6 2.8-7.6 2.8-8.2-.4-8.2-2.6z" fill="#f2b3a7"/><path d="M24.5 83v1.9M27 82.6v1.6" stroke="#d68a7f" stroke-width="1" stroke-linecap="round"/></g>
+    <g class="w near a"><path d="M55 69l1 10" stroke="#fff0da" stroke-width="7.5" stroke-linecap="round"/><path d="M52 82.6c0-2.3 2.4-3.5 5.2-3.5s7 1.2 7 3.4-2.1 2.6-6.1 2.6-6.1-.5-6.1-2.5z" fill="#f2b3a7"/><path d="M60.6 83v1.9M62.8 82.6v1.5" stroke="#d68a7f" stroke-width="1" stroke-linecap="round"/></g>
+  </g></g>
+  <g class="bob">
+    <circle class="tail" cx="62" cy="66" r="4.2" fill="#f3d9ba"/>
+    <g class="leg l"><ellipse cx="29" cy="80" rx="8" ry="4.8" fill="#f2b8ac"/><path d="M24.5 80.6v2.4M28.6 81v2.8M32.6 80.6v2.4" stroke="#d98f84" stroke-width="1.2" stroke-linecap="round"/></g>
+    <g class="leg r"><ellipse cx="51" cy="80" rx="8" ry="4.8" fill="#f2b8ac"/><path d="M47.4 80.6v2.4M51.4 81v2.8M55.5 80.6v2.4" stroke="#d98f84" stroke-width="1.2" stroke-linecap="round"/></g>
+    <path d="M40 36c16 0 24 15 24 27 0 12-9 18-24 18s-24-6-24-18c0-12 8-27 24-27z" fill="url(#hfur)"/>
+    <ellipse cx="40" cy="65" rx="15.5" ry="14" fill="#fff4e2"/>
+    <g id="hamhead" class="head">
+      <g class="ear l"><circle cx="20" cy="14" r="8.6" fill="#dd9d5b"/><circle cx="20.4" cy="15" r="5" fill="#f7bdb4"/></g>
+      <g class="ear r"><circle cx="60" cy="14" r="8.6" fill="#dd9d5b"/><circle cx="59.6" cy="15" r="5" fill="#f7bdb4"/></g>
+      <path d="M40 8c19 0 30 12 30 25 0 13-12 21-30 21S10 46 10 33C10 20 21 8 40 8z" fill="url(#hfur)"/>
+      <path d="M40 8c4.5 0 6.4 7 5.4 14.5C44.7 27 42.5 28 40 28s-4.7-1-5.4-5.5C33.6 15 35.5 8 40 8z" fill="#fff4e2"/>
+      <ellipse class="ck l" cx="25.5" cy="42" rx="13" ry="10.5" fill="#fff4e2"/><ellipse class="ck r" cx="54.5" cy="42" rx="13" ry="10.5" fill="#fff4e2"/>
+      <ellipse class="ck m" cx="40" cy="41" rx="9" ry="8.5" fill="#fff4e2"/>
+      <g class="eyes"><ellipse cx="25.5" cy="30" rx="4.3" ry="5" fill="#2b211b"/><ellipse cx="54.5" cy="30" rx="4.3" ry="5" fill="#2b211b"/>
+        <circle cx="27" cy="28" r="1.7" fill="#fff"/><circle cx="56" cy="28" r="1.7" fill="#fff"/><circle cx="24.3" cy="32.3" r=".8" fill="#fff"/><circle cx="53.3" cy="32.3" r=".8" fill="#fff"/></g>
+      <ellipse class="bl l" cx="17.5" cy="39.5" rx="4.6" ry="3" fill="#f79f96" opacity=".6"/><ellipse class="bl r" cx="62.5" cy="39.5" rx="4.6" ry="3" fill="#f79f96" opacity=".6"/>
+      <path d="M37.4 35.6q2.6-1.6 5.2 0-.6 3-2.6 3t-2.6-3z" fill="#e8877e"/>
+      <path class="mouth" d="M40 38.6v1.8M40 40.4q-2.6 3.2-5.4.6M40 40.4q2.6 3.2 5.4.6" fill="none" stroke="#8d5a45" stroke-width="1.5" stroke-linecap="round"/>
+      <path class="grin" d="M35.4 40.6q4.6 1.8 9.2 0-.6 6.2-4.6 6.2t-4.6-6.2z" fill="#a8473f"/>
+    </g>
+    <g class="seedhold"><path d="M40 55c4.6 3.4 5 9 0 12.6-5-3.6-4.6-9.2 0-12.6z" fill="#4d4038"/><path d="M40 57.5v7.6M37.9 59.6v4M42.1 59.6v4" stroke="#efe3d2" stroke-width="1" stroke-linecap="round"/></g>
+    <g class="arm l"><path d="M21.5 56.5q3.5 7.5 10.5 6.5" fill="none" stroke="#eab475" stroke-width="7.6" stroke-linecap="round"/><circle cx="32.6" cy="62.8" r="3.9" fill="#f2b8ac"/></g>
+    <g class="arm r"><path d="M58.5 56.5q-3.5 7.5-10.5 6.5" fill="none" stroke="#eab475" stroke-width="7.6" stroke-linecap="round"/><circle cx="47.4" cy="62.8" r="3.9" fill="#f2b8ac"/></g>
   </g>
 </svg>
+<div id="hamtip" style="display:none">궁금한 게 있으면 저를 눌러 보세요!</div>
+<div id="hamchat" role="dialog" aria-label="햄스터 길잡이와 대화" style="display:none">
+  <div class="hc-top"><b>귀요미</b><span>길잡이 햄스터</span><button class="x" id="hc-x" type="button" aria-label="닫기">×</button></div>
+  <div class="hc-kind"><button type="button" data-k="ask" aria-pressed="true">물어보기</button><button type="button" data-k="opinion" aria-pressed="false">의견·오류</button><button type="button" data-k="qna" aria-pressed="false">Q&amp;A 적기</button></div>
+  <div class="hc-log" id="hc-log" aria-live="polite"></div>
+  <div class="hc-pre" id="hc-pre" style="display:none"><img id="hc-pimg" alt="붙인 그림"><button class="pic" id="hc-pdel" type="button">빼기</button></div>
+  <div class="hc-in"><button class="pic" id="hc-pic" type="button">그림</button><textarea id="hc-q" rows="1" maxlength="1000" aria-label="햄스터에게 할 말"></textarea><button class="go" id="hc-go" type="button">보내기</button></div>
+  <div class="hc-note">적은 글과 그림은 관리자가 볼 수 있게 저장됩니다. 개인정보는 적지 마세요.</div>
+  <input id="hc-file" type="file" accept="image/*" hidden>
+</div>
+
 
 <script>
 const $ = id => document.getElementById(id);
@@ -1648,67 +1731,151 @@ $("clearhist").onclick = () => {
   history = []; saveHistory(); renderHistory();
 };
 
-// ── 햄스터 ──────────────────────────────────────
+// ── 햄스터 길잡이 ────────────────────────────────
+// 걸어 다니다가 누르면 먹이를 먹고, 말풍선을 누르면 대화창이 열립니다. 적은 글·그림은 서버 PC 의 _chat 폴더에만 저장됩니다(/api/ham).
 (function(){
-  const h = $("hammy");
+  const h = $("hammy"), box = $("hamchat"), log = $("hc-log"), inp = $("hc-q");
   if(!h) return;
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  let x = 40, dir = 1, walking = false, timer = null;
-
-  function edge(){ return Math.max(20, innerWidth - 80); }
-
+  const w = () => h.getBoundingClientRect().width || 74;
+  const edge = () => Math.max(20, document.documentElement.clientWidth - w() - 14);
+  let x = edge(), dir = -1, timer = null, open = false;
+  h.style.left = x + "px";
   function stroll(){
-    if(reduce) return;
-    walking = true;
+    if(reduce || open) return;
     h.classList.remove("idle");
-    const dist = 90 + Math.random() * 260;
-    const target = Math.min(edge(), Math.max(10, x + dir * dist));
-    const dur = Math.abs(target - x) * 13;   // 종종걸음 속도
-    h.style.transition = `left ${dur}ms linear`;
-    h.style.left = target + "px";
-    x = target;
-    if(x >= edge() || x <= 10) dir *= -1;
     h.classList.toggle("flip", dir < 0);
-    clearTimeout(timer);
-    timer = setTimeout(rest, dur + 60);
+    const to = Math.min(edge(), Math.max(10, x + dir * (90 + Math.random() * 260))), ms = Math.abs(to - x) * 14;
+    h.style.transition = `left ${ms}ms linear`; h.style.left = to + "px"; x = to;
+    if(x >= edge() || x <= 10) dir *= -1;
+    clearTimeout(timer); timer = setTimeout(rest, ms + 60);
   }
-
   function rest(){
-    walking = false;
-    h.classList.add("idle");
-    clearTimeout(timer);
-    timer = setTimeout(() => { if(Math.random() < .7) dir *= -1; stroll(); },
-                       1600 + Math.random() * 3400);
+    h.classList.add("idle"); clearTimeout(timer);
+    timer = setTimeout(() => { if(Math.random() < .6) dir *= -1; stroll(); }, 1800 + Math.random() * 3600);
   }
-
-  // 클릭하면 폴짝 + 해바라기씨
+  function stay(){                                             // 걷던 자리에 멈춤
+    x = h.getBoundingClientRect().left; h.style.transition = "none"; h.style.left = x + "px";
+    clearTimeout(timer); h.classList.add("idle");
+  }
+  function hop(){ h.classList.remove("happy"); void h.getBoundingClientRect(); h.classList.add("happy"); setTimeout(() => h.classList.remove("happy"), 760); }
+  // ── 먹이: 누르면 하나 떨어지고, 네 발로 걸어가 먹음. 다섯 개면 볼이 꽉 차서 그만 먹고, 시간이 지나면 조금씩 꺼짐
+  const FULL = 5, foods = []; let cheeks = 0, eating = false;
+  const puff = () => h.style.setProperty("--ch", cheeks / FULL);
+  function drop(){
+    const r = h.getBoundingClientRect(), W = document.documentElement.clientWidth, c = r.left + r.width / 2;
+    let d = (Math.random() < .5 ? -1 : 1) * (80 + Math.random() * 90);
+    if(c + d < 24 || c + d > W - 34) d = -d;
+    const t = Math.max(10, Math.min(W - 32, c + d)), f = document.createElement("div");
+    f.className = "food"; f.textContent = ["🌻","🥜","🌰","🍎","🥕","🫐"][Math.floor(Math.random() * 6)];
+    f.style.left = t - 10 + "px"; f.style.setProperty("--fx", c - t + "px"); document.body.appendChild(f); foods.push({el: f, x: t});
+  }
+  function fetchFood(){                                        // 가장 먼저 떨어진 것부터 걸어가서 먹음
+    if(open || eating || !foods.length) return;
+    eating = true; clearTimeout(timer); stay();
+    const f = foods[0], to = Math.max(0, Math.min(edge() + 10, f.x - w() / 2)), ms = reduce ? 0 : Math.abs(to - x) * 9;
+    dir = to >= x ? 1 : -1; h.classList.toggle("flip", dir < 0); h.classList.remove("idle", "happy");
+    void h.getBoundingClientRect(); h.style.transition = `left ${ms}ms linear`; h.style.left = to + "px"; x = to;
+    setTimeout(() => {
+      const r = h.getBoundingClientRect();
+      h.classList.add("eat"); f.el.classList.add("held"); f.el.style.left = r.left + r.width / 2 - 10 + "px"; f.el.style.bottom = innerHeight - r.top - r.height * .8 + "px";
+      setTimeout(() => {
+        f.el.remove(); foods.shift(); cheeks = Math.min(FULL, cheeks + 1); puff(); h.classList.remove("eat"); h.classList.add("idle"); eating = false;
+        if(cheeks >= FULL){ tip("볼이 꽉 찼어요! 이제 그만 먹을래요."); foods.splice(0).forEach(g => g.el.remove()); }
+        if(foods.length) fetchFood(); else if(!open) rest();
+      }, 1500);
+    }, ms + 30);
+  }
+  setInterval(() => { if(cheeks && !eating && !foods.length){ cheeks--; puff(); } }, 30000);
+  let tipT = null;
+  function tip(text){                                          // 작은 말풍선. 누르면 대화창
+    const t = $("hamtip"); t.textContent = text; t.style.display = ""; place(t); clearTimeout(tipT); tipT = setTimeout(() => t.style.display = "none", 5000);
+  }
+  function place(el){                                          // 말풍선을 햄스터 위에. 화면 밖으로 나가지 않게
+    const m = 8, W = document.documentElement.clientWidth, c = h.getBoundingClientRect().left + w() / 2;
+    const l = Math.max(m, Math.min(W - el.offsetWidth - m, c - 60));
+    el.style.left = l + "px"; el.style.setProperty("--tail", Math.max(16, Math.min(el.offsetWidth - 32, c - l - 8)) + "px");
+  }
+  // ── 대화 ──
+  const HI = {ask: "안녕하세요, 저는 길잡이 귀요미예요! 사이트 쓰는 법이 궁금하면 물어보세요. 법 질문은 위 질문 상자에서 찾아 드려요.",
+              opinion: "불편한 점이나 틀린 답을 알려 주세요. 화면을 캡처해서 붙여 넣으셔도 돼요.",
+              qna: "알고 계신 질문과 답을 적어 주세요. 예) 질문: … / 답: … 관리자가 확인하고 참고할게요."};
+  const PH = {ask: "예) 지역은 왜 골라요?", opinion: "예) 답이 조례랑 달라요", qna: "질문: …  답: …"};
+  let kind = "ask", pic = "", busy = false, turns = [];
+  const sid = Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+  function say(who, text, img){
+    const d = document.createElement("div"); d.className = who;
+    if(img){ const i = new Image(); i.src = img; i.alt = "보낸 그림"; i.onload = () => log.scrollTop = log.scrollHeight; d.appendChild(i); }
+    d.appendChild(document.createTextNode(text || "")); log.appendChild(d); log.scrollTop = log.scrollHeight; return d;
+  }
+  function setKind(k){
+    kind = k; inp.placeholder = PH[k];
+    box.querySelectorAll(".hc-kind button").forEach(b => b.setAttribute("aria-pressed", b.dataset.k === k));
+    if(!log.children.length || log.lastChild.dataset.hi){ if(log.lastChild) log.lastChild.remove(); }
+    say("h", HI[k]).dataset.hi = 1;
+  }
+  function setPic(u){ pic = u || ""; $("hc-pre").style.display = pic ? "" : "none"; if(pic) $("hc-pimg").src = pic; else $("hc-file").value = ""; }
+  function shrink(file){                                       // 1600px 이하 JPEG 로 다시 그림(크기를 줄이고 사진의 위치정보도 지워짐)
+    if(!file || !/^image\//.test(file.type)) return;
+    const u = URL.createObjectURL(file), im = new Image();
+    im.onerror = () => { URL.revokeObjectURL(u); say("h", "이 그림은 열 수 없어요. PNG나 JPG로 보내 주세요."); };
+    im.onload = () => {
+      const k = Math.min(1, 1600 / Math.max(im.width, im.height)), c = document.createElement("canvas");
+      c.width = Math.max(1, im.width * k); c.height = Math.max(1, im.height * k);
+      const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(u); setPic(c.toDataURL("image/jpeg", .85));
+    };
+    im.src = u;
+  }
+  async function send(){
+    const t = inp.value.trim(); if(busy || (!t && !pic)) return;
+    busy = true; $("hc-go").disabled = true; say("m", t, pic);
+    const wait = say("h", "음…"), body = {text: t, kind, image: pic, sid, turns: turns.slice(-6)};
+    inp.value = ""; setPic(""); h.classList.add("talk");
+    try{
+      const r = await fetch("/api/ham", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}), d = await r.json();
+      wait.textContent = d.reply || d.error || "지금은 대답하기 어려워요.";
+      if(d.saved){ turns.push({q: t, a: d.reply || ""}); if(!eating) hop(); } else if(!r.ok || d.error) inp.value = t;
+      if(d.law && t){
+        const b = document.createElement("button"); b.textContent = "이 질문으로 조문 찾기"; wait.appendChild(b);
+        b.onclick = () => { $("q").value = t; toggle(false); scrollTo(0, 0); ask(false, "", 0); };
+      }
+    }catch(_){ wait.textContent = "서버에 닿지 않아요. 잠시 뒤 다시 보내 주세요."; inp.value = t; }
+    h.classList.remove("talk"); busy = false; $("hc-go").disabled = false; log.scrollTop = log.scrollHeight; inp.focus();
+  }
+  function toggle(on){
+    open = on; $("hamtip").style.display = "none"; box.style.display = on ? "flex" : "none";
+    if(on){ stay(); if(!log.children.length) setKind("ask"); place(box); if(matchMedia("(hover:hover)").matches) inp.focus(); }
+    else if(foods.length && !eating) fetchFood(); else if(!eating) rest();
+  }
   h.onclick = () => {
-    h.classList.remove("happy");
-    void h.offsetWidth;              // 애니메이션 재시작
-    h.classList.add("happy");
-    const s = document.createElement("div");
-    s.className = "seed";
-    s.textContent = ["🌻","🥜","🌰","🍎"][Math.floor(Math.random()*4)];
-    const r = h.getBoundingClientRect();   // 애니메이션 중 실제 위치
-    s.style.left = (r.left + 20) + "px";
-    document.body.appendChild(s);
-    setTimeout(() => s.remove(), 2400);
-    setTimeout(() => h.classList.remove("happy"), 750);
+    if(open) return toggle(false);
+    if(cheeks + foods.length >= FULL){ if(!eating){ stay(); hop(); setTimeout(() => { if(!open && !eating) rest(); }, 2600); } return tip(cheeks >= FULL ? "배불러요! 볼에 자리가 없어요." : "잠깐만요, 먹고 있어요!"); }
+    drop();
+    if(!eating){ stay(); hop(); setTimeout(fetchFood, 720); }
+    tip("잘 먹을게요! 궁금한 게 있으면 여기를 눌러 말 걸어 주세요.");
   };
-
-  window.hammyBusy = on => {
-    // 조회 중에는 부지런히 왔다갔다
-    if(on){ clearTimeout(timer); stroll(); }
-  };
-
+  $("hamtip").onclick = () => toggle(true);
+  h.onkeydown = e => { if(e.key === "Enter" || e.key === " "){ e.preventDefault(); h.onclick(); } };
+  if($("heroham")) $("heroham").onclick = () => toggle(!open);
+  $("hc-x").onclick = () => toggle(false);
+  $("hc-go").onclick = send; $("hc-pic").onclick = () => $("hc-file").click(); $("hc-file").onchange = e => shrink(e.target.files[0]); $("hc-pdel").onclick = () => setPic("");
+  box.querySelectorAll(".hc-kind button").forEach(b => b.onclick = () => setKind(b.dataset.k));
+  inp.addEventListener("keydown", e => { if(e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229){ e.preventDefault(); send(); } });
+  inp.addEventListener("paste", e => { const f = [...(e.clipboardData || {}).items || []].find(i => i.kind === "file"); if(f){ e.preventDefault(); shrink(f.getAsFile()); } });
+  box.addEventListener("keydown", e => { if(e.key === "Escape"){ toggle(false); h.focus(); } });
+  addEventListener("resize", () => { if(x > edge()){ x = edge(); h.style.transition = "none"; h.style.left = x + "px"; } if(open) place(box); });
+  window.hammyBusy = on => { if(on && !open && !eating){ clearTimeout(timer); stroll(); } };       // 조회 중에는 부지런히 왔다갔다
+  let seen = 1; try{ seen = localStorage.getItem("ham_tip"); localStorage.setItem("ham_tip", "1"); }catch(_){}
   setTimeout(rest, 900);
+  if(!seen) setTimeout(() => { if(!open && !eating){ stay(); tip("안녕하세요! 저를 누르면 먹이를 줄 수 있어요. 말 걸려면 여기를 누르세요."); setTimeout(() => { if(!open && !eating) rest(); }, 5200); } }, 1500);
 })();
 
 // 서버 버전 확인 — 화면과 서버가 다른 버전이면 경고
 // ★ v1.64 — 화면 판 번호. 서버가 지금 디스크의 index.html 에서 이 값을 읽어 돌려주므로(api_version 의 ui),
 //   다르면 브라우저가 예전 화면을 들고 있는 것입니다. 예전에는 서버 버전(VERSION)과 비교해 v1.50 부터
 //   늘 "파이썬 파일도 교체하세요" 가 빨갛게 떴습니다. index.html 을 바꾸면 이 값을 올리세요.
-const UI_VERSION = "2.20";
+const UI_VERSION = "2.23";
 fetch("/api/version").then(r => r.json()).then(d => {
   if(d.ui && d.ui !== UI_VERSION){
     $("vbadge").innerHTML =

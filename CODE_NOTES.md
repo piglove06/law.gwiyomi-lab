@@ -51,6 +51,7 @@
 | `ordin_db.py` / `static/regions.json` | 고른 지역의 조례·규칙·훈령 목록(내부 DB `_cache/ordin/`) / 지역 이름(법제처 지자체기관명 그대로) |
 | `hwp_text.py` / `hwp_sample.py` | 한글 파일(HWP·HWPX)에서 글·표 꺼내기(조례 별표) / 시험용 한글 파일 만들기 |
 | `law_warm.py` | 자주 쓰는 법을 하루 한 번 미리 받기(`_cache/warm_laws.json`: 법 이름·횟수) |
+| `ham_chat.py` | 햄스터 길잡이와의 대화·기록(`_chat/`, 보기 `/hamlog`) |
 | `llm_memo.py` | LLM 결과 저장(`_cache/llm_memo.db`, 프롬프트 전체가 열쇠) |
 | `law_catalog.txt` | 법 고르기 목록 551줄("법 이름\|다루는 일\|꼭 남길 하위법령"). `rules.CATALOG` 가 읽음 |
 | `check_secrets.py` / `check_code_notes.py` | 커밋 전 비밀정보 검사 / 이 문서와 코드 이름 대조 |
@@ -1829,3 +1830,12 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 
 ### calcheck.py :: speed_hint
 - 질문에 제한속도와 달린 속도가 모두 있을 때만. 경계("딱 20")는 "이하" 에 듦.
+
+## ham_chat.py
+
+### ham_chat.py :: handle
+- 저장이 먼저가 아니라 대답까지 만든 뒤 함께 저장함. 대답을 못 만들어도 글은 남김.
+- Q&A 를 답변 근거로 쓰고 싶으면 사람이 확인한 것만 따로 옮길 것(공개 사이트라 아무나 적음).
+
+### main.py :: _local_only
+- uvicorn 이 0.0.0.0 으로 떠 있어 같은 공유기의 다른 기기도 들어올 수 있음 → 127.0.0.1 만 허용. 터널 요청은 cloudflared 가 같은 PC 에서 보내므로 머리글로 가림.
