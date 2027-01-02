@@ -263,7 +263,7 @@
   @media (max-width:600px){ .ask{padding:14px} #go{width:100%} .row select{flex:1 1 140px} .concl{padding:16px; font-size:17.5px} .right{padding:14px} body.home .hero{align-items:flex-end} .hero svg{margin:0 0 -2px; width:96px} }
 
   /* 햄스터 길잡이 — 그림은 static/ham/*.webp. 앉은 모습(.bob)과 네 발로 걷는 모습(.walk)을 상태에 따라 바꿔 보임 */
-  #hammy{position:fixed;bottom:4px;left:40px;width:112px;height:111px;z-index:40;overflow:visible;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+  #hammy{position:fixed;bottom:4px;left:40px;width:56px;height:56px;z-index:40;overflow:visible;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
   #hammy:focus{outline:none} #hammy:focus-visible{outline:3px solid var(--warm);outline-offset:2px;border-radius:20px}
   #hammy.idle .walk,#hammy.happy .walk,#hammy.talk .walk,#hammy.eat .walk{display:none} #hammy:not(.idle):not(.happy):not(.talk):not(.eat) .bob{display:none}
   #hammy g{transform-box:view-box}
@@ -290,15 +290,15 @@
   @keyframes blink{0%,95.5%,98.8%,100%{opacity:0}96.2%,98.2%{opacity:1}}
   @keyframes hop{0%,100%{transform:none}13%{transform:scale(1.09,.87)}46%{transform:translateY(-118px) scale(.97,1.04)}80%{transform:scale(1.06,.92)}90%{transform:scale(.99,1.012)}}
   @keyframes shade{46%{transform:scale(.72);opacity:.6}}
-  .food{position:fixed;bottom:6px;z-index:41;font-size:23px;line-height:1;pointer-events:none;animation:drop .62s cubic-bezier(.4,0,.8,1)}
+  .food{position:fixed;bottom:6px;z-index:41;font-size:14px;line-height:1;pointer-events:none;animation:drop .62s cubic-bezier(.4,0,.8,1)}
   .food.held{animation:bite 1.5s steps(4,end) forwards}
-  @keyframes drop{0%{transform:translate(var(--fx),-84px) rotate(-60deg);animation-timing-function:ease-out}30%{transform:translate(calc(var(--fx)*.65),-122px) rotate(60deg);animation-timing-function:ease-in}78%{transform:translate(0,0) rotate(300deg)}88%{transform:translate(0,-9px) rotate(340deg)}100%{transform:none}}
+  @keyframes drop{0%{transform:translate(var(--fx),-42px) rotate(-60deg);animation-timing-function:ease-out}30%{transform:translate(calc(var(--fx)*.65),-64px) rotate(60deg);animation-timing-function:ease-in}78%{transform:translate(0,0) rotate(300deg)}88%{transform:translate(0,-5px) rotate(340deg)}100%{transform:none}}
   @keyframes bite{to{transform:scale(.25);opacity:.9}}
 
   /* 햄스터와 대화 — 노란 말풍선 */
   #hamtip,#hamchat{position:fixed;z-index:41;background:#fff8d2;color:#2a2418;border:1.5px solid #6b5a2c;border-radius:16px}
-  #hamtip{max-width:calc(100vw - 24px);bottom:126px;padding:9px 14px;font-size:14.5px;font-weight:600;cursor:pointer}
-  #hamchat{bottom:128px;left:16px;width:min(372px,calc(100vw - 32px));max-height:min(540px,calc(100dvh - 146px));display:flex;flex-direction:column;box-shadow:0 12px 34px rgba(30,24,5,.24)}
+  #hamtip{max-width:calc(100vw - 24px);bottom:70px;padding:9px 14px;font-size:14.5px;font-weight:600;cursor:pointer}
+  #hamchat{bottom:72px;left:16px;width:min(372px,calc(100vw - 32px));max-height:min(540px,calc(100dvh - 90px));display:flex;flex-direction:column;box-shadow:0 12px 34px rgba(30,24,5,.24)}
   #hamtip::after,#hamchat::after{content:"";position:absolute;bottom:-9px;left:var(--tail,40px);width:15px;height:15px;background:#fff8d2;border:solid #6b5a2c;border-width:0 1.5px 1.5px 0;transform:rotate(45deg) skew(8deg,8deg)}
   .hc-top{display:flex;align-items:center;gap:8px;padding:11px 10px 8px 16px}
   .hc-face{width:44px;height:34px;overflow:hidden}
@@ -324,7 +324,7 @@
   .hc-pre{display:flex;align-items:center;gap:8px;padding:0 14px;font-size:13px} .hc-pre img{height:46px;border-radius:7px}
   .hc-note{padding:0 16px 12px;font-size:13px;color:#77673c}
   @media (prefers-reduced-motion:reduce){ #hammy *,.food,.lid,#heroham{animation:none !important} }
-  @media (max-width:600px){ #hammy{width:92px;height:91px} #hamchat{bottom:106px;left:8px;width:calc(100vw - 16px);max-height:calc(100dvh - 120px)} #hamtip{bottom:104px} }
+  @media (max-width:600px){ #hammy{width:50px;height:50px} #hamchat{bottom:66px;left:8px;width:calc(100vw - 16px);max-height:calc(100dvh - 78px)} #hamtip{bottom:64px} }
 
   /* ── 인쇄 / PDF 저장 ─────────────────────────────────────
      브라우저의 "PDF로 저장" 은 텍스트를 그대로 남깁니다.
@@ -1689,7 +1689,7 @@ $("clearhist").onclick = () => {
   const h = $("hammy"), box = $("hamchat"), log = $("hc-log"), inp = $("hc-q");
   if(!h) return;
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const w = () => h.getBoundingClientRect().width || 112;
+  const w = () => h.getBoundingClientRect().width || 56;
   const edge = () => Math.max(20, document.documentElement.clientWidth - w() - 14);
   let x = edge(), dir = -1, timer = null, open = false;
   h.style.left = x + "px";
@@ -1697,7 +1697,7 @@ $("clearhist").onclick = () => {
     if(reduce || open) return;
     h.classList.remove("idle");
     h.classList.toggle("flip", dir < 0);
-    const to = Math.min(edge(), Math.max(10, x + dir * (90 + Math.random() * 260))), ms = Math.abs(to - x) * 14;
+    const to = Math.min(edge(), Math.max(10, x + dir * (90 + Math.random() * 260))), ms = Math.abs(to - x) * 18;
     h.style.transition = `left ${ms}ms linear`; h.style.left = to + "px"; x = to;
     if(x >= edge() || x <= 10) dir *= -1;
     clearTimeout(timer); timer = setTimeout(rest, ms + 60);
@@ -1722,17 +1722,17 @@ $("clearhist").onclick = () => {
     if(c + d < 24 || c + d > W - 34) d = -d;
     const t = Math.max(10, Math.min(W - 32, c + d)), f = document.createElement("div");
     f.className = "food"; f.textContent = ["🌻","🥜","🌰","🍎","🥕","🫐"][Math.floor(Math.random() * 6)];
-    f.style.left = t - 10 + "px"; f.style.setProperty("--fx", c - t + "px"); document.body.appendChild(f); foods.push({el: f, x: t});
+    f.style.left = t - 7 + "px"; f.style.setProperty("--fx", c - t + "px"); document.body.appendChild(f); foods.push({el: f, x: t});
   }
   function fetchFood(){                                        // 가장 먼저 떨어진 것부터 걸어가서 먹음
     if(open || eating || !foods.length) return;
     eating = true; clearTimeout(timer); stay();
-    const f = foods[0], to = Math.max(0, Math.min(edge() + 10, f.x - w() / 2)), ms = reduce ? 0 : Math.abs(to - x) * 9;
+    const f = foods[0], to = Math.max(0, Math.min(edge() + 10, f.x - w() / 2)), ms = reduce ? 0 : Math.abs(to - x) * 11;
     dir = to >= x ? 1 : -1; h.classList.toggle("flip", dir < 0); h.classList.remove("idle", "happy");
     void h.getBoundingClientRect(); h.style.transition = `left ${ms}ms linear`; h.style.left = to + "px"; x = to;
     setTimeout(() => {
       const r = h.getBoundingClientRect();
-      h.classList.add("eat"); f.el.classList.add("held"); f.el.style.left = r.left + r.width / 2 - 12 + "px"; f.el.style.bottom = innerHeight - r.top - r.height * .76 + "px";
+      h.classList.add("eat"); f.el.classList.add("held"); f.el.style.left = r.left + r.width / 2 - 7 + "px"; f.el.style.bottom = innerHeight - r.top - r.height * .76 + "px";
       setTimeout(() => {
         f.el.remove(); foods.shift(); cheeks = Math.min(FULL, cheeks + 1); puff(); h.classList.remove("eat"); h.classList.add("idle"); eating = false;
         if(cheeks >= FULL){ tip("볼이 꽉 찼어요! 이제 그만 먹을래요."); foods.splice(0).forEach(g => g.el.remove()); }
@@ -1837,7 +1837,7 @@ $("clearhist").onclick = () => {
 // ★ v1.64 — 화면 판 번호. 서버가 지금 디스크의 index.html 에서 이 값을 읽어 돌려주므로(api_version 의 ui),
 //   다르면 브라우저가 예전 화면을 들고 있는 것입니다. 예전에는 서버 버전(VERSION)과 비교해 v1.50 부터
 //   늘 "파이썬 파일도 교체하세요" 가 빨갛게 떴습니다. index.html 을 바꾸면 이 값을 올리세요.
-const UI_VERSION = "2.26";
+const UI_VERSION = "2.27";
 fetch("/api/version").then(r => r.json()).then(d => {
   if(d.ui && d.ui !== UI_VERSION){
     $("vbadge").innerHTML =
