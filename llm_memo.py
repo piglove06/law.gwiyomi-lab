@@ -47,6 +47,8 @@ def _db():
         _DB = sqlite3.connect(PATH, check_same_thread=False, timeout=5)
         _DB.execute("PRAGMA journal_mode=WAL")
         _DB.execute("CREATE TABLE IF NOT EXISTS memo (k TEXT PRIMARY KEY, t INTEGER, stage TEXT, v TEXT)")
+        _DB.execute("CREATE TABLE IF NOT EXISTS asked (k TEXT PRIMARY KEY, t INTEGER, scope TEXT, q TEXT)")      # 답까지 나온 질문(뜻이 같은 질문 찾기용, answer_cache)
+        _DB.execute("DELETE FROM asked WHERE t < ?", (int(time.time()) - KEEP_DAYS * 86400,))
         _DB.execute("DELETE FROM memo WHERE t < ?", (int(time.time()) - KEEP_DAYS * 86400,))
         _DB.execute("DELETE FROM memo WHERE k IN (SELECT k FROM memo ORDER BY t DESC LIMIT -1 OFFSET ?)", (MAX_ROWS,))
         _DB.commit()
@@ -86,3 +88,24 @@ def put(k: str, stage: str, v) -> None:
             _DB.commit()
     except (sqlite3.Error, OSError, TypeError) as e:
         applog.warn(f"LLM 결과 저장 실패: {type(e).__name__}")
+
+
+def asked(scope: str, limit: int) -> list:
+    """같은 조건으로 전에 물은 질문들(새것부터)."""
+    try:
+        with _LOCK:
+            return [r[0] for r in _db().execute("SELECT q FROM asked WHERE scope=? ORDER BY t DESC LIMIT ?", (scope, limit))]
+    except (sqlite3.Error, OSError) as e:
+        applog.warn(f"지난 질문 읽기 실패: {type(e).__name__}")
+        return []
+
+
+def add_asked(scope: str, q: str) -> None:
+    if not enabled() or not q:
+        return
+    try:
+        with _LOCK:
+            _db().execute("INSERT OR REPLACE INTO asked VALUES (?,?,?,?)", (key(scope, q), int(time.time()), scope, q))
+            _DB.commit()
+    except (sqlite3.Error, OSError) as e:
+        applog.warn(f"지난 질문 저장 실패: {type(e).__name__}")

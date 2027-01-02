@@ -10,288 +10,256 @@
 <title>법령 조회 도우미</title>
 <style>
   :root{
-    --ink:#1a1c20;
-    --paper:#f7f7f4;
-    --card:#fffffc;
-    --rule:#d6d3c9;
-    --seal:#a8332c;
-    --note:#6f6d64;
-    --accent:#2c4a52;
+    --ink:#15211f; --paper:#fff; --card:#fff; --soft:#f3f6f5; --rule:#dbe3e1; --note:#5d6b68;
+    --accent:#0b5d57; --deep:#0a4641; --tint:#e6f1ef; --seal:#b5392b; --warm:#f2b35e; --r:14px;
+    --sans:"Pretendard Variable",Pretendard,"Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic","맑은 고딕",sans-serif;
   }
   *{box-sizing:border-box}
+  html{scroll-padding-top:16px}
   body{
     cursor:url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 30 30"><ellipse cx="9" cy="8" rx="3.4" ry="3.8" fill="%23d9b38a"/><ellipse cx="20" cy="9" rx="3.4" ry="3.8" fill="%23d9b38a"/><ellipse cx="9" cy="8.4" rx="1.8" ry="2.1" fill="%23e8b7b0"/><ellipse cx="20" cy="9.4" rx="1.8" ry="2.1" fill="%23e8b7b0"/><ellipse cx="14.5" cy="15" rx="11" ry="9.6" fill="%23e8c9a4"/><ellipse cx="14.5" cy="18.6" rx="7.2" ry="5.6" fill="%23f7ecdb"/><ellipse cx="10.3" cy="13.4" rx="1.55" ry="1.8" fill="%23262019"/><ellipse cx="18.7" cy="13.4" rx="1.55" ry="1.8" fill="%23262019"/><circle cx="10.85" cy="12.75" r=".55" fill="%23fff"/><circle cx="19.25" cy="12.75" r=".55" fill="%23fff"/><ellipse cx="14.5" cy="16.6" rx="1.15" ry=".85" fill="%23c98b86"/><path d="M14.5 17.4v1.1M14.5 18.5q-1.5 1.2-2.7 0M14.5 18.5q1.5 1.2 2.7 0" stroke="%238a6a52" stroke-width=".85" fill="none" stroke-linecap="round"/><ellipse cx="6.6" cy="17.4" rx="1.9" ry="1.4" fill="%23f0b9b3" opacity=".55"/><ellipse cx="22.4" cy="17.4" rx="1.9" ry="1.4" fill="%23f0b9b3" opacity=".55"/></svg>') 15 15, auto;
     margin:0; background:var(--paper); color:var(--ink);
-    font-family:-apple-system,"Segoe UI","Malgun Gothic","맑은 고딕",sans-serif;
-    font-size:15px; line-height:1.65;
+    font-family:var(--sans); font-size:16px; line-height:1.65; word-break:keep-all; overflow-wrap:anywhere;
   }
-  header{
-    border-bottom:2px solid var(--ink); padding:18px 24px;
-    display:flex; align-items:baseline; gap:14px; flex-wrap:wrap;
-  }
-  header h1{font-size:17px; margin:0; letter-spacing:-.02em; font-weight:700}
-  header .sub{font-size:12.5px; color:var(--note)}
+  a{color:var(--accent)}
+  [hidden]{display:none !important}
 
-  .wrap{display:grid; grid-template-columns:1fr 1fr; gap:0; min-height:calc(100vh - 62px)}
-  @media (max-width:900px){ .wrap{grid-template-columns:1fr} }
-
-  .left{padding:22px 24px; border-right:1px solid var(--rule)}
-  .right{padding:22px 24px; background:#fbfbf8}
-
-  /* 입력 */
+  /* ── 위쪽: 이름 + 질문 상자 ── */
+  .top{background:var(--deep); color:#fff; padding:18px max(4vw,16px) 26px}
+  .in{max-width:1320px; margin:0 auto}
+  header{display:flex; align-items:center; gap:8px 14px; flex-wrap:wrap; margin-bottom:16px}
+  header h1{font-size:19px; margin:0; letter-spacing:-.02em; font-weight:700}
+  header h1 a{color:inherit; text-decoration:none}
+  header .sub{font-size:13px; color:#b9d3cf}
+  header .sub b, header .sub span{color:#fff !important}
+  .hero{display:none}
+  .ask{position:relative; z-index:1; background:#fff; color:var(--ink); border-radius:18px; padding:16px 18px 14px; box-shadow:0 10px 30px rgba(3,30,27,.28)}
   textarea{
-    width:100%; min-height:88px; padding:12px 13px; resize:vertical;
-    border:1px solid var(--rule); border-radius:3px; background:var(--card);
-    font:inherit; color:inherit;
+    display:block; width:100%; min-height:40px; padding:4px 2px 8px; resize:vertical; border:0; background:none;
+    font:inherit; font-size:18px; line-height:1.55; color:inherit;
   }
-  textarea:focus{outline:2px solid var(--accent); outline-offset:1px; border-color:transparent}
-  .region{display:inline-flex; gap:9px; flex-wrap:wrap}
-  .region.need select{border-color:#b3261e; box-shadow:0 0 0 2px rgba(179,38,30,.18)}
-  .region-note{margin-top:12px; padding-top:10px; border-top:1px solid #ddd; color:#666; font-size:13px}
-  .region-msg{flex-basis:100%; color:#b3261e; font-size:13px}
-  .row{display:flex; gap:9px; margin-top:10px; align-items:center; flex-wrap:wrap}
-  select{
-    padding:8px 10px; border:1px solid var(--rule); border-radius:3px;
-    background:var(--card); font:inherit;
+  textarea:focus{outline:none}
+  .ask:focus-within{box-shadow:0 0 0 3px var(--warm),0 10px 30px rgba(3,30,27,.28)}
+  textarea::placeholder, input::placeholder{color:#7b8986}
+  .row{display:flex; gap:8px; align-items:center; flex-wrap:wrap}
+  .row #go{margin-left:auto}
+  select, .lawpick input#lawpick, .tools input, .cq.note input{
+    height:42px; padding:0 12px; border:1px solid var(--rule); border-radius:10px; background:#fff; font:inherit; font-size:14.5px; color:var(--ink);
   }
-  button,.eg,.cite,.ref,.mini,.hist li{cursor:url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 30 30"><ellipse cx="9" cy="8" rx="3.4" ry="3.8" fill="%23d9b38a"/><ellipse cx="20" cy="9" rx="3.4" ry="3.8" fill="%23d9b38a"/><ellipse cx="9" cy="8.4" rx="1.8" ry="2.1" fill="%23e8b7b0"/><ellipse cx="20" cy="9.4" rx="1.8" ry="2.1" fill="%23e8b7b0"/><ellipse cx="14.5" cy="15" rx="11" ry="9.6" fill="%23e8c9a4"/><ellipse cx="14.5" cy="18.6" rx="7.2" ry="5.6" fill="%23f7ecdb"/><ellipse cx="10.3" cy="13.4" rx="1.55" ry="1.8" fill="%23262019"/><ellipse cx="18.7" cy="13.4" rx="1.55" ry="1.8" fill="%23262019"/><circle cx="10.85" cy="12.75" r=".55" fill="%23fff"/><circle cx="19.25" cy="12.75" r=".55" fill="%23fff"/><ellipse cx="14.5" cy="16.6" rx="1.15" ry=".85" fill="%23c98b86"/><path d="M14.5 17.4v1.1M14.5 18.5q-1.5 1.2-2.7 0M14.5 18.5q1.5 1.2 2.7 0" stroke="%238a6a52" stroke-width=".85" fill="none" stroke-linecap="round"/><ellipse cx="6.6" cy="17.4" rx="1.9" ry="1.4" fill="%23f0b9b3" opacity=".55"/><ellipse cx="22.4" cy="17.4" rx="1.9" ry="1.4" fill="%23f0b9b3" opacity=".55"/></svg>') 15 15, pointer}
+  select{max-width:100%; background:var(--soft); border-color:transparent}
+  select:hover{border-color:var(--accent)}
+  .region{display:inline-flex; gap:8px; flex-wrap:wrap}
+  .region.need select{border-color:var(--seal); box-shadow:0 0 0 2px rgba(181,57,43,.18)}
+  .region-msg{flex-basis:100%; color:var(--seal); font-size:14px; font-weight:600}
+  .region-note{margin-top:16px; padding-top:12px; border-top:1px solid var(--rule); color:var(--note); font-size:14px; white-space:normal}
+  button,.eg,.cite,.ref,.mini,.hist li,.cite-head,.fullbtn,summary{cursor:url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 30 30"><ellipse cx="9" cy="8" rx="3.4" ry="3.8" fill="%23d9b38a"/><ellipse cx="20" cy="9" rx="3.4" ry="3.8" fill="%23d9b38a"/><ellipse cx="9" cy="8.4" rx="1.8" ry="2.1" fill="%23e8b7b0"/><ellipse cx="20" cy="9.4" rx="1.8" ry="2.1" fill="%23e8b7b0"/><ellipse cx="14.5" cy="15" rx="11" ry="9.6" fill="%23e8c9a4"/><ellipse cx="14.5" cy="18.6" rx="7.2" ry="5.6" fill="%23f7ecdb"/><ellipse cx="10.3" cy="13.4" rx="1.55" ry="1.8" fill="%23262019"/><ellipse cx="18.7" cy="13.4" rx="1.55" ry="1.8" fill="%23262019"/><circle cx="10.85" cy="12.75" r=".55" fill="%23fff"/><circle cx="19.25" cy="12.75" r=".55" fill="%23fff"/><ellipse cx="14.5" cy="16.6" rx="1.15" ry=".85" fill="%23c98b86"/><path d="M14.5 17.4v1.1M14.5 18.5q-1.5 1.2-2.7 0M14.5 18.5q1.5 1.2 2.7 0" stroke="%238a6a52" stroke-width=".85" fill="none" stroke-linecap="round"/><ellipse cx="6.6" cy="17.4" rx="1.9" ry="1.4" fill="%23f0b9b3" opacity=".55"/><ellipse cx="22.4" cy="17.4" rx="1.9" ry="1.4" fill="%23f0b9b3" opacity=".55"/></svg>') 15 15, pointer}
   button{
-    padding:9px 18px; border:none; border-radius:3px; background:var(--ink);
-    color:#fff; font:inherit; font-weight:600; cursor:pointer;
+    min-height:42px; padding:0 18px; border:0; border-radius:10px; background:var(--accent); color:#fff; font:inherit; font-size:15px; font-weight:600;
   }
-  button:hover{background:#000}
-  button:disabled{background:#9b9990; cursor:default}
-  button:focus-visible, select:focus-visible{outline:2px solid var(--accent); outline-offset:2px}
+  button:hover{background:var(--deep)}
+  button:disabled{background:#93a5a2}
+  #go{min-height:46px; padding:0 26px; font-size:16px}
+  button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-visible, a:focus-visible{outline:3px solid var(--warm); outline-offset:2px}
 
-  .warn{
-    margin-top:12px; padding:9px 12px; border-left:3px solid var(--seal);
-    background:#fdf5f4; font-size:12.5px; color:#6d2e2a;
-  }
+  .lawpick{margin:2px 0 12px; font-size:14px}
+  .lawpick summary{display:inline-flex; align-items:center; min-height:32px; color:var(--note); cursor:pointer; list-style:none}
+  .lawpick summary::-webkit-details-marker{display:none}
+  .lawpick summary::before{content:"+"; display:inline-grid; place-items:center; width:20px; height:20px; margin-right:7px; border-radius:6px; background:var(--soft); color:var(--accent); font-weight:700}
+  .lawpick[open] summary::before{content:"–"}
+  .lawpick:not(.empty) summary{color:var(--accent); font-weight:700}
+  .lawpick:not(.empty) summary::after{content:"지정됨"; margin-left:8px; padding:1px 8px; border-radius:99px; background:var(--tint); font-size:13px}
+  .lawpick input#lawpick{width:100%; margin-top:6px}
+  .lawpick .lp-row{display:flex; gap:4px 14px; flex-wrap:wrap; align-items:center; margin-top:8px}
+  .lawpick .lp-mode label{display:inline-flex; align-items:center; gap:6px; cursor:pointer}
+  .lawpick .lp-hint,.lawpick .lp-eg{color:var(--note); font-size:13px}
+  .lawpick.empty .lp-mode label{opacity:.6}
+  input[type=radio],input[type=checkbox]{accent-color:var(--accent); width:17px; height:17px; margin:0}
+  .follow{display:flex; white-space:nowrap; align-items:center; gap:8px; margin:0 0 12px; font-size:14.5px; cursor:pointer}
+  .follow .follow-prev{font-size:13px; color:var(--note); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:60%}
 
-  h2{
-    font-size:11.5px; letter-spacing:.13em; text-transform:uppercase;
-    color:var(--note); margin:26px 0 10px; font-weight:700;
-  }
-  h2:first-child{margin-top:0}
-
-  /* 진행 단계 */
-  #steps-wrap{margin-top:20px}
-  .steps{font-size:12.5px; color:var(--note)}
-  .steps div{padding:3px 0; border-bottom:1px dotted var(--rule)}
-  .steps-btn{margin-top:6px; padding:4px 2px; border:0; background:none; font:inherit; font-size:12.5px; color:var(--accent); cursor:pointer}
-  .steps-btn:hover{text-decoration:underline}
-
-  /* 답변 */
-  .answer{
-    background:var(--card); border:1px solid var(--rule); border-radius:3px;
-    padding:16px 17px; white-space:pre-wrap;
-  }
-
-  /* v1.76 검토 중인 초안 */
-  .answer.draft{border-style:dashed}
-  .draftbar{display:flex;align-items:center;gap:9px;margin-bottom:12px;font-size:12.5px;color:var(--note);white-space:normal}
-  .draftbar .spin{width:14px;height:14px;border-width:2px}
-  .answer.draft.wrong{opacity:.55}
-
-  /* v1.78 추론 — 켜기 버튼·세기, 답 위의 생각 상자 */
-  .think-ctl{display:inline-flex;align-items:center;border:1px solid var(--rule);border-radius:3px;background:var(--card);overflow:hidden}
-  .think-ctl button{background:none;color:var(--note);font-weight:500;padding:8px 12px;border-radius:0}
-  .think-ctl button:hover{background:var(--rule)}
-  .think-ctl button[aria-pressed="true"]{background:var(--accent);color:#fff;font-weight:600}
-  .think-ctl .lv{display:none;border-left:1px solid var(--rule)}
+  .think-ctl{display:inline-flex; align-items:center; border-radius:10px; background:var(--soft); overflow:hidden}
+  .think-ctl button{background:none; color:var(--note); font-size:14.5px; font-weight:500; padding:0 13px; border-radius:0}
+  .think-ctl button:hover{background:var(--tint)}
+  .think-ctl button[aria-pressed="true"]{background:var(--accent); color:#fff; font-weight:600}
+  .think-ctl .lv{display:none}
   .think-ctl.on .lv{display:inline-block}
-  .think-ctl .lv[aria-pressed="true"]{background:none;color:var(--accent);box-shadow:inset 0 -2px 0 var(--accent)}
-  .think{margin:0 0 14px;border-left:2px solid var(--rule);padding-left:12px;white-space:normal}
-  .think summary{cursor:pointer;font-size:12.5px;color:var(--note);display:flex;align-items:center;gap:8px;list-style:none}
+  .think-ctl .lv[aria-pressed="true"]{background:var(--tint); color:var(--accent); font-weight:700}
+
+  .egs{display:flex; gap:8px; flex-wrap:wrap; margin-top:18px}
+  .eg{min-height:40px; padding:0 15px; font-size:14.5px; font-weight:500; background:rgba(255,255,255,.1); color:#fff; border-radius:99px; text-align:left}
+  .eg:hover{background:rgba(255,255,255,.2)}
+  .warn{margin-top:14px; font-size:13.5px; color:#b9d3cf}
+
+  /* 첫 화면: 질문 상자가 주인공 */
+  body.home .top{padding-top:22px; padding-bottom:clamp(40px,7vw,84px)}
+  body.home .in{max-width:860px}
+  body.home .hero{display:flex; justify-content:space-between; align-items:flex-end; gap:12px; margin-top:clamp(28px,7vh,76px)}
+  .hero h2{margin:0 0 22px; font-size:clamp(28px,4.6vw,44px); line-height:1.2; letter-spacing:-.035em; font-weight:700; color:#fff; text-wrap:balance}
+  .hero p{margin:0 0 26px; color:#cfe2df; font-size:17px}
+  .hero h2+p{margin-top:-10px}
+  .hero svg{flex:none; width:clamp(112px,19vw,176px); height:auto; margin:0 14px -30px 0}
+  body.home textarea{min-height:92px}
+  body.home .wrap{display:block; max-width:calc(860px + 2*max(4vw,16px)); padding-left:max(4vw,16px); padding-right:max(4vw,16px)}
+  body.home #sec-hist:has(.empty){display:none}
+  body.home .res, body.home .right, body.home #hammy, body:not(.home) .egs, body:not(.home) .warn{display:none}
+
+  #clarify:not(:empty)~.res, body:has(#clarify:not(:empty)) .right{display:none}        /* 되묻는 동안은 빈 칸을 보이지 않음 */
+
+  /* ── 결과: 왼쪽 답, 오른쪽 조문 원문 ── */
+  .wrap{max-width:1320px; margin:0 auto; padding:26px max(4vw,16px) 90px; display:grid; grid-template-columns:minmax(0,1.08fr) minmax(0,1fr); gap:40px; align-items:start}
+  @media (min-width:1390px){ .wrap{padding-left:0; padding-right:0} }
+  .left{display:flex; flex-direction:column; min-width:0}
+  .left>*{min-width:0}
+  #steps-wrap{order:5}
+  body.busy #steps-wrap{order:-1; margin-bottom:22px}
+  #sec-cases{order:3} #sec-refs{order:4} #sec-hist{order:6} footer{order:7}
+  .right{position:sticky; top:16px; max-height:calc(100vh - 32px); overflow-y:auto; padding:18px 20px; border-radius:var(--r); background:var(--soft)}
+  @media (max-width:960px){ .wrap{grid-template-columns:minmax(0,1fr)} .right{position:static; max-height:none} }
+
+  .left h2, .right h2{display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:18px; letter-spacing:-.02em; font-weight:700; margin:34px 0 12px}
+  .left section:first-of-type h2, .right h2, body.home #sec-hist h2{margin-top:0}
+  h2 .sub{font-size:13px; font-weight:400; color:var(--note); letter-spacing:0}
+  h2 .sp{flex:1}
+  .mini{min-height:36px; padding:0 13px; font-size:14px; font-weight:600; background:var(--soft); color:var(--ink); border-radius:9px}
+  .mini:hover{background:var(--tint)}
+
+  .steps{font-size:13.5px; color:var(--note)}
+  .steps div{padding:5px 0; border-bottom:1px solid var(--rule); overflow-wrap:anywhere}
+  .steps-btn{min-height:36px; margin-top:4px; padding:0 2px; background:none; font-size:14px; color:var(--accent)}
+  .steps-btn:hover{background:none; text-decoration:underline}
+
+  .answer{white-space:pre-wrap; font-size:16.5px; line-height:1.78}
+  .answer.draft{padding:16px 18px; border:2px dashed var(--rule); border-radius:var(--r)}
+  .draftbar{display:flex; align-items:center; gap:9px; margin-bottom:12px; font-size:14px; color:var(--note); white-space:normal}
+  .draftbar .spin{width:14px; height:14px; border-width:2px}
+  .answer.draft.wrong{opacity:.55}
+  .think{margin:0 0 14px; white-space:normal}
+  .think summary{cursor:pointer; font-size:14px; color:var(--note); display:flex; align-items:center; gap:8px; list-style:none; min-height:32px}
   .think summary::-webkit-details-marker{display:none}
-  .think summary::before{content:"▸";font-size:11px}
+  .think summary::before{content:"▸"; font-size:12px}
   .think[open] summary::before{content:"▾"}
-  .think .spin{width:12px;height:12px;border-width:2px}
-  .think-body{margin-top:8px;max-height:260px;overflow-y:auto;white-space:pre-wrap;font-size:12.5px;line-height:1.65;color:var(--note)}
+  .think .spin{width:12px; height:12px; border-width:2px}
+  .think-body{margin-top:6px; padding:12px 14px; border-radius:10px; background:var(--soft); max-height:260px; overflow-y:auto; white-space:pre-wrap; font-size:14px; line-height:1.65; color:var(--note)}
 
-  /* 답변 안의 강조.
-     서버가 **수치** / __의무__ 로 표시한 것을 화면에서 눈에 띄게 합니다.
-     오래 안 보이던 이유는 CSS 가 아니라 서버의 출력 정리 단계(_clean_output)가
-     `**` 마커를 지우고 있었기 때문입니다 — v1.27 에서 수정. */
-  .answer b.num{ font-weight:700; color:#1a1a1a;
-                 background:#fff6d6; padding:0 3px; border-radius:2px }
-  .answer u.duty{ text-decoration:none; border-bottom:2px solid #c9a227;
-                  padding-bottom:1px }
-  .answer mark.key{ background:#ffe9a8; color:#1a1a1a; padding:0 3px }
+  /* 서버가 **수치** / __의무__ 로 표시한 것을 눈에 띄게 합니다. */
+  .answer b.num{font-weight:700; background:linear-gradient(transparent 62%,#fde3b8 62%); padding:0 1px}
+  .answer u.duty{text-decoration:none; border-bottom:2px solid var(--warm)}
+  .answer mark.key{background:#fde3b8; color:inherit; padding:0 3px; border-radius:3px}
+  .answer .ansh{display:block; margin:20px 0 6px; font-size:15px; font-weight:700; color:var(--accent)}
+  /* 【결론】 — 여기만 읽어도 되도록 맨 위에 가장 크게 둡니다. */
+  .concl{background:var(--tint); border-radius:var(--r); padding:18px 22px 20px; margin-bottom:18px; font-size:19px; line-height:1.65; font-weight:500; letter-spacing:-.01em}
+  .concl .ansh{margin:0 0 4px}
 
-  /* 【결론】【근거】【설명】 소제목 */
-  .answer .ansh{
-    display:block; margin:16px 0 7px; font-size:12px; font-weight:700;
-    letter-spacing:.08em; color:var(--accent);
-  }
-
-  /* 【결론】 — 담당자가 여기만 읽어도 되도록 맨 위에 눈에 띄게 둡니다. */
-  .concl{
-    background:#f2f7f8; border:1px solid #cfdfe2; border-left:3px solid var(--accent);
-    border-radius:3px; padding:12px 14px; margin-bottom:15px; line-height:1.75;
-  }
-  .concl .ansh{ margin-top:0 }
-
-  /* --- 효력 배지: 이 화면의 핵심 --- */
-  .seal{
-    display:inline-flex; align-items:center; gap:7px;
-    border:1.5px solid var(--seal); color:var(--seal);
-    border-radius:2px; padding:3px 9px; font-size:12px; font-weight:700;
-    font-variant-numeric:tabular-nums; letter-spacing:.01em;
-  }
-  .seal::before{content:"施"; font-size:11px; opacity:.85}
-
-  /* 조문 원문 */
-  .law{
-    background:var(--card); border:1px solid var(--rule);
-    border-radius:3px; margin-bottom:14px; overflow:hidden;
-  }
-  .law-head{
-    padding:11px 14px; border-bottom:1px solid var(--rule); background:#f4f4ef;
-    display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;
-  }
-  .law-head strong{font-size:14.5px}
-  .law-body{
-    padding:13px 15px; max-height:440px; overflow:auto;
-    font-family:"Nanum Myeongjo",Batang,"바탕",Georgia,serif;
-    font-size:14px; line-height:1.85;
-  }
-  .art{padding:7px 0; border-bottom:1px solid #eceae2}
-  .art:last-child{border-bottom:none}
-  .art.bp{background:#fbfaf4;border-left:2px solid #c9a227;padding-left:9px}
-  .art.bp b{color:#7a6410}
-  .art .dl{font-size:11.5px;color:var(--accent);margin-left:7px}
-  .bpbox .law-body{max-height:72vh}
-  .bpbody{font-family:-apple-system,"Segoe UI","Malgun Gothic",sans-serif;font-size:13px;line-height:1.65;margin-top:6px}
-  .bpbody p{margin:4px 0;word-break:keep-all;overflow-wrap:anywhere}
-  .bpbody .d1{padding-left:1em}.bpbody .d2{padding-left:2em}.bpbody .d3{padding-left:3em}
-  .bpwrap{overflow-x:auto;margin:8px 0}
-  .bpt{border-collapse:collapse;min-width:60%;font-size:12.5px;line-height:1.5;background:#fff}
-  .bpt td,.bpt th{border:1px solid #cfcbbd;padding:5px 8px;vertical-align:middle;white-space:pre-line;word-break:keep-all;overflow-wrap:anywhere;text-align:left;font-weight:400}
-  .bpt th{background:#f3f0e4;font-weight:700;text-align:center}
-  .bpbody pre{font-family:"D2Coding","GulimChe","굴림체",monospace;font-size:12px;line-height:1.3;overflow-x:auto;margin:8px 0}
-  .art .hang{display:block;margin:5px 0 0;padding-left:1.05em;text-indent:-1.05em}
-  .art .hang:first-of-type{margin-top:7px}
-  .art .amend{color:var(--note);font-size:.88em}
-  .cite{overflow:visible}
-  .cite b{line-height:1.5}
-  .cite .ti{line-height:1.5;word-break:keep-all}
-  .fullbtn{display:inline-block;margin-top:9px;font-size:12px;color:var(--accent);
-           font-weight:600;cursor:pointer;font-family:-apple-system,"Segoe UI","Malgun Gothic",sans-serif}
-  .fullbtn::before{content:"▸ "}
-  .fulltext{display:none;margin-top:7px;padding-top:7px;border-top:1px dashed var(--rule)}
+  .cites{margin-bottom:6px}
+  .cite{display:block; width:100%; text-align:left; border:1px solid var(--rule); border-radius:12px; margin-bottom:8px; background:#fff}
+  .cite-head{padding:11px 15px; cursor:pointer; border-radius:12px}
+  .cite-head:hover{background:var(--soft)}
+  .cite-head::after{content:"▸"; float:right; color:var(--note); font-size:12px; margin-top:-22px}
+  .cite.open .cite-head::after{content:"▾"}
+  .cite b{font-size:16px; font-variant-numeric:tabular-nums; color:var(--accent)}
+  .cite .nm{font-size:14px; color:var(--note); margin-left:6px}
+  .cite .ti{display:block; font-size:14px; color:var(--note); padding-right:20px}
+  .cite .src{display:block; font-size:13px; color:var(--note); margin-top:3px}
+  .cite.bad{background:#fdf3f1; border-color:#efc9c3}
+  .cite.bad b,.warnline{color:var(--seal)}
+  .cite-body{display:none; margin:0 15px; padding:11px 0 14px; border-top:1px solid var(--rule); font-size:15px; line-height:1.8; user-select:text}
+  .cite.open .cite-body{display:block}
+  .fullbtn{display:inline-block; margin-top:9px; font-size:14px; color:var(--accent); font-weight:600}
+  .fullbtn::before{content:"▸ "} .cite.full .fullbtn::before{content:"▾ "}
+  .fulltext{display:none; margin-top:8px; padding-top:8px; border-top:1px dashed var(--rule)}
   .cite.full .fulltext{display:block}
-  .cite.full .fullbtn::before{content:"▾ "}
-  .cite .src{display:block;font-size:11px;color:var(--note);margin-top:3px}
-  .empty-law{opacity:.62}
-  .empty-law .law-head{background:#f7f7f2}
-  .art b{
-    display:block; font-family:-apple-system,"Segoe UI","Malgun Gothic",sans-serif;
-    font-size:12.5px; color:var(--accent); font-variant-numeric:tabular-nums;
-  }
 
-  /* 이력 */
-  .hist{font-size:13px}
-  .hist li{
-    padding:7px 0; border-bottom:1px solid var(--rule);
-    cursor:pointer; list-style:none;
-  }
-  .hist li:hover{color:var(--seal)}
+  .seal{display:inline-flex; align-items:center; gap:6px; color:var(--seal); border:1.5px solid currentColor; border-radius:7px; padding:1px 9px; font-size:13px; font-weight:700; font-variant-numeric:tabular-nums}
+  .seal:empty{display:none}
+  .lvl{display:inline-block; margin-left:7px; padding:1px 9px; border-radius:99px; background:var(--tint); color:var(--accent); font-size:13px; font-weight:600}
+  .fresh{display:inline-block; margin-left:6px; padding:2px 9px; border-radius:7px; background:#fde3b8; color:#6b4300; font-size:13px; font-weight:700}
+  .grp{font-size:14px; color:var(--note); font-weight:700; margin:16px 0 8px}
+  .grp:first-child{margin-top:0}
+
+  .law{background:#fff; border-radius:12px; margin-bottom:14px; overflow:hidden; box-shadow:0 1px 3px rgba(10,50,45,.12)}
+  .law-head{padding:13px 16px 11px; border-bottom:1px solid var(--rule); display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap}
+  .law-head strong{font-size:16px; line-height:1.45}
+  .law-body{padding:6px 16px 14px; font-size:15px; line-height:1.82}
+  @media (max-width:960px){ .law-body{max-height:70vh; overflow:auto} }
+  .art{padding:10px 0; border-bottom:1px solid var(--rule)}
+  .art:last-child{border-bottom:0}
+  .art b{display:block; font-size:15px; color:var(--accent); font-variant-numeric:tabular-nums}
+  .art .dl{font-size:13px; margin-left:7px}
+  .art .hang{display:block; margin:5px 0 0; padding-left:1.05em; text-indent:-1.05em}
+  .art .hang:first-of-type{margin-top:7px}
+  .art .amend{color:var(--note); font-size:.88em}
+  .bpbody{font-size:14px; line-height:1.65; margin-top:6px}
+  .bpbody p{margin:4px 0}
+  .bpbody .d1{padding-left:1em}.bpbody .d2{padding-left:2em}.bpbody .d3{padding-left:3em}
+  .bpwrap{overflow-x:auto; margin:8px 0}
+  .bpt{border-collapse:collapse; min-width:60%; font-size:13.5px; line-height:1.5}
+  .bpt td,.bpt th{border:1px solid var(--rule); padding:6px 9px; vertical-align:middle; white-space:pre-line; text-align:left; font-weight:400}
+  .bpt th{background:var(--soft); font-weight:700; text-align:center}
+  .bpbody pre{font-family:"D2Coding","GulimChe","굴림체",monospace; font-size:13px; line-height:1.45; overflow-x:auto; margin:8px 0}
+  .empty-law{opacity:.65}
+  a.cmp{margin-left:auto; padding:3px 11px; border-radius:8px; background:var(--tint); font-size:13px; font-weight:700; text-decoration:none; white-space:nowrap}
+  a.cmp:hover{background:var(--accent); color:#fff}
+  a.cmp::before{content:"⇄ "}
+  details.more{margin-top:9px}
+  details.more>summary{cursor:pointer; font-size:14px; color:var(--accent); padding:7px 0; list-style:none; font-weight:600}
+  details.more>summary::-webkit-details-marker{display:none}
+  details.more>summary::before{content:"▸ "; font-size:12px}
+  details.more[open]>summary::before{content:"▾ "}
+
+  .tools{display:flex; gap:7px; align-items:center; margin-bottom:12px; flex-wrap:wrap}
+  .tools input{flex:1; min-width:130px; height:38px}
+  mark{background:#fde3b8; color:inherit}
+  .refs{display:flex; gap:7px; flex-wrap:wrap}
+  .ref{min-height:36px; padding:0 13px; font-size:14px; font-weight:500; background:var(--soft); color:var(--ink); border-radius:99px; text-align:left}
+  .ref:hover{background:var(--tint); color:var(--accent)}
+  .case{border:1px solid var(--rule); border-radius:12px; padding:12px 15px; margin-bottom:8px}
+  .case-k{display:inline-block; padding:1px 9px; margin-right:6px; border-radius:99px; font-size:13px; background:#fde3b8; color:#6b4300; font-weight:700}
+  .case-h b{font-size:15px}
+  .case-m{font-size:13.5px; color:var(--note); margin-top:3px}
+  .case .more div{font-size:14px; line-height:1.65; margin-top:6px; white-space:pre-wrap}
+  .case .more div>span{font-weight:700; margin-right:4px}
+
   .hist ul{margin:0; padding:0}
-  .hist .t{font-size:11.5px; color:var(--note); font-variant-numeric:tabular-nums}
-  /* 되묻기에서 고른 조건. 같은 질문을 조건만 바꿔 조회했을 때 구분됩니다. */
-  .hist .hcond{font-size:11.5px; color:var(--accent); margin:2px 0 1px;
-               padding-left:7px; border-left:2px solid var(--rule)}
+  .hist li{padding:11px 0; border-bottom:1px solid var(--rule); list-style:none; font-size:15px}
+  .hist li:hover{color:var(--accent)}
+  .hist .t{font-size:13px; color:var(--note); font-variant-numeric:tabular-nums}
+  .hist .hcond{font-size:13.5px; color:var(--accent)}
 
-  .empty{color:var(--note); font-size:13px; padding:14px 0}
-  /* 조회 중 표시 */
-  .loading{display:flex;align-items:center;gap:11px;padding:16px 4px;color:var(--note);font-size:13.5px}
-  .spin{width:19px;height:19px;border:2.5px solid var(--rule);border-top-color:var(--seal);
-        border-radius:50%;animation:sp .8s linear infinite;flex:none}
+  .empty{color:var(--note); font-size:14.5px; padding:8px 0}
+  .loading{display:flex; align-items:center; gap:12px; padding:14px 2px; color:var(--note); font-size:15px}
+  .spin{width:20px; height:20px; border:3px solid var(--rule); border-top-color:var(--accent); border-radius:50%; animation:sp .8s linear infinite; flex:none}
   @keyframes sp{to{transform:rotate(360deg)}}
   @media (prefers-reduced-motion:reduce){ .spin{animation-duration:2.4s} }
-  .dots::after{content:"";animation:dt 1.4s steps(4,end) infinite}
+  .dots::after{content:""; animation:dt 1.4s steps(4,end) infinite}
   @keyframes dt{0%{content:""}25%{content:"."}50%{content:".."}75%{content:"..."}}
 
-  /* 근거 조문 배지 — 답변 맨 위 */
-  .cites{margin-bottom:14px}
-  .cite{display:block;width:100%;text-align:left;background:var(--card);
-        border:1px solid var(--rule);border-left:3px solid var(--accent);
-        border-radius:3px;margin-bottom:6px;font:inherit;color:inherit}
-  .cite-head{padding:9px 12px;cursor:pointer;user-select:none}
-  .cite-head:hover{background:#f2f4f4}
-  .cite-head::after{content:"▸";float:right;color:var(--note);font-size:11px;margin-top:3px}
-  .cite.open .cite-head::after{content:"▾"}
-  .cite-body{padding:0 12px 11px;user-select:text}
-  .cite b{font-size:14.5px;font-variant-numeric:tabular-nums;color:var(--accent)}
-  .cite .nm{font-size:12px;color:var(--note);margin-left:6px}
-  .cite .ti{display:block;font-size:12.5px;color:var(--note);margin-top:2px}
-  .cite.bad{border-left-color:var(--seal);background:#fdf5f4}
-  .cite.bad b{color:var(--seal)}
-  .cite-body{display:none;border-top:1px solid var(--rule);margin-top:2px;padding-top:9px;
-             font-family:"Nanum Myeongjo",Batang,serif;font-size:13.5px;line-height:1.8}
-  .cite.open .cite-body{display:block}
+  .clarify{background:var(--soft); border-radius:var(--r); padding:20px 22px; margin-bottom:22px}
+  .clarify h4{margin:0 0 3px; font-size:18px; letter-spacing:-.02em}
+  .clarify .why{font-size:14px; color:var(--accent); font-weight:600; margin:-4px 0 6px}
+  .clarify .sub{font-size:14px; color:var(--note); margin-bottom:16px}
+  .cq{margin-bottom:16px}
+  .cq p{margin:0 0 8px; font-size:16px; font-weight:600}
+  .cq label{display:inline-flex; align-items:center; gap:8px; min-height:40px; margin:0 8px 8px 0; padding:0 14px 0 11px; font-size:15px; cursor:pointer; background:#fff; border:1px solid var(--rule); border-radius:10px}
+  .cq label:hover{border-color:var(--accent)}
+  .cq label:has(input:checked){border-color:var(--accent); background:var(--tint); font-weight:600}
+  .cq.note{margin-top:16px; padding-top:16px; border-top:1px solid var(--rule)}
+  .cq.note .opt{font-weight:400; color:var(--note); font-size:13.5px}
+  .cq.note input{width:100%}
+  .cq.note .hint{margin-top:6px; font-size:13.5px; color:var(--seal)}
+  .clarify .acts{display:flex; gap:8px; flex-wrap:wrap; align-items:center}
+  .clarify .acts .mini{min-height:42px; background:#fff}
 
-  /* 하단 정보 */
-  footer{border-top:1px solid var(--rule); margin-top:34px; padding:16px 0 26px;
-         font-size:12px; color:var(--note); line-height:1.9}
-  footer b{color:var(--ink); font-size:12px; font-weight:700;
-           letter-spacing:.1em; text-transform:uppercase; display:block; margin-bottom:7px}
-  footer a{color:var(--accent)}
+  .err{background:#fdf3f1; border-radius:12px; padding:14px 17px; font-size:15px}
+  .warnbox{background:#fff4e0; border-radius:12px; padding:14px 17px; margin-bottom:15px; font-size:14.5px; line-height:1.65; white-space:normal}
+  .warnbox b{color:#7a4a00; display:block; margin-bottom:3px; font-size:15px}
+  .warnbox a{color:#7a4a00; word-break:break-all}
+  .warnbox div+div{margin-top:5px}
+
+  footer{margin-top:44px; padding-top:18px; border-top:1px solid var(--rule); font-size:13.5px; color:var(--note); line-height:1.8}
   footer .k{color:var(--ink); font-weight:600}
-  footer .cav{margin-top:11px; padding-left:9px; border-left:2px solid var(--seal); color:#6d2e2a}
-
-  /* 도구 모음 */
-  .tools{display:flex;gap:7px;align-items:center;margin-bottom:9px;flex-wrap:wrap}
-  .tools input{flex:1;min-width:130px;padding:6px 9px;border:1px solid var(--rule);
-               border-radius:3px;font:inherit;font-size:13px;background:var(--card)}
-  .mini{padding:6px 11px;font-size:12.5px;background:var(--card);color:var(--ink);
-        border:1px solid var(--rule);border-radius:3px;cursor:pointer;font-weight:600}
-  .mini:hover{background:#f0efe9}
-  mark{background:#fdf0a8;color:inherit}
-
-  /* 예시 질문 */
-  .egs{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}
-  .eg{padding:5px 10px;font-size:12.5px;background:var(--card);border:1px solid var(--rule);
-      border-radius:14px;cursor:pointer;color:var(--note);font-family:inherit}
-  .eg:hover{border-color:var(--accent);color:var(--accent)}
-
-  /* v1.33 참고할 법령 (선택) */
-  .lawpick{margin-top:9px}
-  .lawpick input#lawpick{width:100%;box-sizing:border-box;padding:8px 10px;font-size:13.5px;
-      border:1px solid var(--rule);border-radius:3px;background:var(--card);color:var(--ink);font-family:inherit}
-  .lawpick .lp-row{display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-top:6px}
-  .lawpick .lp-label{font-size:12px;color:var(--note);margin-right:2px}
-  .lawpick .lp-names{font-size:12.5px;font-weight:600;color:var(--accent)}
-  .lawpick .lp-eg{display:block;line-height:1.7}
-  .follow{display:flex;align-items:center;gap:6px;margin-top:9px;font-size:13px;color:var(--ink);cursor:pointer}
-  .follow input{width:auto;margin:0}
-  .follow .follow-prev{font-size:12px;color:var(--note);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:60%}
-  .lawpick .lp-eg .lp-label{margin-right:6px}
-  .lawpick .lp-mode{font-size:12.5px;color:var(--ink)}
-  .lawpick .lp-mode label{display:inline-flex;align-items:center;gap:4px;margin-right:10px;cursor:pointer;white-space:nowrap}
-  .lawpick .lp-mode input{width:auto;margin:0}
-  .lawpick .lp-hint{font-size:11.5px;color:var(--note)}
-  .lawpick.empty .lp-mode label{opacity:.55}
-
-  /* 최근 개정 경고 */
-  .fresh{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:2px;
-         background:#fdf0a8;color:#6b5800;font-size:11px;font-weight:700}
-  /* 관련 법령 */
-  .refs{display:flex;gap:6px;flex-wrap:wrap}
-  .ref{padding:4px 9px;font-size:12.5px;background:var(--card);border:1px solid var(--rule);
-       border-radius:3px;cursor:pointer;font-family:inherit;color:var(--ink)}
-  .ref:hover{border-color:var(--accent);color:var(--accent)}
-  /* v1.36 참고 해석례·판례 */
-  h2 .sub{font-size:11.5px;font-weight:400;color:var(--note);margin-left:6px}
-  .case{border:1px solid var(--rule);border-radius:3px;padding:8px 10px;margin-bottom:7px;background:var(--card)}
-  .case-k{display:inline-block;padding:1px 6px;margin-right:5px;border-radius:2px;font-size:11px;
-          background:#e8eef7;color:#2c4a7a;font-weight:700;vertical-align:1px}
-  .case-h b{font-size:13.5px}
-  .case-m{font-size:12px;color:var(--note);margin-top:3px}
-  .case-m a{color:var(--accent)}
-  .case .more div{font-size:12.5px;line-height:1.6;margin-top:6px;white-space:pre-wrap}
-  .case .more div>span{font-weight:700;margin-right:4px}
+  footer .cav{margin-bottom:12px; color:var(--ink); font-size:14.5px}
+  footer summary{cursor:pointer; color:var(--accent); font-weight:600; min-height:32px}
+  @media (max-width:600px){ .ask{padding:14px} #go{width:100%} .row select{flex:1 1 140px} .concl{padding:16px; font-size:17.5px} .right{padding:14px} body.home .hero{align-items:flex-end} .hero svg{margin:0 0 -22px; width:92px} }
 
   /* 햄스터 */
   #hammy{position:fixed;bottom:6px;left:40px;width:52px;height:44px;z-index:40;
@@ -318,55 +286,6 @@
     #hammy{transition:none} #hammy *{animation:none !important}
   }
 
-  /* 되묻기 */
-  .clarify{background:var(--card);border:1px solid var(--rule);border-left:3px solid var(--accent);
-           border-radius:3px;padding:16px 17px;margin-bottom:12px}
-  .clarify h4{margin:0 0 3px;font-size:14px}
-  .clarify .why{font-size:13px;color:var(--accent);font-weight:600;margin:-4px 0 6px}  /* v1.43 더 진하게 */  /* v1.41 왜 묻는지 */
-  .clarify .sub{font-size:12.5px;color:var(--note);margin-bottom:14px}
-  .cq{margin-bottom:13px}
-  .cq p{margin:0 0 7px;font-size:13.5px;font-weight:600}
-  .cq label{display:inline-flex;align-items:center;gap:6px;margin:0 12px 6px 0;
-            font-size:13.5px;cursor:pointer}
-  .cq.note{margin-top:15px;padding-top:13px;border-top:1px dashed var(--rule)}
-  .cq.note .opt{font-weight:400;color:var(--note);font-size:12px}
-  .cq.note input{width:100%;padding:8px 10px;border:1px solid var(--rule);
-                 border-radius:3px;font:inherit;font-size:13.5px;background:var(--card)}
-  .cq.note input:focus{outline:2px solid var(--accent);outline-offset:1px;border-color:transparent}
-  .cq.note .hint{margin-top:5px;font-size:11.5px;color:var(--seal)}
-
-  .clarify .acts{display:flex;gap:8px;margin-top:4px;flex-wrap:wrap}
-
-  /* 조문 그룹 */
-  .grp{font-size:11.5px;letter-spacing:.1em;color:var(--note);font-weight:700;
-       margin:18px 0 8px;text-transform:uppercase}
-  .grp:first-child{margin-top:0}
-  a.cmp{margin-left:auto;margin-right:9px;padding:3px 9px;border-radius:2px;
-        border:1px solid var(--accent);color:var(--accent);font-size:11.5px;
-        font-weight:700;text-decoration:none;white-space:nowrap}
-  a.cmp:hover{background:var(--accent);color:#fff}
-  a.cmp::before{content:"⇄ ";font-size:11px}
-
-  .lvl{display:inline-block;margin-left:7px;padding:1px 7px;border-radius:2px;
-       background:#e7edee;color:var(--accent);font-size:11px;font-weight:700}
-  details.more{margin-top:9px}
-  details.more>summary{cursor:pointer;font-size:12.5px;color:var(--accent);
-                       padding:6px 0;list-style:none;font-weight:600}
-  details.more>summary::-webkit-details-marker{display:none}
-  details.more>summary::before{content:"▸ ";font-size:11px}
-  details.more[open]>summary::before{content:"▾ "}
-
-  .err{border-left:3px solid var(--seal); background:#fdf5f4; padding:11px 13px; font-size:13.5px}
-
-  /* 근거를 확인하지 못한 내용에 대한 경고.
-     별표 본문을 못 받았는데 답변이 그 별표의 수치를 말한 경우 등.
-     담당자가 그냥 지나치면 안 되므로 답변 맨 위에 눈에 띄게 둡니다. */
-  .warnbox{border:1px solid #d9a441; border-left:3px solid #b8791a; background:#fdf8ee;
-           padding:11px 13px; margin-bottom:13px; font-size:13px; line-height:1.65}
-  .warnbox b{color:#8a5a10; display:block; margin-bottom:4px; font-size:13px}
-  .warnbox a{color:#8a5a10; word-break:break-all}
-  .warnbox div+div{margin-top:5px}
-
   /* ── 인쇄 / PDF 저장 ─────────────────────────────────────
      브라우저의 "PDF로 저장" 은 텍스트를 그대로 남깁니다.
      복사가 안 됐다면 화면 캡처였거나 "그림으로 인쇄" 가 켜져 있던 것입니다. */
@@ -376,14 +295,15 @@
     @page{ size:A4; margin:14mm 12mm; }
 
     /* 화면에서만 쓰는 것들은 인쇄에서 제외 */
-    #hammy, .seed, .egs, .lawpick, .tools, .acts, .clarify,
+    #hammy, .seed, .ask, .warn, #steps-wrap, #sec-hist, footer, .egs, .lawpick, .tools, .acts, .clarify,
     #copy, #clearhist, #pdf, .fullbtn, .hist, footer .cav{ display:none !important; }
     textarea, select, button, .think{ display:none !important; }
 
     body{ background:#fff; color:#000; font-size:10.5pt; cursor:auto }
     .wrap{ display:block; min-height:0 }
     .left, .right{ border:none; padding:0; background:#fff }
-    .right{ margin-top:10mm }
+    .top{ background:#fff; color:#000; padding:0 } header .sub, header .sub *{ color:#000 !important }
+    .right{ margin-top:10mm; position:static; max-height:none; overflow:visible }
     header{ border-bottom:1.5pt solid #000; padding:0 0 4mm; margin-bottom:6mm }
 
     /* 접힌 조문도 모두 펼쳐서 인쇄 */
@@ -409,37 +329,34 @@
   }
 </style>
 </head>
-<body class="notranslate">
+<body class="notranslate home">
 
-<header>
-  <h1>법령 조회 도우미</h1>
-  <span class="sub" id="vbadge"></span>
-  <span class="sub">국가법령정보 OPEN API · 답변은 아래 조문 원문만을 근거로 생성됩니다</span>
-</header>
-
-<div class="wrap">
-  <!-- 왼쪽: 질문과 답변 -->
-  <div class="left">
-    <h2>질문</h2>
+<div class="top"><div class="in">
+  <header>
+    <h1><a href="/">법령 조회 도우미</a></h1>
+    <span class="sub" id="vbadge"></span>
+    <span class="sub">법제처 국가법령정보로 지금 시행 중인 조문을 찾아 답합니다</span>
+  </header>
+  <div class="hero">
+    <div><h2>어떤 법이 궁금한가요?</h2><p>평소 말로 물어보면 조문을 찾아 근거와 함께 답합니다.</p></div>
+    <svg viewBox="4 2 56 42" aria-hidden="true"><use href="#hambody"/></svg>
+  </div>
+  <div class="ask">
     <textarea id="q" placeholder="예) 주유소 토양오염도검사에서 우려기준을 넘으면 어떤 절차를 밟아야 하나&#10;(엔터: 조회 · Shift+엔터: 줄 바꿈)"></textarea>
-    <!-- v1.33 — 참고할 법령(선택). 알면 적어 주면 그 법령(시행령·시행규칙 포함) 안에서만 찾습니다. -->
-    <div class="lawpick">
-      <input id="lawpick" autocomplete="off"
-             placeholder="참고할 법령 (선택) — 큰 틀의 법령명을 쉼표로 구분해 최대 3개. 예: 대기환경보전법, 폐기물관리법, 환경영향평가법">
-      <div class="lp-row lp-mode">
-        <label><input type="radio" name="lawmode" value="only" checked> 이 법령에서만 찾기</label>
-        <label><input type="radio" name="lawmode" value="prefer"> 우선 참고 (다른 법령도 함께 검색)</label>
-        <span class="lp-hint">조문 번호(제○조)는 질문에 적어 주세요. 이 칸은 법령 이름만 씁니다.</span>
-      </div>
-      <div class="lp-row lp-eg">
-        <span class="lp-label">예시:</span><span class="lp-names">대기환경보전법 · 물환경보전법 · 토양환경보전법 · 폐기물관리법 · 소음ㆍ진동관리법 · 악취방지법 · 환경영향평가법 · 개인정보 보호법</span>
-      </div>
-    </div>
-    <!-- v1.34 — 앞 질문에 이어서 묻기 (답변이 나온 뒤에만 보임) -->
     <label id="followWrap" class="follow" style="display:none">
       <input type="checkbox" id="follow"> 앞 질문에 이어서 묻기
       <span class="follow-prev" id="followPrev"></span>
     </label>
+    <!-- v1.33 — 참고할 법령(선택). 알면 적어 주면 그 법령(시행령·시행규칙 포함) 안에서만 찾습니다. -->
+    <details class="lawpick">
+      <summary>찾을 법령 직접 지정</summary>
+      <input id="lawpick" autocomplete="off" aria-label="찾을 법령" placeholder="법령 이름을 쉼표로 구분해 3개까지. 예: 대기환경보전법, 폐기물관리법">
+      <div class="lp-row lp-mode">
+        <label><input type="radio" name="lawmode" value="only" checked> 이 법령에서만 찾기</label>
+        <label><input type="radio" name="lawmode" value="prefer"> 다른 법령도 함께 찾기</label>
+        <span class="lp-hint">조문 번호(제○조)는 질문에 적어 주세요.</span>
+      </div>
+    </details>
     <div class="row">
       <select id="target">
         <option value="auto">전체 (법령·고시 + 우리 지역 조례)</option>
@@ -461,44 +378,52 @@
       </div>
       <button id="go"><span id="btnspin" style="display:none">◌ </span><span id="btntext">조문 찾기</span></button>
     </div>
-    <div class="egs">
-      <button class="eg" type="button">주유소 토양오염도검사에서 우려기준을 넘으면 어떤 절차를 밟아야 하나</button>
-      <button class="eg" type="button">특정토양오염관리대상시설 신고는 언제 해야 하나</button>
-      <button class="eg" type="button">토양정밀조사 명령 이행기간과 연장 기준</button>
-      <button class="eg" type="button">오염토양 정화조치 명령을 안 따르면 어떻게 되나</button>
-    </div>
+  </div>
+  <div class="egs">
+    <button class="eg" type="button">4인용 소파 버리려는데 스티커 값 얼마야?</button>
+    <button class="eg" type="button">월세 계약을 1년으로 썼는데 2년 살 수 있어?</button>
+    <button class="eg" type="button">알바 그만두면 마지막 월급은 며칠 안에 받아야 돼?</button>
+    <button class="eg" type="button">주유소 토양오염도검사에서 우려기준을 넘으면 어떤 절차를 밟아야 하나</button>
+  </div>
+  <div class="warn">이름·주민등록번호·연락처 같은 개인정보는 적지 마세요. 답은 이 서버의 AI가 만들고, 질문 문장은 법령을 찾기 위해 법제처로 보냅니다.</div>
+</div></div>
 
-    <div class="warn">민원인 성명·주민등록번호·연락처 등 개인정보는 입력하지 마세요. 답변은 이 PC의 AI가 만들지만, 질문 문장은 법령 검색을 위해 법제처로 전송됩니다.</div>
-
-    <div id="steps-wrap" style="display:none">
+<div class="wrap">
+  <!-- 왼쪽: 답변과 근거 -->
+  <div class="left">
+    <div id="steps-wrap" class="res" style="display:none">
       <h2>처리 과정</h2>
       <div class="steps" id="steps"></div>
       <button class="steps-btn" id="stepsBtn" type="button" aria-controls="steps" style="display:none"></button>
     </div>
-
-    <div id="clarify"></div>
-
-    <h2>근거 조문</h2>
-    <div id="cites"><div class="empty">검색하면 여기에 표시됩니다.</div></div>
-
-        <h2>답변
-      <button class="mini" id="pdf" type="button" style="float:right;margin-top:-3px;margin-left:6px">PDF 저장</button>
-      <button class="mini" id="copy" type="button" style="float:right;margin-top:-3px">복사</button>
-    </h2>
-    <div id="answer" class="empty">질문을 입력하고 조문 찾기를 누르세요.</div>
-    <div id="clarifyAfter"></div>
-
-    <h2>참고 해석례·판례 <span class="sub">비슷한 질의·판결 — 해석 당시 법령 기준이라 현행과 다를 수 있습니다</span></h2>
-    <div id="cases"><div class="empty">검색하면 표시됩니다.</div></div>
-
-    <h2>관련 법령 (조문에 인용된 다른 법)</h2>
-    <div class="refs" id="refs"><div class="empty">검색하면 표시됩니다.</div></div>
-
-    <h2>조회 이력 <button class="mini" id="clearhist" type="button" style="float:right;margin-top:-3px">비우기</button></h2>
-    <div class="hist" id="hist"><div class="empty">아직 없습니다.</div></div>
-
+    <div id="clarify" class="res"></div>
+    <section id="sec-answer" class="res">
+      <h2>답변<span class="sp"></span>
+        <button class="mini" id="copy" type="button">복사</button>
+        <button class="mini" id="pdf" type="button">PDF 저장</button>
+      </h2>
+      <div id="answer" class="empty">질문을 입력하고 조문 찾기를 누르세요.</div>
+      <div id="clarifyAfter"></div>
+    </section>
+    <section id="sec-cites" class="res">
+      <h2>근거 조문</h2>
+      <div id="cites"><div class="empty">검색하면 여기에 표시됩니다.</div></div>
+    </section>
+    <section id="sec-cases" class="res">
+      <h2>참고 해석례·판례 <span class="sub">해석 당시 법령 기준이라 지금 법과 다를 수 있습니다</span></h2>
+      <div id="cases"><div class="empty">검색하면 표시됩니다.</div></div>
+    </section>
+    <section id="sec-refs" class="res">
+      <h2>관련 법령 <span class="sub">조문에 인용된 다른 법</span></h2>
+      <div class="refs" id="refs"><div class="empty">검색하면 표시됩니다.</div></div>
+    </section>
+    <section id="sec-hist">
+      <h2>최근 조회<span class="sp"></span><button class="mini" id="clearhist" type="button">비우기</button></h2>
+      <div class="hist" id="hist"><div class="empty">아직 없습니다.</div></div>
+    </section>
     <footer>
-      <b>무엇으로 만들었나</b>
+      <div class="cav">AI 답변은 틀릴 수 있습니다. 조·항·호 번호와 숫자는 조문 원문과 꼭 대조하세요. 참고용이며 법령의 효력 기준은 관보입니다.</div>
+      <details><summary>무엇으로 만들었나</summary>
       <span class="k">법령 데이터</span> — 법제처 국가법령정보 OPEN API
       (<a href="https://open.law.go.kr" target="_blank" rel="noopener">open.law.go.kr</a>).
       법령·시행령·시행규칙·행정규칙·자치법규를 실시간으로 가져옵니다.<br>
@@ -507,23 +432,19 @@
       <span class="k">설계 참고</span> —
       <a href="https://github.com/ChangooLee/mcp-kr-legislation" target="_blank" rel="noopener">ChangooLee/mcp-kr-legislation</a>
       (법제처 OPEN API를 정리한 오픈소스 MCP 서버, MIT). API 구성과 도구 분류를 참고했습니다.
-
-      <div class="cav">
-        AI 답변은 틀릴 수 있습니다. 특히 조·항·호 번호를 잘못 붙이는 경우가 있으니,
-        오른쪽 조문 원문과 반드시 대조하세요. 이 화면은 참고용이며 법령의 효력 기준은 관보입니다.
-      </div>
+      </details>
     </footer>
   </div>
 
   <!-- 오른쪽: 조문 원문 -->
   <div class="right">
     <h2>조문 원문</h2>
-    <div id="laws"><div class="empty">검색하면 근거 조문이 여기에 표시됩니다. 답변과 반드시 대조하세요.</div></div>
+    <div id="laws"><div class="empty">검색하면 근거 조문이 여기에 표시됩니다. 답변과 꼭 대조하세요.</div></div>
   </div>
 </div>
 
 <svg id="hammy" class="idle" viewBox="0 0 64 54" aria-hidden="true">
-  <g class="body">
+  <g class="body"><g id="hambody">
     <ellipse cx="21" cy="13" rx="6.4" ry="7" fill="#d9b38a"/>
     <ellipse cx="43" cy="13" rx="6.4" ry="7" fill="#d9b38a"/>
     <ellipse cx="21" cy="13.8" rx="3.4" ry="3.9" fill="#e8b7b0"/>
@@ -541,7 +462,7 @@
     <ellipse cx="49" cy="34" rx="3.9" ry="2.8" fill="#f0b9b3" opacity=".55"/>
     <path d="M9 29h9M9 32.5h9M55 29h-9M55 32.5h-9"
           stroke="#c9ab88" stroke-width=".9" stroke-linecap="round"/>
-    <g class="leg">
+    </g><g class="leg">
       <ellipse cx="24" cy="49" rx="4.4" ry="2.7" fill="#d9b38a"/>
       <ellipse cx="40" cy="49" rx="4.4" ry="2.7" fill="#d9b38a"/>
     </g>
@@ -889,6 +810,7 @@ function renderWarnings(ws){
   return `<div class="warnbox"><b>확인되지 않은 근거가 있습니다</b>${rows}</div>`;
 }
 
+const ymd = s => esc(String(s ?? "").replace(/^(\d{4})(\d{2})(\d{2})$/, "$1. $2. $3."));
 function renderAnswer(text){
   let h = esc(text || "");
   h = h.replace(/&lt;!--[\s\S]*?--&gt;/g, "");
@@ -907,6 +829,7 @@ function renderAnswer(text){
                 '<div class="concl"><span class="ansh">결론</span>$1</div>');
   // 나머지 【근거】 / 【설명】 소제목
   h = h.replace(/^【(.+?)】\s*$/gm, '<span class="ansh">$1</span>');
+  h = h.replace(/\s*(<span class="ansh">[^<]*<\/span>)\s*/g, "$1").replace(/\s*<\/div>\s*/, "</div>");      // 소제목 앞뒤 빈 줄은 지움(여백은 CSS 로)
   return h;
 }
 
@@ -1011,7 +934,7 @@ function renderLaws(laws, citedKeys){
     const rest = cited.size ? arts.filter(a => !isHit(a)) : arts;
 
     const seal = l.enforced
-      ? `<span class="seal">시행 ${esc(l.enforced)}${l.promulgation_no ? " · 공포 " + esc(l.promulgation_no) : ""}</span>` + freshBadge(l.enforced)
+      ? `<span class="seal">시행 ${ymd(l.enforced)}${l.promulgation_no ? " · 공포 " + esc(l.promulgation_no) : ""}</span>` + freshBadge(l.enforced)
       : `<span class="seal">시행일 미확인</span>`;
     const lvl = l.level ? `<span class="lvl">${esc(l.level)}</span>` : "";
     const warn = l.warning ? `<div class="art" style="color:var(--seal)">${esc(l.warning)}</div>` : "";
@@ -1039,7 +962,7 @@ function renderLaws(laws, citedKeys){
 
   let html = bps.length ? `<div class="grp">별표</div>` + bps.map(({l, a}) =>
     `<div class="law bpbox"><div class="law-head"><strong>${esc(l.name)}${l.level ? `<span class="lvl">${esc(l.level)}</span>` : ""}</strong>${
-      l.enforced ? `<span class="seal">시행 ${esc(l.enforced)}</span>` : ""}</div><div class="law-body">${articleView(a)}</div></div>`).join("") : "";
+      l.enforced ? `<span class="seal">시행 ${ymd(l.enforced)}</span>` : ""}</div><div class="law-body">${articleView(a)}</div></div>`).join("") : "";
   ["법령","위임 행정규칙","자치법규","조례","해석례","기타"].forEach(g => {
     if(!groups[g]) return;
     const items = groups[g].sort((a,b) =>
@@ -1072,6 +995,7 @@ function renderHistory(){
   $("hist").querySelectorAll("li").forEach(li => li.onclick = () => {
     const h = history[li.dataset.i];
     LIVE_MUTE = true;
+    document.body.classList.remove("home"); scrollTo(0, 0);
     $("q").value = h.q;
     // v1.64 — 지금 질문의 되묻기 양식이 남아 있으면 기록과 섞여 보입니다(먼저 답하고 묻기 양식 포함)
     $("clarify").innerHTML = "";
@@ -1260,7 +1184,7 @@ function previewLaws(laws){
   let n = 0;
   $("laws").innerHTML = '<div class="empty">답을 쓰는 동안 먼저 보여 드리는 조문입니다. 답이 나오면 인용된 조문으로 바뀝니다.</div>'
     + laws.map(l => `<div class="law"><div class="law-head"><strong>${esc(l.name)}${l.level ? `<span class="lvl">${esc(l.level)}</span>` : ""}</strong>`
-      + `<span class="seal">${l.enforced ? "시행 " + esc(l.enforced) : ""}</span></div><div class="law-body">`
+      + `<span class="seal">${l.enforced ? "시행 " + ymd(l.enforced) : ""}</span></div><div class="law-body">`
       + (l.articles || []).map(a => {
           const body = articleView(a);
           const no = a.조문번호 ? `제${a.조문번호}조${a.조문가지번호 ? "의" + a.조문가지번호 : ""} ` : "";
@@ -1332,7 +1256,8 @@ function memoNote(data){
   const t = p && p.same ? `${esc(p.day)}에 쓴 답과 같습니다. 지금 시행 중인 법으로 다시 확인했습니다. ${again}`
     : p ? `${esc(p.day)}에 쓴 답에서 달라졌습니다: ${esc(p.why)}. ${again}`
     : data.memo ? `같은 질문이라 저장해 둔 결과로 답했습니다. ${again}` : "";
-  return t ? `<div class="region-note">${t}</div>` : "";
+  const s = data.similar ? `전에 받은 질문 「${esc(data.similar)}」과 같은 뜻으로 보고 답했습니다. 다른 질문이면 ${again} 를 눌러 주세요. ` : "";
+  return s || t ? `<div class="region-note">${s && t ? s + t.replace(again, "") : s + t}</div>` : "";
 }
 async function ask(skipClarify, extra, round){
   const base = $("q").value.trim();
@@ -1365,6 +1290,7 @@ async function ask(skipClarify, extra, round){
   }
 
   $("go").disabled = true;
+  document.body.classList.remove("home"); document.body.classList.add("busy");
   $("btnspin").style.display = "inline";
   $("btntext").textContent = "조회 중";
   $("answer").className = "";
@@ -1523,6 +1449,7 @@ async function ask(skipClarify, extra, round){
     clearPanels("조회하지 못했습니다.");
   }finally{
     $("go").disabled = false;
+    document.body.classList.remove("busy");
     $("btnspin").style.display = "none";
     $("btntext").textContent = "조문 찾기";
   }
@@ -1712,6 +1639,7 @@ function syncLawChips(){
 }
 if($("lawpick")) $("lawpick").addEventListener("input", syncLawChips);
 syncLawChips();
+if(parseLaws().length) document.querySelector(".lawpick").open = true;
 
 // ── 이력 비우기 ─────────────────────────────────
 $("clearhist").onclick = () => {
@@ -1779,7 +1707,7 @@ $("clearhist").onclick = () => {
 // ★ v1.64 — 화면 판 번호. 서버가 지금 디스크의 index.html 에서 이 값을 읽어 돌려주므로(api_version 의 ui),
 //   다르면 브라우저가 예전 화면을 들고 있는 것입니다. 예전에는 서버 버전(VERSION)과 비교해 v1.50 부터
 //   늘 "파이썬 파일도 교체하세요" 가 빨갛게 떴습니다. index.html 을 바꾸면 이 값을 올리세요.
-const UI_VERSION = "2.10";
+const UI_VERSION = "2.19";
 fetch("/api/version").then(r => r.json()).then(d => {
   if(d.ui && d.ui !== UI_VERSION){
     $("vbadge").innerHTML =

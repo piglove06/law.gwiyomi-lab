@@ -2029,7 +2029,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.18"
+VERSION = "2.19"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -5267,6 +5267,11 @@ def _ask_logged(req: AskRequest, progress: list):
     sess = applog.begin((req.question.strip(), req.target), req.question.strip(),
                         req.round, req.answered or "", req.note or "")
     try:
+        _uq = req.question
+        ai_client.llm_memo.begin(req.fresh)
+        _sq = answer_cache.similar(req, progress)         # 글자는 달라도 뜻이 같은 지난 질문이 있으면 그 질문으로 답함(v2.19)
+        if _sq:
+            req.question = _sq
         _ak = answer_cache._qkey(req)                     # 처리하는 동안 질문·법령이 바뀔 수 있어 먼저 만들어 둠
         _old = answer_cache.before(req, progress)
         _laws0, _mode0 = list(getattr(req, "laws", None) or []), getattr(req, "laws_mode", "")
@@ -5282,6 +5287,9 @@ def _ask_logged(req: AskRequest, progress: list):
         req.question = _q0
         _scope_note(req, result)
         answer_cache.after(req, _ak, result, _old)
+        req.question = _uq
+        if _sq and isinstance(result, dict):
+            result["similar"] = _sq
     except Exception as e:
         applog.end(sess, error=f"{type(e).__name__}: {e}")
         raise

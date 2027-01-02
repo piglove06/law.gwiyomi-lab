@@ -4121,6 +4121,30 @@ class TestSavedAnswerFirst(unittest.TestCase):
                     m._DB.close()
 
 
+class V219Tests(unittest.TestCase):
+    def test_same_meaning_question(self):
+        import tempfile
+        m, c = ai_client.llm_memo, answer_cache
+        keep = (m.PATH, m.MODE, m._DB, c.enabled, ai_client.call_json)
+        asked = []
+        try:
+            m.PATH, m.MODE, m._DB, c.enabled = os.path.join(tempfile.mkdtemp(), "m.db"), "on", None, lambda: True
+            ai_client.call_json = lambda p, *a, **k: (asked.append(p), ({"diff": "", "same": "얼마짜리" in p.split("[새 질문]")[1]}, ""))[1]
+            R = lambda q, **k: main.AskRequest(question=q, **k)                                   # noqa: E731
+            ok = {"answer": "【결론】\n8,000원", "laws": [{"name": "조례"}]}
+            c.after(R("4인용 소파 버리려는데 스티커 값 얼마야?"), "k1", dict(ok), None)
+            self.assertEqual(c.similar(R("4인용 소파 버리는데 스티커 얼마짜리 붙여?"), []), "4인용 소파 버리려는데 스티커 값 얼마야?")
+            n = len(asked)
+            self.assertEqual(c.similar(R("2인용 소파 버리는데 스티커 얼마짜리 붙여?"), []), "")         # 숫자가 다르면 묻지도 않음
+            self.assertEqual(len(asked), n)
+            self.assertEqual(c.similar(R("4인용 소파 버리는데 스티커 얼마짜리 붙여?", region="경기도 수원시"), []), "")
+            self.assertEqual(c.similar(R("4인용 소파 버리는데 스티커 얼마짜리 붙여?", fresh=True), []), "")
+            self.assertEqual(c.similar(R("4인용 소파 버리려는데 스티커 어디서 사?"), []), "")
+            c.after(R("010-1234-5678 로 연락 주세요 소파 스티커 얼마야?"), "k2", dict(ok), None)          # 연락처가 든 질문은 남에게 쓰지 않음
+            self.assertEqual(len(m.asked(c._scope(R("x")), 10)), 1)
+        finally:
+            m.PATH, m.MODE, m._DB, c.enabled, ai_client.call_json = keep
+
 if __name__ == "__main__":
     res = unittest.main(exit=False, verbosity=1, warnings="ignore").result
     sys.exit(0 if res.wasSuccessful() else 1)
