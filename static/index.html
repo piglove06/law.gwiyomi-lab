@@ -262,41 +262,34 @@
   footer summary{cursor:pointer; color:var(--accent); font-weight:600; min-height:32px}
   @media (max-width:600px){ .ask{padding:14px} #go{width:100%} .row select{flex:1 1 140px} .concl{padding:16px; font-size:17.5px} .right{padding:14px} body.home .hero{align-items:flex-end} .hero svg{margin:0 0 -2px; width:96px} }
 
-  /* 햄스터 길잡이 — 앉은 모습(.bob)과 네 발로 걷는 모습(.walk)을 상태에 따라 바꿔 보임 */
-  #hammy{position:fixed;bottom:2px;left:40px;width:104px;height:104px;z-index:40;overflow:visible;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+  /* 햄스터 길잡이 — 그림은 static/ham/*.webp. 앉은 모습(.bob)과 네 발로 걷는 모습(.walk)을 상태에 따라 바꿔 보임 */
+  #hammy{position:fixed;bottom:4px;left:40px;width:112px;height:111px;z-index:40;overflow:visible;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
   #hammy:focus{outline:none} #hammy:focus-visible{outline:3px solid var(--warm);outline-offset:2px;border-radius:20px}
-  #hammy *{transform-box:fill-box}
   #hammy.idle .walk,#hammy.happy .walk,#hammy.talk .walk,#hammy.eat .walk{display:none} #hammy:not(.idle):not(.happy):not(.talk):not(.eat) .bob{display:none}
-  #hammy .face,#hammy .trot,#hammy .jump{transform-box:view-box}
-  #hammy .face{transform-origin:100px 100px} #hammy.flip .face{transform:scaleX(-1)}
-  #hammy .trot{transform-origin:100px 192px;animation:trot .34s ease-in-out infinite}
-  #hammy .leg{transform-origin:50% 0;animation:paw .68s linear infinite} #hammy .leg.b{animation-delay:-.34s}
-  #hammy .jump{transform-origin:100px 190px;animation:breathe 2.8s ease-in-out infinite}
-  .ear{transform-box:fill-box;transform-origin:50% 85%;animation:ear 4.6s ease-in-out infinite} .ear.r{animation-delay:.12s}
-  .eye{transform-box:fill-box;transform-origin:50% 55%;animation:blink 4.2s infinite}
-  #heroham{animation:peek 3.4s ease-in-out infinite;transform-origin:50% 100%} @keyframes peek{0%,100%{transform:none}50%{transform:translateY(3px) scale(1.01,.985)}}
-  #hammy .eye{animation-duration:3.7s}
-  #hammy .arm{transform-origin:20% 15%} #hammy .arm.r{transform-origin:80% 15%}
-  /* 먹을수록 볼이 빵빵해짐(--ch 0~1, 다섯 개면 꽉 참) */
-  #hammy .cheek,#hammy .blush{transition:transform .5s cubic-bezier(.3,1.7,.5,1)}
-  #hammy .cheek{transform:scale(calc(1 + var(--ch,0)*.3),calc(1 + var(--ch,0)*.26))} #hammy .cheek.l{transform-origin:100% 35%} #hammy .cheek.r{transform-origin:0 35%}
-  #hammy .blush.l{transform:translate(calc(var(--ch,0)*-14px),calc(var(--ch,0)*4px))} #hammy .blush.r{transform:translate(calc(var(--ch,0)*14px),calc(var(--ch,0)*4px))}
-  #hammy .walk .blush.r{transform:translate(calc(var(--ch,0)*7px),calc(var(--ch,0)*3px))}
+  #hammy g{transform-box:view-box}
+  #hammy .face{transform-origin:274px 272px} #hammy.flip .face{transform:scaleX(-1)}
+  #hammy .trot{transform-origin:274px 530px;animation:trot .32s ease-in-out infinite}
+  #hammy .leg{animation:stepA .64s linear infinite}
+  #hammy .leg.hn{transform-origin:45px 470px} #hammy .leg.fn{transform-origin:294px 440px;animation-name:stepB}
+  #hammy .leg.ff{transform-origin:396px 438px;animation-name:stepC} #hammy .leg.hf{animation-name:slide;animation-delay:-.32s}
+  #hammy .jump{transform-origin:274px 530px;animation:breathe 2.8s ease-in-out infinite}
+  .lid{opacity:0;animation:blink 4.4s infinite} #hammy .lid{animation-duration:3.7s}
+  #hammy .grin{opacity:0} #hammy.happy .grin{opacity:1}
+  #hammy.nap .lid{opacity:1;animation:none} #hammy.nap .jump{animation-duration:4.4s}
   #hammy.eat .jump{animation:munch .17s ease-in-out infinite alternate} #hammy.talk .jump{animation:munch .3s ease-in-out infinite alternate}
-  #hammy.talk .seed{opacity:1}
-  #hammy.happy .jump{animation:hop .76s cubic-bezier(.3,.1,.3,1)} #hammy.happy .bob .shade{animation:shade .76s ease-in-out}
-  #hammy.happy .arm.l{animation:cheerl .76s ease-in-out} #hammy.happy .arm.r{animation:cheerr .76s ease-in-out}
-  #hammy.happy .grin{opacity:1} #hammy.happy .smile{opacity:0}
-  #hammy.nap .open{opacity:0} #hammy.nap .shut{opacity:1} #hammy.nap .jump{animation-duration:4.4s}
-  @keyframes trot{0%,100%{transform:scale(1.015,.985)}50%{transform:translateY(-5px) scale(.992,1.012)}}
-  @keyframes paw{0%{transform:translateX(7px)}52%{transform:translateX(-8px)}76%{transform:translate(0,-8px)}100%{transform:translateX(7px)}}
-  @keyframes breathe{0%,100%{transform:none}50%{transform:scale(1.018,.978)}}
-  @keyframes munch{from{transform:none}to{transform:scale(1.012,.982)}}
-  @keyframes blink{0%,95%,100%{transform:none}97.5%{transform:scaleY(.08)}}
-  @keyframes ear{0%,88%,100%{transform:none}92%{transform:rotate(8deg)}96%{transform:rotate(-4deg)}}
-  @keyframes hop{0%,100%{transform:none}13%{transform:scale(1.1,.85)}46%{transform:translateY(-44px) scale(.96,1.05)}80%{transform:scale(1.07,.91)}90%{transform:scale(.99,1.015)}}
-  @keyframes shade{46%{transform:scale(.72);opacity:.6}} #hammy .shade{transform-origin:50% 50%}
-  @keyframes cheerl{18%,78%{transform:translate(-14px,-10px) rotate(118deg)}} @keyframes cheerr{18%,78%{transform:translate(14px,-10px) rotate(-118deg)}}
+  #hammy.happy .jump{animation:hop .76s cubic-bezier(.3,.1,.3,1)} #hammy.happy .bob .shade{animation:shade .76s ease-in-out} #hammy .shade{transform-box:fill-box;transform-origin:50% 50%}
+  #heroham{overflow:visible;animation:peek 3.4s ease-in-out infinite;transform-origin:50% 100%}
+  @keyframes peek{0%,100%{transform:none}50%{transform:translateY(3px) scale(1.01,.985)}}
+  @keyframes trot{0%,100%{transform:scale(1.012,.988)}50%{transform:translateY(-9px) scale(.994,1.01)}}
+  @keyframes stepA{0%{transform:rotate(-12deg)}55%{transform:rotate(12deg)}78%{transform:translateY(-14px) rotate(3deg)}100%{transform:rotate(-12deg)}}
+  @keyframes stepB{0%{transform:rotate(11deg)}28%{transform:translateY(-12px) rotate(-2deg)}50%{transform:rotate(-12deg)}100%{transform:rotate(11deg)}}
+  @keyframes stepC{0%{transform:rotate(-7deg)}55%{transform:rotate(8deg)}78%{transform:translateY(-9px) rotate(2deg)}100%{transform:rotate(-7deg)}}
+  @keyframes slide{0%{transform:translateX(16px)}55%{transform:translateX(-18px)}78%{transform:translate(0,-8px)}100%{transform:translateX(16px)}}
+  @keyframes breathe{0%,100%{transform:none}50%{transform:scale(1.014,.982)}}
+  @keyframes munch{from{transform:none}to{transform:scale(1.012,.984)}}
+  @keyframes blink{0%,95.5%,98.8%,100%{opacity:0}96.2%,98.2%{opacity:1}}
+  @keyframes hop{0%,100%{transform:none}13%{transform:scale(1.09,.87)}46%{transform:translateY(-118px) scale(.97,1.04)}80%{transform:scale(1.06,.92)}90%{transform:scale(.99,1.012)}}
+  @keyframes shade{46%{transform:scale(.72);opacity:.6}}
   .food{position:fixed;bottom:6px;z-index:41;font-size:23px;line-height:1;pointer-events:none;animation:drop .62s cubic-bezier(.4,0,.8,1)}
   .food.held{animation:bite 1.5s steps(4,end) forwards}
   @keyframes drop{0%{transform:translate(var(--fx),-84px) rotate(-60deg);animation-timing-function:ease-out}30%{transform:translate(calc(var(--fx)*.65),-122px) rotate(60deg);animation-timing-function:ease-in}78%{transform:translate(0,0) rotate(300deg)}88%{transform:translate(0,-9px) rotate(340deg)}100%{transform:none}}
@@ -304,8 +297,8 @@
 
   /* 햄스터와 대화 — 노란 말풍선 */
   #hamtip,#hamchat{position:fixed;z-index:41;background:#fff8d2;color:#2a2418;border:1.5px solid #6b5a2c;border-radius:16px}
-  #hamtip{max-width:calc(100vw - 24px);bottom:116px;padding:9px 14px;font-size:14.5px;font-weight:600;cursor:pointer}
-  #hamchat{bottom:120px;left:16px;width:min(372px,calc(100vw - 32px));max-height:min(540px,calc(100dvh - 138px));display:flex;flex-direction:column;box-shadow:0 12px 34px rgba(30,24,5,.24)}
+  #hamtip{max-width:calc(100vw - 24px);bottom:126px;padding:9px 14px;font-size:14.5px;font-weight:600;cursor:pointer}
+  #hamchat{bottom:128px;left:16px;width:min(372px,calc(100vw - 32px));max-height:min(540px,calc(100dvh - 146px));display:flex;flex-direction:column;box-shadow:0 12px 34px rgba(30,24,5,.24)}
   #hamtip::after,#hamchat::after{content:"";position:absolute;bottom:-9px;left:var(--tail,40px);width:15px;height:15px;background:#fff8d2;border:solid #6b5a2c;border-width:0 1.5px 1.5px 0;transform:rotate(45deg) skew(8deg,8deg)}
   .hc-top{display:flex;align-items:center;gap:8px;padding:11px 10px 8px 16px}
   .hc-face{width:44px;height:34px;overflow:hidden}
@@ -319,6 +312,7 @@
   .hc-log{flex:1;min-height:110px;overflow-y:auto;padding:4px 14px 8px;display:flex;flex-direction:column;gap:8px;font-size:15px;line-height:1.55}
   .hc-log div{max-width:88%;padding:8px 12px;border-radius:13px;white-space:pre-wrap;overflow-wrap:anywhere}
   .hc-log .h{background:#fff;align-self:flex-start;border-bottom-left-radius:4px}
+  .hc-log .w::after{content:"…";display:inline-block;animation:dot 1.2s steps(4,end) infinite;overflow:hidden;vertical-align:bottom;width:1em} @keyframes dot{from{width:0}}
   .hc-log .m{background:var(--accent);color:#fff;align-self:flex-end;border-bottom-right-radius:4px}
   .hc-log img{display:block;max-width:100%;max-height:150px;border-radius:8px;margin-bottom:4px}
   .hc-log button{display:block;margin-top:8px}
@@ -329,8 +323,8 @@
   #hamchat .pic{background:#f5eab3;color:#5b4d22;padding:0 11px;min-height:40px} #hamchat .go{min-height:40px}
   .hc-pre{display:flex;align-items:center;gap:8px;padding:0 14px;font-size:13px} .hc-pre img{height:46px;border-radius:7px}
   .hc-note{padding:0 16px 12px;font-size:13px;color:#77673c}
-  @media (prefers-reduced-motion:reduce){ #hammy *,.food,.ear,.eye,#heroham{animation:none !important} }
-  @media (max-width:600px){ #hammy{width:84px;height:84px} #hamchat{bottom:98px;left:8px;width:calc(100vw - 16px);max-height:calc(100dvh - 112px)} #hamtip{bottom:94px} }
+  @media (prefers-reduced-motion:reduce){ #hammy *,.food,.lid,#heroham{animation:none !important} }
+  @media (max-width:600px){ #hammy{width:92px;height:91px} #hamchat{bottom:106px;left:8px;width:calc(100vw - 16px);max-height:calc(100dvh - 120px)} #hamtip{bottom:104px} }
 
   /* ── 인쇄 / PDF 저장 ─────────────────────────────────────
      브라우저의 "PDF로 저장" 은 텍스트를 그대로 남깁니다.
@@ -385,7 +379,7 @@
   </header>
   <div class="hero">
     <div><h2>어떤 법이 궁금한가요?</h2><p>평소 말로 물어보면 조문을 찾아 근거와 함께 답합니다.</p></div>
-    <svg id="heroham" viewBox="12 14 176 106" aria-hidden="true"><use href="#hamfront"/></svg>
+    <svg id="heroham" viewBox="48 0 452 268" aria-hidden="true"><image href="/static/ham/sit.webp?4" width="548" height="544"/><image class="lid" href="/static/ham/sit_lid.webp?4" width="548" height="544"/></svg>
   </div>
   <div class="ask">
     <textarea id="q" placeholder="예) 주유소 토양오염도검사에서 우려기준을 넘으면 어떤 절차를 밟아야 하나&#10;(엔터: 조회 · Shift+엔터: 줄 바꿈)"></textarea>
@@ -489,80 +483,19 @@
   </div>
 </div>
 
-<svg id="hammy" class="idle" viewBox="0 0 200 200" role="button" tabindex="0" aria-label="햄스터 길잡이에게 먹이 주기">
-<defs>
- <radialGradient id="gFur" cx=".5" cy=".2" r=".9"><stop offset="0" stop-color="#ffd591"/><stop offset=".42" stop-color="#f9b85f"/><stop offset=".8" stop-color="#ec9a3f"/><stop offset="1" stop-color="#d98430"/></radialGradient>
- <radialGradient id="gFurS" cx=".46" cy=".14" r=".95"><stop offset="0" stop-color="#ffd591"/><stop offset=".42" stop-color="#f9b85f"/><stop offset=".8" stop-color="#ec9a3f"/><stop offset="1" stop-color="#d98430"/></radialGradient>
- <radialGradient id="gIv" cx=".5" cy=".3" r=".8"><stop offset="0" stop-color="#fffdf8"/><stop offset=".6" stop-color="#fff5e4"/><stop offset="1" stop-color="#f6dfbd"/></radialGradient>
- <linearGradient id="gBel" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fffaf0"/><stop offset=".6" stop-color="#fdefd8"/><stop offset="1" stop-color="#eecfa2"/></linearGradient>
- <radialGradient id="gEar" cx=".5" cy=".62" r=".62"><stop offset="0" stop-color="#ffb9b4"/><stop offset=".75" stop-color="#f99d98"/><stop offset="1" stop-color="#ee8a80"/></radialGradient>
- <radialGradient id="gEye" cx=".5" cy=".78" r=".75"><stop offset="0" stop-color="#7a4a2c"/><stop offset=".45" stop-color="#33211a"/><stop offset="1" stop-color="#170f0c"/></radialGradient>
- <radialGradient id="gBl"><stop offset="0" stop-color="#ff8f8a" stop-opacity=".72"/><stop offset=".55" stop-color="#ff9d96" stop-opacity=".4"/><stop offset="1" stop-color="#ffa79f" stop-opacity="0"/></radialGradient>
- <radialGradient id="gPaw" cx=".45" cy=".25" r=".8"><stop offset="0" stop-color="#ffcfc6"/><stop offset=".7" stop-color="#f9ada2"/><stop offset="1" stop-color="#e98f84"/></radialGradient>
- <radialGradient id="gSh"><stop offset="0" stop-color="#5b3a14" stop-opacity=".3"/><stop offset=".6" stop-color="#5b3a14" stop-opacity=".13"/><stop offset="1" stop-color="#5b3a14" stop-opacity="0"/></radialGradient>
- <radialGradient id="gHi"><stop offset="0" stop-color="#fff3d6" stop-opacity=".75"/><stop offset="1" stop-color="#fff3d6" stop-opacity="0"/></radialGradient>
- <radialGradient id="gUnd"><stop offset="0" stop-color="#a85d20" stop-opacity=".42"/><stop offset=".55" stop-color="#a85d20" stop-opacity=".2"/><stop offset="1" stop-color="#a85d20" stop-opacity="0"/></radialGradient><radialGradient id="gTh" cx=".42" cy=".3" r=".7"><stop offset="0" stop-color="#ffcb80"/><stop offset=".55" stop-color="#f8b45a" stop-opacity=".5"/><stop offset="1" stop-color="#ee9f45" stop-opacity="0"/></radialGradient>
-<linearGradient id="gLeg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff0d8" stop-opacity="0"/><stop offset=".45" stop-color="#ffefd6"/><stop offset="1" stop-color="#f6dcb6"/></linearGradient>
-</defs>
-<g class="walk"><g class="face"><ellipse class="shade" cx="99" cy="194" rx="96" ry="9" fill="url(#gSh)"/><g class="trot"><g transform="translate(-19 0)">
-<clipPath id="cS"><path d="M25 142C15 103 38 68 80 62C93 60 104 60 113 61C127 46 146 38 164 40C191 43 210 61 213 86C226 95 228 117 215 130C211 135 205 139 198 141C187 168 152 185 106 185C58 185 32 171 25 142Z"/></clipPath>
-<path d="M25 137c-8-4-14 0-13 7s10 8 16 4z" fill="#ffd0c2"/>
-<g class="leg far a"><path d="M78 166h22v14H78z" fill="#dca05c"/><ellipse cx="92" cy="186" rx="15" ry="8" fill="#e6958a"/></g>
-<g class="leg far b"><path d="M156 160h18v18h-18z" fill="#e8c698"/><ellipse cx="168" cy="184" rx="13.5" ry="7.8" fill="#e6958a"/></g>
-<g class="ear r"><circle cx="190" cy="48" r="16.5" fill="#dc8c37"/><circle cx="189.5" cy="48" r="15" fill="#eda24a"/><ellipse cx="188.5" cy="50.5" rx="8.8" ry="9.8" fill="url(#gEar)"/></g>
-<g class="ear l"><circle cx="128" cy="50" r="18.5" fill="#e0913a"/><circle cx="128" cy="49" r="17" fill="#f3aa50"/><circle cx="129.5" cy="52" r="11" fill="url(#gEar)"/></g>
-<path d="M25 142C15 103 38 68 80 62C93 60 104 60 113 61C127 46 146 38 164 40C191 43 210 61 213 86C226 95 228 117 215 130C211 135 205 139 198 141C187 168 152 185 106 185C58 185 32 171 25 142Z" fill="url(#gFurS)"/>
-<g clip-path="url(#cS)">
- <path d="M10 166C34 170 46 164 66 166C88 168 102 160 114 148C126 136 142 134 160 134L204 130V190H0Z" fill="url(#gBel)"/>
- <ellipse cx="66" cy="76" rx="40" ry="15" fill="url(#gHi)"/><ellipse cx="162" cy="55" rx="34" ry="13" fill="url(#gHi)"/>
- <ellipse cx="116" cy="118" rx="26" ry="44" fill="url(#gUnd)" opacity=".7"/>
- <ellipse cx="160" cy="143" rx="62" ry="16" fill="url(#gUnd)"/>
- <ellipse cx="60" cy="142" rx="37" ry="36" fill="url(#gTh)"/>
-</g>
-<path d="M153 41c1-6 4-9 8-11-1 4-.5 6 1 8 2-3 5-5 9-5-2 3-3 5-3 9z" fill="#f9bd68"/>
-<g class="cheek r"><path d="M180 104C184 86 198 88 208 91C221 95 226 108 220 120C214 132 200 138 190 136C182 132 180 122 180 112Z" fill="url(#gIv)"/></g>
-<g class="cheek l"><path d="M180 104C173 86 155 88 137 91C117 94 108 106 112 119C116 134 136 142 156 140C172 138 181 130 181 116Z" fill="url(#gIv)"/></g>
-<ellipse cx="180" cy="112" rx="21" ry="19" fill="#fffbf3"/>
-<path d="M170 49C177 49 182 60 182 73C182 83 181 90 178 96C172 90 168 83 166 73C164 61 165 49 170 49Z" fill="#fff8ec"/>
-<g class="blush l"><ellipse cx="131" cy="116" rx="16" ry="11.5" fill="url(#gBl)"/></g><g class="blush r"><ellipse cx="213" cy="114" rx="10" ry="10" fill="url(#gBl)"/></g>
-<g class="open"><g class="eye l"><ellipse cx="152" cy="90" rx="12.5" ry="14" fill="url(#gEye)"/><circle cx="156.0" cy="84.8" r="4.5" fill="#fff"/><circle cx="147.4" cy="94.8" r="2.1" fill="#fff" opacity=".9"/><path d="M146.3 99.0q5.7 3.5 11.5 0" stroke="#c98a5a" stroke-width="1.8" fill="none" stroke-linecap="round" opacity=".65"/></g><g class="eye r"><ellipse cx="201" cy="89" rx="10.3" ry="13.2" fill="url(#gEye)"/><circle cx="204.3" cy="84.7" r="3.7" fill="#fff"/><circle cx="197.2" cy="92.9" r="1.7" fill="#fff" opacity=".9"/><path d="M196.3 96.4q4.7 2.9 9.4 0" stroke="#c98a5a" stroke-width="1.5" fill="none" stroke-linecap="round" opacity=".65"/></g></g>
-<path d="M176 102.5c0-2.5 2.5-3.5 5.3-3.5s5.2 1 5.2 3.5c0 3-2.8 5.3-5.2 5.3s-5.3-2.3-5.3-5.3z" fill="#f0807a"/><ellipse cx="180" cy="101.5" rx="2" ry="1.1" fill="#ffd0cb"/>
-<path d="M181.5 108v3.2M181.5 111.2c-1.5 4.8-8.3 5.3-11.3 1M181.5 111.2c1.3 4.6 7.3 5 10 1" fill="none" stroke="#8a4f36" stroke-width="2.5" stroke-linecap="round"/>
-<path d="M120 108l-14-4M119 116l-15 1" stroke="#d6ab7c" stroke-width="1.5" stroke-linecap="round" opacity=".75"/>
-<g class="leg near b"><path d="M42 166C44 158 76 158 78 167L76 182H46Z" fill="url(#gLeg)"/><ellipse cx="65" cy="187" rx="19" ry="9" fill="url(#gPaw)"/><path d="M71 189.5v4M78 188v3.6" stroke="#dd8479" stroke-width="2.1" stroke-linecap="round"/></g>
-<g class="leg near a"><path d="M128 166C129 158 150 158 151 166L150 181H130Z" fill="url(#gLeg)"/><ellipse cx="144" cy="187" rx="16" ry="8.6" fill="url(#gPaw)"/><path d="M149.5 189.5v3.8M155.5 188v3.4" stroke="#dd8479" stroke-width="2.1" stroke-linecap="round"/></g>
-</g></g></g></g>
-<g class="bob"><ellipse class="shade" cx="100" cy="193" rx="84" ry="9" fill="url(#gSh)"/><g class="jump"><g id="hamfront">
-<clipPath id="cF"><path d="M100 30C130 30 151 43 159 65C174 73 181 94 172 111C178 123 181 137 179 150C176 174 146 186 100 186C54 186 24 174 21 150C19 137 22 123 28 111C19 94 26 73 41 65C49 43 70 30 100 30Z"/></clipPath>
-<g class="ear l"><circle cx="50" cy="44" r="19" fill="#e0913a"/><circle cx="50" cy="43" r="17.5" fill="#f3aa50"/><circle cx="51.5" cy="46" r="11.5" fill="url(#gEar)"/></g>
-<g class="ear r"><circle cx="150" cy="44" r="19" fill="#e0913a"/><circle cx="150" cy="43" r="17.5" fill="#f3aa50"/><circle cx="148.5" cy="46" r="11.5" fill="url(#gEar)"/></g>
-<g class="foot l"><ellipse cx="66" cy="183" rx="21" ry="10.5" fill="url(#gPaw)"/><path d="M56 186v4.5M65 187.5v4.5M74 186.5v4.5" stroke="#dd8479" stroke-width="2.2" stroke-linecap="round"/></g>
-<g class="foot r"><ellipse cx="134" cy="183" rx="21" ry="10.5" fill="url(#gPaw)"/><path d="M126 186.5v4.5M135 187.5v4.5M144 186v4.5" stroke="#dd8479" stroke-width="2.2" stroke-linecap="round"/></g>
-<path d="M100 30C130 30 151 43 159 65C174 73 181 94 172 111C178 123 181 137 179 150C176 174 146 186 100 186C54 186 24 174 21 150C19 137 22 123 28 111C19 94 26 73 41 65C49 43 70 30 100 30Z" fill="url(#gFur)"/>
-<g clip-path="url(#cF)">
- <ellipse cx="100" cy="163" rx="55" ry="45" fill="url(#gBel)"/>
- <ellipse cx="100" cy="134" rx="84" ry="19" fill="url(#gUnd)"/>
- <ellipse cx="100" cy="46" rx="44" ry="16" fill="url(#gHi)"/>
-</g>
-<path d="M92 31c1-6 4-9 8-11-1 4-.5 6 1 8 2-3 5-5 9-5-2 3-3 5-3 9z" fill="#f9bd68"/>
-<g class="cheek l"><path d="M100 98C94 78 74 82 54 84C32 86 20 98 23 113C26 130 48 138 70 136C88 134 100 126 100 112Z" fill="url(#gIv)"/></g>
-<g class="cheek r"><path d="M100 98C106 78 126 82 146 84C168 86 180 98 177 113C174 130 152 138 130 136C112 134 100 126 100 112Z" fill="url(#gIv)"/></g>
-<ellipse cx="100" cy="108" rx="24" ry="21" fill="#fffbf3"/>
-<path d="M100 40C106 40 110 52 108.5 66C107.5 76 105 84 100 90C95 84 92.5 76 91.5 66C90 52 94 40 100 40Z" fill="#fff8ec"/>
-<g class="blush l"><ellipse cx="45" cy="110" rx="17" ry="12" fill="url(#gBl)"/></g><g class="blush r"><ellipse cx="155" cy="110" rx="17" ry="12" fill="url(#gBl)"/></g>
-<g class="open"><g class="eye l"><ellipse cx="69" cy="84" rx="12.5" ry="14" fill="url(#gEye)"/><circle cx="73.0" cy="78.8" r="4.5" fill="#fff"/><circle cx="64.4" cy="88.8" r="2.1" fill="#fff" opacity=".9"/><path d="M63.3 93.0q5.7 3.5 11.5 0" stroke="#c98a5a" stroke-width="1.8" fill="none" stroke-linecap="round" opacity=".65"/></g><g class="eye r"><ellipse cx="131" cy="84" rx="12.5" ry="14" fill="url(#gEye)"/><circle cx="135.0" cy="78.8" r="4.5" fill="#fff"/><circle cx="126.4" cy="88.8" r="2.1" fill="#fff" opacity=".9"/><path d="M125.3 93.0q5.7 3.5 11.5 0" stroke="#c98a5a" stroke-width="1.8" fill="none" stroke-linecap="round" opacity=".65"/></g></g><g class="shut" opacity="0"><path d="M58 86q11 8.25 22 0" fill="none" stroke="#3a2619" stroke-width="3.2" stroke-linecap="round"/><path d="M120 86q11 8.25 22 0" fill="none" stroke="#3a2619" stroke-width="3.2" stroke-linecap="round"/></g>
-<path d="M94.5 98.5C94.5 96 97 95 100 95s5.5 1 5.5 3.5c0 3-3 5.5-5.5 5.5s-5.5-2.5-5.5-5.5z" fill="#f0807a"/><ellipse cx="98.5" cy="97.5" rx="2" ry="1.1" fill="#ffd0cb"/>
-<path class="smile" d="M100 104v3.5M100 107.5c-1.5 5-8.5 5.5-11.5 1M100 107.5c1.5 5 8.5 5.5 11.5 1" fill="none" stroke="#8a4f36" stroke-width="2.5" stroke-linecap="round"/>
-<g class="grin" opacity="0"><path d="M88.5 108C94 111 106 111 111.5 108C111.5 118 107 123.5 100 123.5S88.5 118 88.5 108Z" fill="#9c3f3a"/><path d="M93 118.5c3.5-3 10.5-3 14 0-1.5 3.2-4 5-7 5s-5.5-1.8-7-5z" fill="#ff9a95"/></g>
-<path d="M36 102l-15-4M35 110l-16 1M164 102l15-4M165 110l16 1" stroke="#d6ab7c" stroke-width="1.5" stroke-linecap="round" opacity=".75"/>
-<g class="seed" opacity="0"><path d="M100 128c9 7 10 19 0 27-10-8-9-20 0-27z" fill="#4a3d36"/><path d="M100 133v17M95.5 138v9M104.5 138v9" stroke="#e9dccb" stroke-width="2" stroke-linecap="round"/></g>
-<g class="arm l"><path d="M58 134C60 126 72 126 78 132L89 142C93 147 88 154 81 152C70 150 58 146 58 134Z" fill="#f6b25b" stroke="#db8c38" stroke-width="1.4" stroke-opacity=".55"/><ellipse cx="86" cy="147" rx="8.5" ry="7.5" fill="url(#gPaw)"/><path d="M90.5 144l2.5-1M92 148h2.8M90.5 151.5l2.3 1.2" stroke="#dd8479" stroke-width="1.7" stroke-linecap="round"/></g>
-<g class="arm r"><path d="M142 134C140 126 128 126 122 132L111 142C107 147 112 154 119 152C130 150 142 146 142 134Z" fill="#f6b25b" stroke="#db8c38" stroke-width="1.4" stroke-opacity=".55"/><ellipse cx="114" cy="147" rx="8.5" ry="7.5" fill="url(#gPaw)"/><path d="M109.5 144l-2.5-1M108 148h-2.8M109.5 151.5l-2.3 1.2" stroke="#dd8479" stroke-width="1.7" stroke-linecap="round"/></g>
-</g></g></g>
+<svg id="hammy" class="idle" viewBox="0 0 548 544" role="button" tabindex="0" aria-label="햄스터 길잡이에게 먹이 주기">
+  <defs><radialGradient id="gSh"><stop offset="0" stop-color="#5b3a14" stop-opacity=".3"/><stop offset=".6" stop-color="#5b3a14" stop-opacity=".13"/><stop offset="1" stop-color="#5b3a14" stop-opacity="0"/></radialGradient></defs>
+  <g class="walk"><g class="face"><ellipse class="shade" cx="270" cy="532" rx="235" ry="20" fill="url(#gSh)"/><g class="trot">
+    <g class="leg hf"><image href="/static/ham/leg_hf.webp?4" x="-20" y="122" width="592" height="424"/></g><g class="leg ff"><image href="/static/ham/leg_ff.webp?4" x="-20" y="122" width="592" height="424"/></g><g class="leg hn"><image href="/static/ham/leg_hn.webp?4" x="-20" y="122" width="592" height="424"/></g>
+    <image class="lv" href="/static/ham/walk0.webp?4" x="-20" y="122" width="592" height="424"/><g class="leg fn"><image href="/static/ham/leg_fn.webp?4" x="-20" y="122" width="592" height="424"/></g><image class="lid" href="/static/ham/walk_lid.webp?4" x="-20" y="122" width="592" height="424"/>
+  </g></g></g>
+  <g class="bob"><ellipse class="shade" cx="274" cy="532" rx="195" ry="20" fill="url(#gSh)"/><g class="jump">
+    <image class="lv" href="/static/ham/sit0.webp?4" x="0" y="0" width="548" height="544"/><image class="grin" href="/static/ham/sit_mouth.webp?4" x="0" y="0" width="548" height="544"/><image class="lid" href="/static/ham/sit_lid.webp?4" x="0" y="0" width="548" height="544"/>
+  </g></g>
 </svg>
 <div id="hamtip" style="display:none">궁금한 게 있으면 저를 눌러 보세요!</div>
 <div id="hamchat" role="dialog" aria-label="햄스터 길잡이와 대화" style="display:none">
-  <div class="hc-top"><svg class="hc-face" viewBox="14 20 172 130" aria-hidden="true"><use href="#hamfront"/></svg><b>귀요미</b><span>길잡이 햄스터</span><button class="x" id="hc-x" type="button" aria-label="닫기">×</button></div>
+  <div class="hc-top"><svg class="hc-face" viewBox="70 0 408 318" aria-hidden="true"><image href="/static/ham/sit0.webp?4" width="548" height="544"/></svg><b>귀요미</b><span>길잡이 햄스터</span><button class="x" id="hc-x" type="button" aria-label="닫기">×</button></div>
   <div class="hc-kind"><button type="button" data-k="ask" aria-pressed="true">물어보기</button><button type="button" data-k="opinion" aria-pressed="false">의견·오류</button><button type="button" data-k="qna" aria-pressed="false">Q&amp;A 적기</button></div>
   <div class="hc-log" id="hc-log" aria-live="polite"></div>
   <div class="hc-pre" id="hc-pre" style="display:none"><img id="hc-pimg" alt="붙인 그림"><button class="pic" id="hc-pdel" type="button">빼기</button></div>
@@ -1756,7 +1689,7 @@ $("clearhist").onclick = () => {
   const h = $("hammy"), box = $("hamchat"), log = $("hc-log"), inp = $("hc-q");
   if(!h) return;
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const w = () => h.getBoundingClientRect().width || 104;
+  const w = () => h.getBoundingClientRect().width || 112;
   const edge = () => Math.max(20, document.documentElement.clientWidth - w() - 14);
   let x = edge(), dir = -1, timer = null, open = false;
   h.style.left = x + "px";
@@ -1781,7 +1714,8 @@ $("clearhist").onclick = () => {
   function hop(){ h.classList.remove("happy"); void h.getBoundingClientRect(); h.classList.add("happy"); setTimeout(() => h.classList.remove("happy"), 760); }
   // ── 먹이: 누르면 하나 떨어지고, 네 발로 걸어가 먹음. 다섯 개면 볼이 꽉 차서 그만 먹고, 시간이 지나면 조금씩 꺼짐
   const FULL = 5, foods = []; let cheeks = 0, eating = false;
-  const puff = () => h.style.setProperty("--ch", cheeks / FULL);
+  const puff = () => { h.dataset.ch = cheeks; h.querySelectorAll(".lv").forEach(i => i.setAttribute("href", i.getAttribute("href").replace(/(sit|walk)\d/, "$1" + cheeks))); };      // 볼 그림은 0~5 단계
+  for(const n of ["sit", "walk"]) for(let i = 1; i <= FULL; i++) setTimeout(() => { new Image().src = `/static/ham/${n}${i}.webp?4`; }, 3000);      // 바꿀 때 깜박이지 않게 미리 받음
   function drop(){
     const r = h.getBoundingClientRect(), W = document.documentElement.clientWidth, c = r.left + r.width / 2;
     let d = (Math.random() < .5 ? -1 : 1) * (80 + Math.random() * 90);
@@ -1798,7 +1732,7 @@ $("clearhist").onclick = () => {
     void h.getBoundingClientRect(); h.style.transition = `left ${ms}ms linear`; h.style.left = to + "px"; x = to;
     setTimeout(() => {
       const r = h.getBoundingClientRect();
-      h.classList.add("eat"); f.el.classList.add("held"); f.el.style.left = r.left + r.width / 2 - 12 + "px"; f.el.style.bottom = innerHeight - r.top - r.height * .8 + "px";
+      h.classList.add("eat"); f.el.classList.add("held"); f.el.style.left = r.left + r.width / 2 - 12 + "px"; f.el.style.bottom = innerHeight - r.top - r.height * .76 + "px";
       setTimeout(() => {
         f.el.remove(); foods.shift(); cheeks = Math.min(FULL, cheeks + 1); puff(); h.classList.remove("eat"); h.classList.add("idle"); eating = false;
         if(cheeks >= FULL){ tip("볼이 꽉 찼어요! 이제 그만 먹을래요."); foods.splice(0).forEach(g => g.el.remove()); }
@@ -1821,10 +1755,10 @@ $("clearhist").onclick = () => {
     el.style.left = l + "px"; el.style.setProperty("--tail", Math.max(16, Math.min(el.offsetWidth - 32, c - l - 8)) + "px");
   }
   // ── 대화 ──
-  const HI = {ask: "안녕하세요, 저는 길잡이 귀요미예요! 사이트 쓰는 법이 궁금하면 물어보세요. 법 질문은 위 질문 상자에서 찾아 드려요.",
+  const HI = {ask: "안녕하세요, 저는 길잡이 귀요미예요! 궁금한 걸 편하게 물어보세요. 법 질문이면 조문을 찾아서 답해 드려요.",
               opinion: "불편한 점이나 틀린 답을 알려 주세요. 화면을 캡처해서 붙여 넣으셔도 돼요.",
               qna: "알고 계신 질문과 답을 적어 주세요. 예) 질문: … / 답: … 관리자가 확인하고 참고할게요."};
-  const PH = {ask: "예) 지역은 왜 골라요?", opinion: "예) 답이 조례랑 달라요", qna: "질문: …  답: …"};
+  const PH = {ask: "예) 꽁초 버리면 과태료는?", opinion: "예) 답이 조례랑 달라요", qna: "질문: …  답: …"};
   let kind = "ask", pic = "", busy = false, turns = [];
   const sid = Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
   function say(who, text, img){
@@ -1854,15 +1788,19 @@ $("clearhist").onclick = () => {
   async function send(){
     const t = inp.value.trim(); if(busy || (!t && !pic)) return;
     busy = true; $("hc-go").disabled = true; say("m", t, pic);
-    const wait = say("h", "음…"), body = {text: t, kind, image: pic, sid, turns: turns.slice(-6)};
+    const wait = say("h", "음…"), body = {text: t, kind, image: pic, sid, region: regionValue(), turns: turns.slice(-6)};
     inp.value = ""; setPic(""); h.classList.add("talk");
     try{
-      const r = await fetch("/api/ham", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}), d = await r.json();
-      wait.textContent = d.reply || d.error || "지금은 대답하기 어려워요.";
-      if(d.saved){ turns.push({q: t, a: d.reply || ""}); if(!eating) hop(); } else if(!r.ok || d.error) inp.value = t;
-      if(d.law && t){
-        const b = document.createElement("button"); b.textContent = "이 질문으로 조문 찾기"; wait.appendChild(b);
-        b.onclick = () => { $("q").value = t; toggle(false); scrollTo(0, 0); ask(false, "", 0); };
+      const r = await fetch("/api/ham", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+      let d = null, buf = ""; const rd = r.body.getReader(), dec = new TextDecoder();
+      const line = s => { if(!s.trim()) return; const m = JSON.parse(s); if(m.ping) return; if(m.wait){ wait.textContent = m.wait; wait.classList.add("w"); log.scrollTop = log.scrollHeight; } else d = m; };
+      for(;;){ const {done, value} = await rd.read(); if(done) break; buf += dec.decode(value, {stream: true}); const L = buf.split("\n"); buf = L.pop(); L.forEach(line); }
+      line(buf); d = d || {};
+      wait.classList.remove("w"); wait.textContent = d.reply || d.error || "지금은 대답하기 어려워요.";
+      if(d.reply){ turns.push({q: t, a: d.reply}); if(!eating) hop(); } else inp.value = t;
+      if(d.law){
+        const b = document.createElement("button"); b.textContent = "근거 조문까지 보기"; wait.appendChild(b);
+        b.onclick = () => { $("q").value = d.question || t; toggle(false); scrollTo(0, 0); ask(true, "", 0); };
       }
     }catch(_){ wait.textContent = "서버에 닿지 않아요. 잠시 뒤 다시 보내 주세요."; inp.value = t; }
     h.classList.remove("talk"); busy = false; $("hc-go").disabled = false; log.scrollTop = log.scrollHeight; inp.focus();
@@ -1899,7 +1837,7 @@ $("clearhist").onclick = () => {
 // ★ v1.64 — 화면 판 번호. 서버가 지금 디스크의 index.html 에서 이 값을 읽어 돌려주므로(api_version 의 ui),
 //   다르면 브라우저가 예전 화면을 들고 있는 것입니다. 예전에는 서버 버전(VERSION)과 비교해 v1.50 부터
 //   늘 "파이썬 파일도 교체하세요" 가 빨갛게 떴습니다. index.html 을 바꾸면 이 값을 올리세요.
-const UI_VERSION = "2.25";
+const UI_VERSION = "2.26";
 fetch("/api/version").then(r => r.json()).then(d => {
   if(d.ui && d.ui !== UI_VERSION){
     $("vbadge").innerHTML =

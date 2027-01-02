@@ -2031,7 +2031,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.21"
+VERSION = "2.22"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -3949,7 +3949,31 @@ async def api_ham(request: Request):
     if not isinstance(body, dict):
         return JSONResponse({"error": "보낸 글을 읽지 못했어요."}, status_code=400)
     who = request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "") or "?"
-    return await asyncio.get_running_loop().run_in_executor(None, ham_chat.handle, body, who, _ASKING["n"] > 0)
+    from fastapi.responses import StreamingResponse
+    said = []
+
+    def ask(q: str, region: str) -> str:                  # 질문 상자와 같은 과정. 되묻지 않고 경우를 나눠 답함
+        r = _ask_logged(AskRequest(question=q, region=ordin_db.valid(region) or "", skip_clarify=True), _LoggedSteps())
+        return str(r.get("answer") or "") if isinstance(r, dict) else ""
+
+    async def gen():                                      # 오래 걸려도 Cloudflare 가 끊지 않게 조금씩 보냄(api_ask 와 같은 방식)
+        task = asyncio.get_running_loop().run_in_executor(None, ham_chat.handle, body, who, lambda: _ASKING["n"] > 0, ask, said.append)
+        sent, idle = 0, 0
+        while not task.done():
+            await asyncio.sleep(0.25)
+            idle += 1
+            while sent < len(said):
+                yield json.dumps({"wait": said[sent]}, ensure_ascii=False) + "\n"
+                sent, idle = sent + 1, 0
+            if idle >= 20:
+                idle = 0
+                yield '{"ping":1}\n'
+        try:
+            yield json.dumps(task.result(), ensure_ascii=False) + "\n"
+        except Exception as e:                            # noqa: BLE001
+            applog.warn(f"햄스터 대화 실패: {type(e).__name__}: {e}")
+            yield json.dumps({"error": ham_chat.SORRY}, ensure_ascii=False) + "\n"
+    return StreamingResponse(gen(), media_type="application/x-ndjson")
 
 
 @app.get("/hamlog", response_class=HTMLResponse)

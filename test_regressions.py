@@ -4197,15 +4197,15 @@ class V221Tests(unittest.TestCase):
         self.h, self.keep = ham_chat, (ham_chat.DIR, ai_client.call_json)
         ham_chat.DIR = tempfile.mkdtemp()
         ham_chat._HITS.clear()
-        ai_client.call_json = lambda *a, **k: ({"law": False, "reply": "지역을 고르면 조례도 찾아요."}, "")
+        ai_client.call_json = lambda *a, **k: ({"law": False, "question": "", "reply": "지역을 고르면 **조례**도 찾아요."}, "")
 
     def tearDown(self):
         self.h.DIR, ai_client.call_json = self.keep
 
     def test_saved_and_filtered(self):
         png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-        self.assertTrue(self.h.handle({"text": "지역은 왜 골라요?", "kind": "ask"}, "a", False)["saved"])
-        self.assertTrue(self.h.handle({"text": "질문: 가 / 답: <b>나</b>", "kind": "qna", "image": png}, "a", False)["saved"])
+        self.assertTrue(self.h.handle({"text": "지역은 왜 골라요?", "kind": "ask"}, "a")["saved"])
+        self.assertTrue(self.h.handle({"text": "질문: 가 / 답: <b>나</b>", "kind": "qna", "image": png}, "a")["saved"])
         self.assertEqual([r["kind"] for r in self.h.rows()], ["qna", "ask"])
         self.assertEqual(len(self.h.rows("qna")), 1)
         self.assertEqual(len(self.h.rows("", "지역은")), 1)
@@ -4216,17 +4216,26 @@ class V221Tests(unittest.TestCase):
         self.assertIn("![그림](img/", open(os.path.join(self.h.DIR, md[0]), encoding="utf-8").read())
 
     def test_rejects_fake_image_and_flood(self):
-        self.assertIn("error", self.h.handle({"text": "가", "image": "data:image/png;base64,PHNjcmlwdD4="}, "b", False))
-        self.assertIn("error", self.h.handle({"text": "가", "image": "data:image/svg+xml;base64,PHN2Zz4="}, "b", False))
+        self.assertIn("error", self.h.handle({"text": "가", "image": "data:image/png;base64,PHNjcmlwdD4="}, "b"))
+        self.assertIn("error", self.h.handle({"text": "가", "image": "data:image/svg+xml;base64,PHN2Zz4="}, "b"))
         for _ in range(self.h.PER_10MIN):
-            self.h.handle({"text": "가", "kind": "opinion"}, "c", False)
-        self.assertIn("error", self.h.handle({"text": "가", "kind": "opinion"}, "c", False))
-        self.assertTrue(self.h.handle({"text": "가", "kind": "opinion"}, "d", False)["saved"])
+            self.h.handle({"text": "가", "kind": "opinion"}, "c")
+        self.assertIn("error", self.h.handle({"text": "가", "kind": "opinion"}, "c"))
+        self.assertTrue(self.h.handle({"text": "가", "kind": "opinion"}, "d")["saved"])
 
-    def test_no_llm_while_answering(self):
-        ai_client.call_json = lambda *a, **k: self.fail("질문을 처리하는 중에는 부르지 않아야 함")
-        r = self.h.handle({"text": "담배꽁초 버리면 과태료 얼마예요?"}, "e", True)
-        self.assertTrue(r["law"] and r["saved"])
+    def test_waits_for_its_turn(self):
+        busy, said = [True, True, True, False, False], []
+        r = self.h.handle({"text": "안녕"}, "e", lambda: busy.pop(0) if busy else False, None, said.append)
+        self.assertEqual((said, r["reply"]), ([self.h.BUSY], "지역을 고르면 조례도 찾아요."))          # 못 한다고 하지 않고 기다렸다가 답함
+
+    def test_law_question_goes_through_lookup(self):
+        ai_client.call_json = lambda *a, **k: ({"law": True, "question": "담배꽁초를 버리면 과태료가 얼마인가요?", "reply": "5만원"}, "")
+        asked, said = [], []
+        ask = lambda q, region: asked.append((q, region)) or "【결론】\n과태료는 **5만원**입니다.\n\n【근거】\n폐기물관리법"                  # noqa: E731
+        r = self.h.handle({"text": "꽁초는?", "region": "경기도 성남시"}, "f", ask=ask, tell=said.append)
+        self.assertEqual(asked, [("담배꽁초를 버리면 과태료가 얼마인가요?", "경기도 성남시")])
+        self.assertEqual((r["law"], r["reply"], said), (True, "과태료는 5만원입니다.", [self.h.LOOKUP]))
+        self.assertEqual(self.h.handle({"text": "꽁초는?", "kind": "opinion"}, "f", ask=ask)["reply"], "5만원")        # 의견은 조문을 찾지 않음
 
     def test_log_page_is_local_only(self):
         from fastapi.testclient import TestClient
@@ -4235,7 +4244,8 @@ class V221Tests(unittest.TestCase):
         self.assertEqual(c.get("/hamlog", headers={"cf-connecting-ip": "1.2.3.4"}).status_code, 403)
         self.assertEqual(c.get("/hamlog/img/..%2Fchat.jsonl").status_code, 404)
         self.assertEqual(TestClient(main.app, client=("192.168.0.9", 5000)).get("/hamlog").status_code, 403)
-        self.assertTrue(c.post("/api/ham", json={"text": "안녕"}).json()["saved"])
+        got = [json.loads(x) for x in c.post("/api/ham", json={"text": "안녕"}).text.splitlines()]
+        self.assertTrue(got[-1]["saved"] and got[-1]["reply"])
         self.assertEqual(c.post("/api/ham", content=b"[1]").status_code, 400)
 
     def test_chat_folder_is_ignored_by_git(self):
