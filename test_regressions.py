@@ -4251,6 +4251,12 @@ class V221Tests(unittest.TestCase):
     def test_chat_folder_is_ignored_by_git(self):
         self.assertIn("\n_chat/\n", open(os.path.join(HERE, ".gitignore"), encoding="utf-8").read())
 
+class V223Tests(unittest.TestCase):
+    def test_littering_is_waste_act(self):
+        import rules
+        self.assertEqual(rules.topic_laws("담배꽁초 길에 버리면 과태료 얼마야?")[0][0], "폐기물관리법")
+        self.assertEqual(rules.topic_laws("길에서 주운 지갑 돌려주면 보상금 얼마야?"), [])
+
 if __name__ == "__main__":
     res = unittest.main(exit=False, verbosity=1, warnings="ignore").result
     sys.exit(0 if res.wasSuccessful() else 1)
