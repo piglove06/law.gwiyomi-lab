@@ -2029,7 +2029,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.17"
+VERSION = "2.18"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -5267,21 +5267,21 @@ def _ask_logged(req: AskRequest, progress: list):
     sess = applog.begin((req.question.strip(), req.target), req.question.strip(),
                         req.round, req.answered or "", req.note or "")
     try:
-        _ac_res, _ac_state = answer_cache.before(req, progress, VERSION, CLARIFY_ROUNDS)
+        _ak = answer_cache._qkey(req)                     # 처리하는 동안 질문·법령이 바뀔 수 있어 먼저 만들어 둠
+        _old = answer_cache.before(req, progress)
         _laws0, _mode0 = list(getattr(req, "laws", None) or []), getattr(req, "laws_mode", "")
         _q0 = req.question
         ai_client.set_think(_think_level(req))
         ai_client.llm_memo.begin(req.fresh)
         if req.fresh and req.round == 0:
             _SEARCH_CACHE.clear()                         # 30분짜리 검색·선별 기억도 버림
-        result = _ac_res if _ac_res is not None else _public_result(_ask_sync(req, progress))
+        result = _public_result(_ask_sync(req, progress))
         if isinstance(result, dict) and ai_client.llm_memo.used("answer"):
             result["memo"] = True
-        if _ac_res is None:
-            req.laws, req.laws_mode = _laws0, _mode0
-            req.question = _q0
-            _scope_note(req, result)
-            answer_cache.after(req, result, _ac_state, VERSION)
+        req.laws, req.laws_mode = _laws0, _mode0
+        req.question = _q0
+        _scope_note(req, result)
+        answer_cache.after(req, _ak, result, _old)
     except Exception as e:
         applog.end(sess, error=f"{type(e).__name__}: {e}")
         raise

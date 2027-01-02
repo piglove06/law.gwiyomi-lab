@@ -44,7 +44,7 @@
 | `law_cache.py` | 법령 본문 로컬 캐시(MST 버전 기준) |
 | `intent.py` | 질문 유형 규칙 분류(조문 조회·정의·일반 기준·기한·제재·사례 판단) |
 | `ctx_guard.py` | 질문에 적힌 조문 보호, 분량 조절 뒤 되돌려 넣기 |
-| `answer_cache.py` | 같은 질문 저장본 불러오기(되묻기 답이 같을 때만) — 기본 꺼짐 |
+| `answer_cache.py` | 같은 질문이면 지난 답을 먼저 보여 주고 법이 바뀌었는지 확인 |
 | `applog.py` / `logpipe.py` | 질문 블록 로그(_runs) / llama-server·터널 창 로그에 서울 시간·저장 |
 | `eval_run.py` / `watch_and_test.py` | 평가 실행·채점 / 파일 감시 → 평가 → 커밋·푸시 |
 | `flags.py` / `rules.py` / `evalkit.py` | 스위치(플래그 파일·환경변수) 확인 / 여러 파일이 같이 쓰는 판정 규칙(CONCLUSION_Q) / 평가·감시용 로그인·.env 읽기 — 모두 표준 라이브러리만 |
@@ -65,7 +65,7 @@
 
 | # | 단계 | 함수 | LLM stage | 스위치 |
 |---|---|---|---|---|
-| 1 | 같은 질문 저장본 묻기 | `answer_cache.before/after` | – | flags/answer_cache |
+| 1 | 지난 답 먼저 표시 | `answer_cache.before/after` | – | flags/answer_cache |
 | 2 | 앞 질문에 이어서 묻기 조건 붙이기 | `_ask_sync` 앞부분 | – | – |
 | 3 | 질문 유형(규칙) | `intent.classify` | – | – |
 | 3a | 조문 직접 조회("○○법 제N조") | `_ask_article` | – | – |
@@ -1550,19 +1550,13 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 
 ## answer_cache.py
 
-(기본 꺼짐: flags/answer_cache — PC 에선 켜져 있음)
-
-### answer_cache.py :: MARK
-- '불러오기' 되묻기 질문 머리.
-
-### answer_cache.py :: _split_mark
-- 답은 **마지막** ':' 뒤(v1.42: 질문에 "02:36" 같은 ':' 가 있어 '예' 를 골라도 늘 '아니오').
+(스위치: flags/answer_cache — PC 에선 켜져 있음)
 
 ### answer_cache.py :: before
-- 새 질문 + 되묻기 생략 아님 + 끝까지 간 기록이 있을 때만 물음. 다음 라운드도 '불러오기' 상태 유지 표시. 캐시 문제로 답을 못 내면 안 됨(예외 삼킴).
+- 지난 답을 `draft` 단계로 먼저 보냄(화면은 초안과 같은 칸). v2.17 까지는 "불러올까요?" 를 물었음.
 
 ### answer_cache.py :: after
-- 근거 법령 MST 재확인: cited_keys "법령명|조|가지" 를 '|' 로 나눠 대조(C-20261028-16), 실제 인용 법령 먼저. 오래된 기록 정리. 저장 실패해도 무시.
+- 법이 바뀌었는지를 따로 묻지 않음. 늘 지금 법으로 답을 만들고(조문이 같으면 llm_memo 덕에 금방), 지난 답과 글자로 견줌. 그래서 하위법령·별표만 바뀐 것도 놓치지 않음.
 
 ## ctx_guard.py
 

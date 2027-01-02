@@ -238,10 +238,6 @@ class ClarifyAnswers(unittest.TestCase):
         self.assertTrue(main._is_repeat_question("마지막 누출검사를 언제 받았습니까?", already))
         self.assertFalse(main._is_repeat_question("저장 용량은 얼마입니까?", already))
 
-    def test_cache_mark_uses_last_colon(self):
-        got = answer_cache._split_mark(answer_cache.MARK + " 이전 답: 10/22 02:36에 저장: 예 / 용량: 2만L")
-        self.assertEqual(got, ("용량: 2만L", "yes"))
-
 
 class FollowUp(unittest.TestCase):
     PREV = ("어느 법의 규정을 찾으시나요?: 토양환경보전법 / 저장시설은 어디에 있습니까?: 지하매설 / "
@@ -3257,9 +3253,8 @@ class V178Think(unittest.TestCase):
 
     def test_answer_cache_separates_levels(self):
         import answer_cache
-        k = lambda v: answer_cache._path_key("", "", answer_cache._think(main.AskRequest(question="q", think=v)))
+        k = lambda v: answer_cache._qkey(main.AskRequest(question="q", think=v))
         self.assertEqual(k(""), k("off"))
-        self.assertEqual(k(""), "|")                      # 예전 기록과 같은 열쇠
         self.assertEqual(len({k("off"), k("low"), k("mid"), k("high")}), 4)
 
     def test_split_characters(self):
@@ -4094,6 +4089,36 @@ class TestLlmMemo(unittest.TestCase):
                 ai_client.answer("질문", "조문이 바뀜")
                 self.assertEqual(len(n), 4)
         self._run(body)
+
+
+class TestSavedAnswerFirst(unittest.TestCase):
+    """같은 질문이면 지난 답을 먼저 보여 주고 확인(v2.18)."""
+    def test_flow(self):
+        import tempfile, unittest.mock as um
+        m, c = ai_client.llm_memo, answer_cache
+        law = lambda d: [{"name": "주차장법", "enforced": d}]
+        with tempfile.TemporaryDirectory() as d, um.patch.object(m, "PATH", os.path.join(d, "m.db")), um.patch.object(m, "MODE", "on"), um.patch.object(m, "_DB", None), um.patch.object(c, "enabled", lambda: True):
+            try:
+                req = main.AskRequest(question="주차 요금 얼마?")
+                def go(ans, day, **kw):
+                    r, st = main.AskRequest(question="주차  요금 얼마?", **kw), []
+                    old = c.before(r, st); res = {"answer": ans, "laws": law(day)}
+                    c.after(r, c._qkey(r), res, old)
+                    return st, res.get("prev")
+                self.assertEqual(go("1,000원", "20260101"), ([], None))
+                st, prev = go("1,000원", "20260101")
+                self.assertEqual((st[0]["draft"], st[0]["saved"], prev["same"]), ("1,000원", True, True))
+                st, prev = go("2,000원", "20270101")      # 법이 바뀌어 답이 달라짐
+                self.assertEqual((st[0]["draft"], prev["same"], prev["why"]), ("1,000원", False, "「주차장법」이 2027년 1월 1일 시행본으로 바뀜"))
+                self.assertIn("방법이", go("3,000원", "20270101")[1]["why"])
+                self.assertEqual(go("4,000원", "20270101", fresh=True), ([], None))      # 새로 답하기: 지난 답을 안 보여 주고 덮어씀
+                self.assertEqual(go("4,000원", "20270101")[0][0]["draft"], "4,000원")
+                self.assertEqual(go("5", "20270101", use_cache=False), ([], None))       # 평가
+                r = main.AskRequest(question="되묻기"); c.after(r, c._qkey(r), {"clarify": [1], "laws": law("20270101")}, None)
+                self.assertIsNone(c.before(r, []))
+            finally:
+                if m._DB is not None:
+                    m._DB.close()
 
 
 if __name__ == "__main__":

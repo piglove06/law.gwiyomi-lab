@@ -1272,7 +1272,7 @@ let LIVE_MUTE = false;      // 답을 받는 중에 기록을 열면, 쓰는 중
 
 function liveWriter(){
   const box = $("answer"), t0 = {t: 0};
-  let think = "", ans = "", bar = "", opened = null, shown = false;
+  let think = "", ans = "", bar = "", opened = null, shown = false, savedShown = false;
   const secs = () => Math.round((Date.now() - t0.t) / 1000);
   function draw(){
     const old = box.querySelector(".think-body");
@@ -1304,6 +1304,7 @@ function liveWriter(){
         shown = true;
         box.previousElementSibling.scrollIntoView({block:"start", behavior:"smooth"});
       }
+      if(savedShown){ ans = ""; savedShown = false; }          // 지난 답을 보여 주던 자리에 새 답을 씀
       if(m.k === "think") think += m.t;
       else { ans += m.t; bar = "답을 쓰는 중입니다. 다 쓰면 조문 원문과 대조합니다"; }
       box.className = "answer draft";
@@ -1312,7 +1313,8 @@ function liveWriter(){
     step(p){
       if(LIVE_MUTE) return;
       if(p.draft){
-        ans = p.draft; bar = "초안입니다. 조문 원문과 대조하는 중이라 내용이 바뀔 수 있습니다";
+        ans = p.draft; savedShown = !!p.saved;
+        bar = p.saved ? p.detail : "초안입니다. 조문 원문과 대조하는 중이라 내용이 바뀔 수 있습니다";
         box.className = "answer draft"; draw();
       }else if(ans && p.name === "다시 쓰는 중"){
         bar = "대조하다가 틀린 곳을 찾아 다시 쓰는 중입니다. 아래 초안은 참고하지 마세요";
@@ -1326,7 +1328,11 @@ function liveWriter(){
 let FRESH_NEXT = false, FRESH_NOW = false;
 function askFresh(){ FRESH_NEXT = true; ask(false, "", 0); }
 function memoNote(data){
-  return data.memo ? `<div class="region-note">같은 질문이라 저장해 둔 결과로 답했습니다. <a href="#" onclick="askFresh();return false">새로 답하기</a></div>` : "";
+  const p = data.prev, again = '<a href="#" onclick="askFresh();return false">새로 답하기</a>';
+  const t = p && p.same ? `${esc(p.day)}에 쓴 답과 같습니다. 지금 시행 중인 법으로 다시 확인했습니다. ${again}`
+    : p ? `${esc(p.day)}에 쓴 답에서 달라졌습니다: ${esc(p.why)}. ${again}`
+    : data.memo ? `같은 질문이라 저장해 둔 결과로 답했습니다. ${again}` : "";
+  return t ? `<div class="region-note">${t}</div>` : "";
 }
 async function ask(skipClarify, extra, round){
   const base = $("q").value.trim();

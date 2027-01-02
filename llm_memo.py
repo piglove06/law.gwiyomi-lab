@@ -53,18 +53,23 @@ def _db():
     return _DB
 
 
-def get(k: str, stage: str):
+def read(k: str):
     """저장된 값(dict/str) 또는 None."""
-    if not enabled() or getattr(_TL, "fresh", False):
+    if not enabled():
         return None
     try:
         with _LOCK:
             r = _db().execute("SELECT v FROM memo WHERE k=?", (k,)).fetchone()
-        if not r:
-            return None
-        v = json.loads(r[0])
+        return json.loads(r[0]) if r else None
     except (sqlite3.Error, OSError, ValueError) as e:
         applog.warn(f"LLM 저장본 읽기 실패 — 새로 부릅니다: {type(e).__name__}")
+        return None
+
+
+def get(k: str, stage: str):
+    """LLM 을 부르기 전에. 저장본이 있으면 그 값(로그에 남김), 없거나 새로 답하기면 None."""
+    v = None if getattr(_TL, "fresh", False) else read(k)
+    if v is None:
         return None
     _TL.stages = getattr(_TL, "stages", set()) | {stage}
     applog.llm(stage, None, None, 0.0, note="저장해 둔 결과", sent=False)
