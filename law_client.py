@@ -523,7 +523,16 @@ def promote_whole(articles: list) -> list:
     return articles
 
 
-_ORD_BP = re.compile(r"\s*\[\s*(별표|별지|서식)\s*(?:제\s*)?(\d+)?(?:\s*호)?(?:\s*의\s*(\d+))?(?:\s*호)?(?:\s*서식)?\s*\]\s*(.*)", re.S)
+_ORD_BP = re.compile(r"\s*([\[<〈【〔(])?\s*(별표|별지|서식)\s*(?:제\s*)?(\d+)?(?:\s*호)?(?:\s*의\s*(\d+))?(?:\s*호)?(?:\s*서식)?\s*(?(1)[\]>〉】〕)])\s*(.*)", re.S)
+
+
+def _ord_title(title: str):
+    """조례 별표 제목 → (종류, 번호, 가지번호, 제목) 또는 None. 적는 법이 지역마다 다름: "[별표 1의2] 요금표"(성남), "별표 2(시장사용료)"·"별지 제6호 서식(…)"(포항)."""
+    m = _ORD_BP.match(title)
+    if not m or not (m[1] or m[3]):                            # "서식 목록" 처럼 괄호도 번호도 없으면 제목일 뿐
+        return None
+    t = m[5].strip()
+    return m[2], m[3] or "", m[4] or "", t[1:-1].strip() if re.fullmatch(r"\((?:[^()]|\([^()]*\))*\)", t) else t
 NO_BODY = "(본문이 첨부파일로만 제공됩니다. 원본을 내려받아 확인하세요.)"
 ORD_BP_MAX, ORD_BP_BYTES = 12, 10_000_000
 
@@ -653,9 +662,9 @@ def _extract_articles(root: ET.Element) -> list[dict]:
             _gj = bg("별표가지번호")
             if _gj.isdigit() and int(_gj):
                 _bgaji = str(int(_gj))
-        _tm = _ORD_BP.match(title)
+        _tm = _ord_title(title)
         if _tm:                                                # 조례: 별표도 '서식 1' 로 오고 진짜 번호는 제목에만 있음("[별표 1의2] 공영주차장 주차요금표")
-            kind, _bno, _bgaji, title = _tm[1], _tm[2] or "", _tm[3] or "", _tm[4]
+            kind, _bno, _bgaji, title = _tm
         _label = _bno + (f"의{_bgaji}" if _bgaji else "")      # 별표가 하나뿐이면 번호가 없음 → "[별표] 제목"
         articles.append({
             "조문번호": "", "조문가지번호": "",

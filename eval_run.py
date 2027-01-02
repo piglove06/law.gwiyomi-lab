@@ -630,6 +630,7 @@ def run_lab(path: str) -> int:
         if it.get("schema"):
             sc = it["schema"] if isinstance(it["schema"], dict) else lab["schemas"][it["schema"]]
             body["response_format"] = {"type": "json_schema", "json_schema": {"name": "out", "schema": sc, "strict": True}}
+        body.update(it.get("body") or {})                 # 서버 옵션을 바꿔 보는 실험(예: {"cache_prompt": false})
         t0, r = time.time(), {"id": it.get("id", str(i))}
         if it.get("think") is not None:           # 답변만, 추론 세기를 바꿔 가며(서비스와 같은 경로). "" 는 끔
             try:

@@ -3929,6 +3929,16 @@ class TestOrdinTables(unittest.TestCase):
         self.assertIn("노상 | 무료 | 500", d["articles"][0]["조문내용"])
         self.assertNotIn("별표미완", d["meta"])
 
+    def test_title_styles(self):
+        f = law_client._ord_title
+        for t, want in (("별표 2(시장사용료)", ("별표", "2", "", "시장사용료")), ("별지 제6호 서식(허가사항 변경(휴업 등) 신고서)", ("별지", "6", "", "허가사항 변경(휴업 등) 신고서")), ("<별표 3> 수수료", ("별표", "3", "", "수수료")),
+                        ("[별표] 기준", ("별표", "", "", "기준")), ("서식 목록", None), ("별표의 기준", None), ("이용료의 반환기준", None)):
+            self.assertEqual(f(t), want, t)
+
+    def test_ditto_mark(self):
+        import hwp_text
+        self.assertEqual(hwp_text._rows([(0, 0, 1, 1, "토지"), (0, 1, 1, 1, "대당"), (1, 0, 1, 1, "건물"), (1, 1, 1, 1, "〃"), (2, 0, 1, 1, "손수레"), (2, 1, 1, 1, "〃")]), "토지 | 대당\n건물 | 대당\n손수레 | 대당")
+
     def test_failed_download_not_saved(self):
         import httpx, law_cache
         def boom(*a, **k):

@@ -118,6 +118,9 @@ def _rows(cells: list) -> str:
     if not grid:
         return ""
     w = max(x for _, x in grid) + 1
+    for (y, x) in sorted(grid):                            # "〃" 는 위 칸의 값으로(줄 하나만 남아도 뜻이 통하게)
+        if re.fullmatch(r"[〃″\"]|''|상동", grid[(y, x)]) and grid.get((y - 1, x)):
+            grid[(y, x)] = grid[(y - 1, x)]
     out = []
     for y in sorted({y for y, _ in grid}):
         row = [grid.get((y, x), "") for x in range(w)]
