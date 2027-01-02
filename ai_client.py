@@ -23,6 +23,7 @@ import httpx
 
 import applog
 import kv_reuse
+import llm_memo
 
 import flags
 
@@ -526,11 +527,27 @@ def count_tokens(text: str) -> int:
     return len(text)
 
 
+def _memo_model() -> str:
+    """저장본 열쇠에 넣을 모델 이름. 서버가 읽은 파일 이름이라 모델을 바꾸면 저장본이 섞이지 않음."""
+    server_ctx()
+    return str(_ctx_cache.get("file") or LOCAL_MODEL)
+
+
 def _call(prompt: str, temperature: float = 0.3, max_tokens: int = 0,
           stage: str = "llm", schema: dict | None = None) -> str:
     """LLM 한 번 호출. stage 는 로그에 찍힐 단계 이름입니다.
-    schema 를 주면 서버에 JSON 형식 강제를 요청합니다 (call_json 참고)."""
-    return _call_local(prompt, temperature, LOCAL_MODEL, max_tokens, stage, schema)
+    schema 를 주면 서버에 JSON 형식 강제를 요청합니다 (call_json 참고).
+    똑같은 글을 보낸 적이 있으면 그때 결과를 씁니다(llm_memo)."""
+    if temperature > 0.2 or not llm_memo.enabled():
+        return _call_local(prompt, temperature, LOCAL_MODEL, max_tokens, stage, schema)
+    k = llm_memo.key(_memo_model(), stage, prompt, temperature, max_tokens, schema)
+    hit = llm_memo.get(k, stage)
+    if isinstance(hit, str):
+        return hit
+    out = _call_local(prompt, temperature, LOCAL_MODEL, max_tokens, stage, schema)
+    if applog.last_finish(stage) != "length" and (not schema or _parse_json(out) is not None):
+        llm_memo.put(k, stage, out)
+    return out
 
 
 _JSON_MODE = {"ok": os.getenv("LLM_JSON", "1") not in ("0", "false", "False", "")}
@@ -1427,6 +1444,23 @@ def answer(question: str, context: str, think: str = "", on_text=None, info: dic
     info 를 주면 생각한 글·시간·토큰 수를 담아 돌려줍니다.
     """
     prompt = answer_prompt(question + answer_brief(), context)
+    mk = llm_memo.key(_memo_model(), "answer", prompt, answer_temp(), think if think in THINK_LEVELS else "", THINK_LEVELS.get(think)) if answer_temp() <= 0.2 else ""
+    hit = llm_memo.get(mk, "answer") if mk else None
+    if isinstance(hit, dict) and hit.get("text"):
+        if info is not None:
+            info.update(hit.get("info") or {})
+        return conclusion_first(_tidy_answer(hit["text"]))
+    inf: dict = {}
+    out = _answer_new(prompt, think, on_text, inf)
+    if info is not None:
+        info.update(inf)
+    if mk and applog.last_finish("answer") != "length" and (inf or think not in THINK_LEVELS):      # 추론을 켰는데 못 하고 답한 것은 저장하지 않음
+        llm_memo.put(mk, "answer", {"text": out, "info": inf})
+    return conclusion_first(_tidy_answer(out))
+
+
+def _answer_new(prompt: str, think: str, on_text, info: dict) -> str:
+    """저장본이 없을 때 실제로 답을 쓰게 함(answer 의 속). 다듬기 전 글을 돌려줌 — 다듬는 코드가 바뀌어도 저장본을 그대로 쓸 수 있게."""
     if LOCAL_SERVER == "llamacpp" and kv_reuse.enabled():
         try:
             _room = server_ctx() - (count_tokens(prompt) + 32) - 16
@@ -1441,17 +1475,17 @@ def answer(question: str, context: str, think: str = "", on_text=None, info: dic
                     if _got and _got[0].strip():
                         if info is not None:
                             info.update(_got[1], level=think)
-                        return conclusion_first(_tidy_answer(_clean_output(_got[0])))
+                        return _clean_output(_got[0])
             if _room >= 64:
                 _kv = kv_reuse.answer_call(prompt, answer_temp(), min(MAXTOK_ANSWER, _room),
                                            on_text=(lambda t: on_text("answer", t)) if on_text else None)
                 if _kv is not None and _kv.strip():
-                    return conclusion_first(_tidy_answer(_clean_output(_kv)))
+                    return _clean_output(_kv)
         except Exception as e:                           # noqa: BLE001
             applog.warn(f"KV 답변 경로 실패 — 예전 방식으로: {type(e).__name__}: {e}")
         if on_text:
             on_text("reset", "")
-    return conclusion_first(_tidy_answer(_call(prompt, temperature=answer_temp(), max_tokens=MAXTOK_ANSWER, stage="answer")))
+    return _call(prompt, temperature=answer_temp(), max_tokens=MAXTOK_ANSWER, stage="answer")
 
 
 REVIEW_PROMPT = """너는 법령 답변 검토자다. [답변]의 핵심 주장을 [조문 원문]과 하나씩 대조한다.

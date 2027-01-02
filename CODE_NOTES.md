@@ -51,6 +51,7 @@
 | `ordin_db.py` / `static/regions.json` | 고른 지역의 조례·규칙·훈령 목록(내부 DB `_cache/ordin/`) / 지역 이름(법제처 지자체기관명 그대로) |
 | `hwp_text.py` / `hwp_sample.py` | 한글 파일(HWP·HWPX)에서 글·표 꺼내기(조례 별표) / 시험용 한글 파일 만들기 |
 | `law_warm.py` | 자주 쓰는 법을 하루 한 번 미리 받기(`_cache/warm_laws.json`: 법 이름·횟수) |
+| `llm_memo.py` | LLM 결과 저장(`_cache/llm_memo.db`, 프롬프트 전체가 열쇠) |
 | `law_catalog.txt` | 법 고르기 목록 551줄("법 이름\|다루는 일\|꼭 남길 하위법령"). `rules.CATALOG` 가 읽음 |
 | `check_secrets.py` / `check_code_notes.py` | 커밋 전 비밀정보 검사 / 이 문서와 코드 이름 대조 |
 | `pdf_maker.py`, `dump_byeolpyo.py`, `test_law_client_patch.py` | PDF 내보내기, 별표 응답 진단 도구, law_client 파서 테스트 |
@@ -139,6 +140,9 @@ extract_terms → ai_search(질문 원문, 비면 재시도 → 용어로) → �
 ### law_client.py :: fill_ordin_tables
 - 파일을 받지 못했으면 meta 의 `별표미완` 으로 표시해 저장하지 않음(`law_cache._good`). 저장하면 본문 없는 별표가 다음 개정까지 굳음.
 - 주소는 www.law.go.kr 만. 서식(신청서 양식)은 받지 않음.
+
+### llm_memo.py :: begin
+- fresh(새로 답하기)는 그 질문을 처리하는 스레드에서만 통함. 잘린 답·깨진 JSON·추론에 실패한 답은 저장하지 않음(다음에 다시 시도).
 
 ### law_warm.py :: kick
 - 체계도 저장 기간(하루)을 늘리는 대신 미리 새로 받음. 기간을 늘리면 법이 바뀐 날 옛 본문으로 답함.

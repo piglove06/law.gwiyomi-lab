@@ -60,6 +60,7 @@ from evalkit import env_value as _env_value, login  # noqa: E402
 
 
 OUTDIR = os.path.join(HERE, "_eval")
+FRESH = False                                    # --fresh. 저장해 둔 LLM 결과를 쓰지 않음
 REGION = ""                                      # --region. 조례를 볼 지역
 THINK = ""                                       # --think. 비우면 서버 기본값(settings.env THINK_DEFAULT)
 
@@ -176,7 +177,7 @@ def run_case(base: str, case: dict, verbose: bool = True) -> dict:
             "prev_answered": case.get("prev_answered", "")}
     data = ask(base, {"question": q, "target": case.get("target", "auto"),
                       "answered": "", "round": 0, "laws": laws, "laws_mode": laws_mode,
-                      "use_cache": False, "think": THINK, "region": case.get("region", REGION), **prev})
+                      "use_cache": False, "fresh": FRESH, "think": THINK, "region": case.get("region", REGION), **prev})
 
     def _knows(asks):
         """답 아래에 붙은 되묻기(clarify_after) 중 이 문항이 답을 아는 것이 있는가 — 있으면 실제 사용자처럼 골라서 다시 묻습니다."""
@@ -203,7 +204,7 @@ def run_case(base: str, case: dict, verbose: bool = True) -> dict:
         answered = " / ".join(merged)
         data = ask(base, {"question": q, "target": case.get("target", "auto"),
                           "answered": answered, "round": r, "laws": laws, "laws_mode": laws_mode,
-                          "use_cache": False, "think": THINK, "region": case.get("region", REGION), **prev})
+                          "use_cache": False, "fresh": FRESH, "think": THINK, "region": case.get("region", REGION), **prev})
 
     for a in data.get("clarify_after") or []:
         clar_items.append({"question": a.get("question", ""), "options": a.get("options", [])})
@@ -698,6 +699,7 @@ def run_lab(path: str) -> int:
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--fresh", action="store_true", help="저장해 둔 LLM 결과를 쓰지 않고 모두 새로 답함(흔들림까지 재는 점수)")
     ap.add_argument("--lab", default="", help="(개발용) 프롬프트 비교 실험 파일. 결과는 _eval/lab_<시각>.json")
     ap.add_argument("--base", default="http://127.0.0.1:8000")
     ap.add_argument("--only", default="", help="이름에 이 말이 들어간 시나리오만 (| 로 여러 개)")
@@ -735,7 +737,8 @@ def main():
         if one:
             case_files.append(one)
 
-    global _AUTH_COOKIE, THINK, REGION
+    global _AUTH_COOKIE, THINK, REGION, FRESH
+    FRESH = args.fresh
     THINK, REGION = args.think, args.region.replace("_", " ").strip()
     _AUTH_COOKIE = login(args.base)
     if _AUTH_COOKIE:

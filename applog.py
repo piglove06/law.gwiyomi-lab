@@ -198,6 +198,11 @@ def llm(stage: str, prompt_tokens, output_tokens, secs: float,
          + (f" · {note}" if note else ""))
 
 
+def set_finish(stage: str, finish: str) -> None:
+    """부르지 않고 저장본을 쓴 단계의 끝난 까닭(앞 질문 것이 남지 않게)."""
+    _tls.finish = {**(getattr(_tls, "finish", None) or {}), stage: finish}
+
+
 def last_finish(stage: str) -> str:
     """이 스레드에서 마지막으로 끝난 그 단계 LLM 호출의 종료 사유("length" = 출력 상한에 잘림)."""
     return (getattr(_tls, "finish", None) or {}).get(stage, "")

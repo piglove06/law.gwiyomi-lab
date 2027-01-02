@@ -1322,11 +1322,19 @@ function liveWriter(){
   };
 }
 
+// 같은 질문이면 서버가 저장해 둔 결과로 답함 → "새로 답하기" 를 누르면 처음부터 다시
+let FRESH_NEXT = false, FRESH_NOW = false;
+function askFresh(){ FRESH_NEXT = true; ask(false, "", 0); }
+function memoNote(data){
+  return data.memo ? `<div class="region-note">같은 질문이라 저장해 둔 결과로 답했습니다. <a href="#" onclick="askFresh();return false">새로 답하기</a></div>` : "";
+}
 async function ask(skipClarify, extra, round){
   const base = $("q").value.trim();
   if(!base || $("go").disabled) return;      // 답을 받는 중이면 겹쳐 묻지 않음(Ctrl+Enter)
   if(!(round > 0) && !regionReady()) return;
   LIVE_MUTE = false;
+  if(!(round > 0)) FRESH_NOW = FRESH_NEXT;
+  FRESH_NEXT = false;
 
   // 진행 중이던 질문과 다르면 새 질문입니다. 이전 상태를 모두 버립니다.
   // v1.33 — 참고할 법령이 바뀌어도 새 질문으로 봅니다.
@@ -1373,7 +1381,7 @@ async function ask(skipClarify, extra, round){
       // question 에는 질문 본문만 넣습니다. 조건은 answered 로 따로 보냅니다.
       // (질문에 조건을 섞으면 서버의 검색 캐시 키가 매번 달라집니다)
       body: JSON.stringify({question: base, target: $("target").value, region: regionValue(),
-                            skip_clarify: !!skipClarify, think: thinkLevel(),
+                            skip_clarify: !!skipClarify, think: thinkLevel(), fresh: FRESH_NOW,
                             answered: extra || "", round: round || 0,
                             laws: lawsPicked, laws_mode: lawsMode,
                             prev_question: prevSent ? prevSent.q : "",
@@ -1460,7 +1468,7 @@ async function ask(skipClarify, extra, round){
 
     $("answer").className = "answer";
     // 근거를 확인하지 못한 내용이 있으면 답변 위에 먼저 경고를 답니다.
-    $("answer").innerHTML = thinkBox(data.thinking) + renderWarnings(data.warnings) + renderAnswer(data.answer) + regionNote(data, regionValue());
+    $("answer").innerHTML = thinkBox(data.thinking) + renderWarnings(data.warnings) + renderAnswer(data.answer) + memoNote(data) + regionNote(data, regionValue());
     CURRENT_LAWS = data.laws || [];
     // PDF 는 결재·민원 안내에 쓰이는 기록입니다.
     // 화면에만 경고를 띄우고 PDF 에 빠지면, 근거 없는 수치가 그대로 문서로 남습니다.

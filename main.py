@@ -1168,6 +1168,19 @@ _OVERRIDE_RE = re.compile(r"^[│\s]*(?:\d{1,2}\s*[.)]|[가-후]\s*[.)]|[①-⑳
 _NOT_LAW_WORDS = {"방법", "불법", "위법", "합법", "편법", "적법", "입법", "사법", "문법", "수법", "해법", "공법", "시공법", "처리방법", "계산방법", "측정방법", "신고방법"}
 
 
+def _plain_hits(question: str) -> list:
+    return [x for x in _PLAIN_LAWS if x[0].search(question) and (x[0] is not _COUNCILOR_RE or _COUNCILOR_CTX.search(question))
+            and (x[0] is not _CITY_PARK_RE or not _NATURE_PARK_RE.search(question))]
+
+
+def _plain_q(question: str) -> str:
+    """"군의원이 …" → "군의원(지방의회의원)이 …". LLM 이 "군" 을 군대로 읽어 병역법을 찾고, 조문도 지방자치법에서 안 고름(해석49)."""
+    for rx, tm, _ in _plain_hits(question):
+        if tm not in question:
+            question = rx.sub(lambda m, t=tm: f"{m[0]}({t})", question, count=1)
+    return question
+
+
 def _laws_named(question: str, limit: int = 3) -> list:
     """질문에 이름으로 적힌 법의 정식 이름들. "지방계약법 시행령 제25조" → 지방자치단체를 당사자로 하는 계약에 관한 법률.
     공식 약칭표에 있거나 법제처 체계도에 똑같은 이름이 있는 것만."""
@@ -1232,6 +1245,14 @@ def _stale_case_note(c: dict, found: list) -> str:
                 if i >= 0 and re.match(r"\s*(?:,|ㆍ|·|또는|및|이나|나\s)", now[i + len(q.strip()):]):
                     shown = f" 해석 당시 문구 \"{q.strip()}{aft}\" — 지금 문구 \"…{now[max(0, i - 20):i + len(q) + 60].strip()}…\"."
                     break
+            if not shown:                                 # 해석이 따온 문구 바로 뒤에 "(… 는 제외한다)" 가 새로 붙음(하천법 제33조제4항제3호: 반려견 운동·휴식시설 제외, 2020)
+                for q in re.findall(r"[“\"]([^”\"\n]{8,80})[”\"]", text):
+                    w = q.split()
+                    p = next((x for k in range(len(w), 1, -1) for x in (" ".join(w[:k]), re.sub(r"[을를이가은는의]$", "", " ".join(w[:k]))) if len(nz(x)) >= 8 and x in now), "")
+                    b = re.match(r"\s*\(([^()]{8,220}?제외(?:한다|하며|하고))[^()]{0,40}\)", now[now.find(p) + len(p):]) if p else None
+                    if b and nz(b[1])[:12] not in nz(f"{text}\n{c.get('a', '')}"):
+                        shown = f" 지금은 \"{p}\" 바로 뒤에 \"({b[1].strip()})\" 라는 예외가 있다. 질문의 대상이 이 예외에 드는지부터 본다."
+                        break
             if not shown:
                 continue
             return (f"   ★ 이 해석 뒤인 {int(new[:4])}. {int(new[4:6])}. {int(new[6:])}.에 「{f['name']}」 제{jo}조{'의' + gj if gj else ''}{'제' + hang + '항' if hang else ''}의 문구가 바뀌었다.{shown} "
@@ -2008,7 +2029,7 @@ def _user_laws(req) -> list:
     return uniq[:3]
 
 
-VERSION = "2.16"
+VERSION = "2.17"
 
 app = FastAPI(title="법령 조회 도우미", version=VERSION)
 
@@ -2129,6 +2150,7 @@ class AskRequest(BaseModel):
     prev_laws: list[str] = []
     prev_conclusion: str = ""
     prev_answered: str = ""     # v1.58 — 앞 질문에서 되묻기로 확인된 조건("질문: 답 / …")
+    fresh: bool = False         # 저장해 둔 LLM 결과(llm_memo)를 쓰지 않고 새로 답함 — 화면의 "새로 답하기"
     use_cache: bool = True      # v1.41 — false 면 '같은 질문 결과 불러오기'를 묻지 않음(eval_run 이 씀)
     region: str = ""            # v2.10 — 조례·규칙·훈령을 볼 지역("경기도 성남시"). static/regions.json 에 있는 이름만
     think: str = ""             # v1.78 — 추론 세기 "low"/"mid"/"high". "off" = 끔, 비우면 settings.env THINK_DEFAULT
@@ -5249,7 +5271,12 @@ def _ask_logged(req: AskRequest, progress: list):
         _laws0, _mode0 = list(getattr(req, "laws", None) or []), getattr(req, "laws_mode", "")
         _q0 = req.question
         ai_client.set_think(_think_level(req))
+        ai_client.llm_memo.begin(req.fresh)
+        if req.fresh and req.round == 0:
+            _SEARCH_CACHE.clear()                         # 30분짜리 검색·선별 기억도 버림
         result = _ac_res if _ac_res is not None else _public_result(_ask_sync(req, progress))
+        if isinstance(result, dict) and ai_client.llm_memo.used("answer"):
+            result["memo"] = True
         if _ac_res is None:
             req.laws, req.laws_mode = _laws0, _mode0
             req.question = _q0
@@ -5381,8 +5408,7 @@ def _ask_sync(req: AskRequest, progress: list):
 
     _ai_first = None
     ai_q = _ai_query(req.question, req.prev_question)
-    _plain = [x for x in _PLAIN_LAWS if x[0].search(req.question) and (x[0] is not _COUNCILOR_RE or _COUNCILOR_CTX.search(req.question))
-              and (x[0] is not _CITY_PARK_RE or not _NATURE_PARK_RE.search(req.question))]
+    _plain = _plain_hits(req.question)
     for _rx, _tm, _ in _plain:
         if _tm not in ai_q:
             ai_q = _rx.sub(lambda m, t=_tm: f"{m[0]}({t})", ai_q, count=1)
@@ -5393,7 +5419,7 @@ def _ask_sync(req: AskRequest, progress: list):
         _ai_first = _aix.submit(law_client.ai_search, ai_q, 20)
         _aix.shutdown(wait=False)
     try:
-        terms = ai_client.extract_terms(req.question + (f"\n(조건: {answered})" if answered else ""))
+        terms = ai_client.extract_terms(_plain_q(req.question) + (f"\n(조건: {answered})" if answered else ""))
     except ai_client.AiError as e:
         return _err(str(e))
     steps.append({"name": "검색어 변환", "detail": terms})
@@ -6354,7 +6380,7 @@ def _ask_after_search(req, steps, answered, found, flat, catalog, refs, it=None,
                           "detail": f"이전 라운드에서 고른 {len(picked)}개"})
     if picked is None and SELECT_ARTICLES and len(flat) > 12:
         try:
-            q_sel = req.question + (f"\n(사용자가 참고 법령으로 지정: {', '.join(_ul)} — 이 법령의 조문을 우선 고려)"
+            q_sel = _plain_q(req.question) + (f"\n(사용자가 참고 법령으로 지정: {', '.join(_ul)} — 이 법령의 조문을 우선 고려)"
                                     if _ul else "")
             lim = min(ai_client.server_ctx(), SELECT_CTX_CAP) - ai_client.MAXTOK_SELECT - 64
             # ★ v1.66 (B2) — 선별 목록 줄이기. 번호는 flat 순서 그대로(빠진 번호가 있어도 됨).

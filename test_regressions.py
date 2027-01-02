@@ -30,6 +30,7 @@ import law_client  # noqa: E402
 import kv_reuse
 import main  # noqa: E402
 main.law_warm.MODE = "0"
+ai_client.llm_memo.MODE = "0"
 main.daily_terms.MODE = "0"                                # 시험 중에 법제처를 부르지 않게
 
 
@@ -4019,6 +4020,80 @@ class TestOrdinByLaw(unittest.TestCase):
         self.assertEqual(r.topic_laws("벽 속 수도관이 터져서 물값이 많이 나왔어")[0][0], "수도법")
         self.assertIn("수도요금", r.synonyms("물값 깎아 줘"))
         self.assertIn("체육시설", r.synonyms("시 운동장을 빌렸는데"))
+
+
+class TestV217(unittest.TestCase):
+    def test_councillor_word_goes_to_terms(self):
+        self.assertEqual(main._plain_q("군의원이 사립도서관 관장을 맡으려고 합니다."), "군의원(지방의회의원)이 사립도서관 관장을 맡으려고 합니다.")
+        for q in ("시의원에게 선물해도 되나요?", "군 복무 중 겸직", "지방의회의원이 관장을 겸직"):
+            self.assertEqual(main._plain_q(q), q)
+
+    def test_case_note_new_exception(self):
+        now = "④ 하천관리청은 다음 각 호의 경우에는 허가하여서는 아니 된다. <개정 2020. 6. 9.>\n3. 가축을 방목하거나 사육하는 행위(「동물보호법」 제2조제8호에 따른 등록대상동물을 위한 운동ㆍ휴식 시설을 설치하는 경우는 제외한다)"
+        f = [{"name": "하천법", "articles": [{"조문번호": "33", "조문가지번호": "", "조문여부": "조문", "조문내용": now}]}]
+        c = {"date": "2018.04.16", "title": "부산광역시 - 반려견 시설이 “가축을 방목하거나 사육하는 행위를 하기 위한 경우”에 해당하는지(「하천법」 제33조 등 관련)", "q": "", "a": "금지되는 경우에 해당합니다."}
+        self.assertIn("제외한다)", main._stale_case_note(c, f))
+        self.assertEqual(main._stale_case_note({**c, "date": "2021.01.01"}, f), "")
+        self.assertEqual(main._stale_case_note({**c, "a": "「동물보호법」 제2조제8호에 따른 등록대상동물은 제외"}, f), "")
+
+
+class TestLlmMemo(unittest.TestCase):
+    """똑같은 글이면 저장해 둔 결과(v2.17)."""
+    def _run(self, body):
+        import tempfile, unittest.mock as um
+        m = ai_client.llm_memo
+        with tempfile.TemporaryDirectory() as d, um.patch.object(m, "PATH", os.path.join(d, "x", "m.db")), um.patch.object(m, "MODE", "on"), um.patch.object(m, "_DB", None), um.patch.object(ai_client, "_memo_model", lambda: "q4"):
+            m.begin()
+            try:
+                body(m, um)
+            finally:
+                if m._DB is not None:
+                    m._DB.close()
+
+    def test_call(self):
+        def body(m, um):
+            n = []
+            def fake(p, *a, **k):
+                n.append(p); return "{\"a\": %d}" % len(n)
+            with um.patch.object(ai_client, "_call_local", fake), um.patch.object(applog, "last_finish", lambda s: "stop"):
+                f = lambda p="x", t=0, sc=None: ai_client._call(p, temperature=t, stage="terms", schema=sc)
+                self.assertEqual((f(), f(), f("y"), f(sc={"a": 1})), ('{"a": 1}', '{"a": 1}', '{"a": 2}', '{"a": 3}'))
+                self.assertEqual((f(t=0.7), f(t=0.7)), ('{"a": 4}', '{"a": 5}'))      # 온도가 높으면 저장 안 함
+                m.begin(fresh=True)
+                self.assertEqual(f(), '{"a": 6}')                                    # 새로 답하고 덮어씀
+                m.begin()
+                self.assertEqual((f(), m.used("terms"), m.used("answer")), ('{"a": 6}', True, False))
+        self._run(body)
+
+    def test_cut_or_broken_not_saved(self):
+        def body(m, um):
+            n = []
+            def fake(p, *a, **k):
+                n.append(1); return "깨진 JSON"
+            with um.patch.object(ai_client, "_call_local", fake), um.patch.object(applog, "last_finish", lambda s: "stop"):
+                ai_client._call("x", temperature=0, schema={"a": 1}); ai_client._call("x", temperature=0, schema={"a": 1})
+            with um.patch.object(ai_client, "_call_local", fake), um.patch.object(applog, "last_finish", lambda s: "length"):
+                ai_client._call("z", temperature=0); ai_client._call("z", temperature=0)
+            self.assertEqual(len(n), 4)
+        self._run(body)
+
+    def test_answer_keeps_think_info(self):
+        def body(m, um):
+            n = []
+            def new(prompt, think, on_text, info):
+                n.append(think)
+                if think:
+                    info.update(text="생각", sec=3)
+                return "【결론】\n됩니다."
+            with um.patch.object(ai_client, "_answer_new", new), um.patch.object(applog, "last_finish", lambda s: "stop"):
+                for th in ("", "", "high", "high", "low"):
+                    i = {}
+                    self.assertIn("됩니다", ai_client.answer("질문", "조문", think=th, info=i))
+                    self.assertEqual(i.get("sec"), 3 if th else None)
+                self.assertEqual(n, ["", "high", "low"])
+                ai_client.answer("질문", "조문이 바뀜")
+                self.assertEqual(len(n), 4)
+        self._run(body)
 
 
 if __name__ == "__main__":
