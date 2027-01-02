@@ -3650,7 +3650,7 @@ class V203Tests(unittest.TestCase):
             th.assert_not_called()
 
     def test_council_request(self):
-        rx = main.rules.COMMON_LAWS[1][0]
+        rx = next(r for r, w in main.rules.COMMON_LAWS if w == "지방자치법")
         self.assertTrue(rx.search("시의회에서 근린공원에 엘리베이터를 만들라고 요청했어"))
         for q in ("국회에서 요구한 자료", "시의회가 조례안을 의결했습니다", "군의원이 도서관장을 맡으려고 합니다"):
             self.assertFalse(rx.search(q), q)
